@@ -1,0 +1,1061 @@
+// Procedural 256x256 texture atlas (16x16 tiles of 16x16 pixels).
+// Everything is painted in code so the game ships without external assets.
+
+use crate::noise::{frand, hash2};
+
+pub const TILE: usize = 16;
+pub const COLS: usize = 16;
+pub const SIZE: usize = TILE * COLS;
+
+pub mod t {
+    pub const GRASS_TOP: u8 = 0;
+    pub const GRASS_SIDE: u8 = 1;
+    pub const DIRT: u8 = 2;
+    pub const STONE: u8 = 3;
+    pub const COBBLE: u8 = 4;
+    pub const SAND: u8 = 5;
+    pub const SANDSTONE_SIDE: u8 = 6;
+    pub const SANDSTONE_TOP: u8 = 7;
+    pub const GRAVEL: u8 = 8;
+    pub const LOG_SIDE: u8 = 9;
+    pub const LOG_TOP: u8 = 10;
+    pub const LEAVES: u8 = 11;
+    pub const PLANKS: u8 = 12;
+    pub const BIRCH_SIDE: u8 = 13;
+    pub const BIRCH_TOP: u8 = 14;
+    pub const BIRCH_LEAVES: u8 = 15;
+    pub const WATER: u8 = 16;
+    pub const GLASS: u8 = 17;
+    pub const SNOW: u8 = 18;
+    pub const ICE: u8 = 19;
+    pub const BEDROCK: u8 = 20;
+    pub const COAL_ORE: u8 = 21;
+    pub const IRON_ORE: u8 = 22;
+    pub const GOLD_ORE: u8 = 23;
+    pub const DIAMOND_ORE: u8 = 24;
+    pub const BRICKS: u8 = 25;
+    pub const STONE_BRICKS: u8 = 26;
+    pub const CRAFT_TOP: u8 = 27;
+    pub const CRAFT_SIDE: u8 = 28;
+    pub const FURNACE_SIDE: u8 = 29;
+    pub const FURNACE_FRONT: u8 = 30;
+    pub const FURNACE_TOP: u8 = 31;
+    pub const BOOKSHELF: u8 = 32;
+    pub const TALL_GRASS: u8 = 33;
+    pub const POPPY: u8 = 34;
+    pub const DANDELION: u8 = 35;
+    pub const CACTUS_SIDE: u8 = 36;
+    pub const CACTUS_TOP: u8 = 37;
+    pub const DEAD_BUSH: u8 = 38;
+    pub const OBSIDIAN: u8 = 39;
+    pub const WOOL_WHITE: u8 = 40;
+    // 40..47 = wool colours
+    pub const SOLID: u8 = 48;
+    pub const PIG_SKIN: u8 = 49;
+    pub const PIG_FACE: u8 = 50;
+    pub const SHEEP_WOOL: u8 = 51;
+    pub const SHEEP_FACE: u8 = 52;
+    pub const ZOMBIE_SKIN: u8 = 53;
+    pub const ZOMBIE_FACE: u8 = 54;
+    pub const COW_SKIN: u8 = 55;
+    pub const COW_FACE: u8 = 56;
+    pub const LEG_DARK: u8 = 57;
+    // biome blocks (new row of the atlas)
+    pub const RED_SAND: u8 = 64;
+    pub const TERRA_WHITE: u8 = 65;
+    pub const TERRA_ORANGE: u8 = 66;
+    pub const TERRA_YELLOW: u8 = 67;
+    pub const TERRA_RED: u8 = 68;
+    pub const TERRA_BROWN: u8 = 69;
+    pub const CHERRY_SIDE: u8 = 70;
+    pub const CHERRY_TOP: u8 = 71;
+    pub const CHERRY_LEAVES: u8 = 72;
+    pub const JUNGLE_SIDE: u8 = 73;
+    pub const JUNGLE_TOP: u8 = 74;
+    pub const JUNGLE_LEAVES: u8 = 75;
+    pub const ACACIA_LEAVES: u8 = 76;
+    pub const DRY_GRASS: u8 = 77;
+    pub const FERN: u8 = 78;
+    pub const PODZOL_TOP: u8 = 79;
+    pub const PODZOL_SIDE: u8 = 80;
+    pub const GOLD_BLOCK: u8 = 81;
+    pub const SAVANNA_TOP: u8 = 82;
+    pub const SAVANNA_SIDE: u8 = 83;
+}
+
+pub type Rgba = [u8; 4];
+
+#[inline]
+fn shade(c: [u8; 3], d: f32) -> Rgba {
+    let f = |v: u8| -> u8 { (v as f32 + d).clamp(0.0, 255.0) as u8 };
+    [f(c[0]), f(c[1]), f(c[2]), 255]
+}
+
+#[inline]
+fn set(buf: &mut [u8], tile: u8, x: usize, y: usize, c: Rgba) {
+    if x >= TILE || y >= TILE {
+        return;
+    }
+    let px = (tile as usize % COLS) * TILE + x;
+    let py = (tile as usize / COLS) * TILE + y;
+    let i = (py * SIZE + px) * 4;
+    buf[i..i + 4].copy_from_slice(&c);
+}
+
+struct Painter<'a> {
+    buf: &'a mut [u8],
+    tile: u8,
+}
+
+impl<'a> Painter<'a> {
+    fn h(&self, x: usize, y: usize, salt: u32) -> u32 {
+        hash2(x as i32 + self.tile as i32 * 131, y as i32, salt)
+    }
+    fn noise(&self, x: usize, y: usize, salt: u32) -> f32 {
+        frand(self.h(x, y, salt))
+    }
+    fn put(&mut self, x: usize, y: usize, c: Rgba) {
+        set(self.buf, self.tile, x, y, c);
+    }
+    /// Filled noise texture.
+    fn fill_noise(&mut self, base: [u8; 3], amp: f32, salt: u32) {
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let d = (self.noise(x, y, salt) - 0.5) * amp;
+                self.put(x, y, shade(base, d));
+            }
+        }
+    }
+    fn rect(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, c: Rgba) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                self.put(x, y, c);
+            }
+        }
+    }
+    fn clear(&mut self) {
+        self.rect(0, 0, TILE, TILE, [0, 0, 0, 0]);
+    }
+}
+
+fn ore(p: &mut Painter, color: [u8; 3], salt: u32) {
+    p.fill_noise([128, 128, 128], 26.0, 11);
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let blob = frand(hash2((x / 2) as i32, (y / 2) as i32, salt));
+            let inside = frand(hash2((x / 4) as i32 + 7, (y / 4) as i32 + 3, salt));
+            if blob < 0.34 && inside < 0.62 {
+                let d = (p.noise(x, y, salt + 1) - 0.5) * 30.0;
+                p.put(x, y, shade(color, d));
+            }
+        }
+    }
+}
+
+fn wool(p: &mut Painter, base: [u8; 3], salt: u32) {
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let weave = if (x + y) % 4 == 0 { -6.0 } else { 0.0 };
+            let d = (p.noise(x, y, salt) - 0.5) * 16.0 + weave;
+            p.put(x, y, shade(base, d));
+        }
+    }
+}
+
+fn fence_face(p: &mut Painter, skin: [u8; 3], accent: [u8; 3], salt: u32) {
+    p.fill_noise(skin, 14.0, salt);
+    // eyes
+    for y in 5..7 {
+        for x in 0..TILE {
+            if (3..5).contains(&x) || (10..12).contains(&x) {
+                p.put(x, y, [20, 20, 24, 255]);
+            }
+        }
+    }
+    // snout / mouth area
+    for y in 9..12 {
+        for x in 5..11 {
+            let d = (p.noise(x, y, salt + 5) - 0.5) * 12.0;
+            p.put(x, y, shade(accent, d));
+        }
+    }
+    for x in 5..11 {
+        p.put(x, 11, [60, 40, 40, 255]);
+    }
+    for y in 9..11 {
+        p.put(6, y, [30, 20, 20, 255]);
+        p.put(9, y, [30, 20, 20, 255]);
+    }
+}
+
+pub fn build_atlas() -> Vec<u8> {
+    let mut buf = vec![0u8; SIZE * SIZE * 4];
+
+    // 0 grass top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::GRASS_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x, y, 1);
+                let c = if v > 0.82 {
+                    [124, 184, 76]
+                } else if v < 0.15 {
+                    [74, 132, 48]
+                } else {
+                    [96, 158, 62]
+                };
+                p.put(x, y, shade(c, (p.noise(x, y, 2) - 0.5) * 16.0));
+            }
+        }
+    }
+    // 1 grass side
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::GRASS_SIDE };
+        for x in 0..TILE {
+            let depth = 3 + (p.h(x, 0, 3) % 3) as usize;
+            for y in 0..TILE {
+                let n = (p.noise(x, y, 4) - 0.5) * 22.0;
+                if y < depth {
+                    p.put(x, y, shade([96, 158, 62], n));
+                } else if y == depth && p.noise(x, y, 5) > 0.5 {
+                    p.put(x, y, shade([84, 142, 54], n));
+                } else {
+                    p.put(x, y, shade([134, 96, 67], n));
+                }
+            }
+        }
+    }
+    // 2 dirt
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::DIRT };
+        p.fill_noise([134, 96, 67], 24.0, 6);
+        for i in 0..14u32 {
+            let x = (p.h(0, 0, 900 + i) % 16) as usize;
+            let y = (p.h(1, 0, 901 + i) % 16) as usize;
+            p.put(x, y, [110, 76, 52, 255]);
+        }
+    }
+    // 3 stone
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::STONE };
+        p.fill_noise([128, 128, 130], 22.0, 7);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = frand(hash2((x / 3) as i32, (y / 2) as i32, 77));
+                if v < 0.12 {
+                    p.put(x, y, [108, 108, 112, 255]);
+                }
+            }
+        }
+    }
+    // 4 cobblestone
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::COBBLE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let row = y / 4;
+                let xo = if row % 2 == 0 { x } else { (x + 2) % 16 };
+                let cell = hash2((xo / 5) as i32 + row as i32 * 7, row as i32, 44);
+                let bright = 104.0 + frand(cell) * 44.0;
+                let mortar = xo % 5 == 0 || y % 4 == 0;
+                let c = if mortar { bright * 0.62 } else { bright };
+                let n = (p.noise(x, y, 8) - 0.5) * 10.0;
+                p.put(x, y, [ (c + n) as u8, (c + n) as u8, (c + n + 2.0) as u8, 255]);
+            }
+        }
+    }
+    // 5 sand
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SAND };
+        p.fill_noise([219, 205, 152], 18.0, 9);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                if p.noise(x, y, 10) > 0.9 { p.put(x, y, [198, 180, 126, 255]); }
+            }
+        }
+    }
+    // 6 sandstone side
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SANDSTONE_SIDE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 12) - 0.5) * 12.0;
+                let c = match y % 5 {
+                    0 => [190, 172, 120],
+                    1 => [228, 215, 164],
+                    _ => [214, 199, 148],
+                };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 7 sandstone top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SANDSTONE_TOP };
+        p.fill_noise([224, 212, 160], 12.0, 13);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                if x == 0 || y == 0 || x == 15 || y == 15 {
+                    p.put(x, y, [200, 185, 134, 255]);
+                }
+            }
+        }
+    }
+    // 8 gravel
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::GRAVEL };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let cell = frand(hash2((x / 2) as i32, (y / 2) as i32, 55));
+                let base = 108.0 + cell * 52.0;
+                let n = (p.noise(x, y, 14) - 0.5) * 16.0;
+                p.put(x, y, [(base + n) as u8, (base * 0.96 + n) as u8, (base * 0.92 + n) as u8, 255]);
+            }
+        }
+    }
+    // 9 log side
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::LOG_SIDE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let streak = frand(hash2(x as i32, 0, 66));
+                let n = (p.noise(x, y, 15) - 0.5) * 16.0;
+                let base = 88.0 + streak * 30.0;
+                let c = if streak < 0.14 { [56, 42, 26] } else { [(base + n) as u8, (base * 0.76 + n) as u8, (base * 0.46 + n) as u8] };
+                p.put(x, y, [c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+    // 10 log top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::LOG_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                let r = (dx * dx + dy * dy).sqrt();
+                let c = if r > 7.4 {
+                    [88, 66, 40]
+                } else if ((r * 1.1) as i32 + (p.h(x, y, 16) % 2) as i32) % 2 == 0 {
+                    [176, 142, 92]
+                } else {
+                    [150, 118, 72]
+                };
+                p.put(x, y, shade(c, (p.noise(x, y, 17) - 0.5) * 10.0));
+            }
+        }
+    }
+    // 11/15 leaves
+    for (tile, base, salt) in [(t::LEAVES, [54, 118, 40u8], 100u32), (t::BIRCH_LEAVES, [98, 150, 66u8], 200u32)] {
+        let mut p = Painter { buf: &mut buf, tile };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let h = p.noise(x, y, salt);
+                let hole = p.noise(x, y, salt + 1);
+                if hole < 0.22 {
+                    p.put(x, y, [0, 0, 0, 0]);
+                } else {
+                    let d = (h - 0.5) * 40.0;
+                    p.put(x, y, shade(base, d));
+                }
+            }
+        }
+    }
+    // 12 planks
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PLANKS };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 18) - 0.5) * 14.0;
+                let grain = if p.noise(x / 3, y, 19) > 0.8 { -16.0 } else { 0.0 };
+                let c = if y % 4 == 0 { [116, 90, 52] } else { [162, 130, 78] };
+                p.put(x, y, shade(c, n + grain));
+            }
+        }
+    }
+    // 13 birch side
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BIRCH_SIDE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 20) - 0.5) * 16.0;
+                let mark = p.h(x / 3, y, 21) % 9 == 0 && p.noise(x, y, 22) > 0.35;
+                let c = if mark { [52, 50, 46] } else { [220, 215, 205] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 14 birch top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BIRCH_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                let r = (dx * dx + dy * dy).sqrt();
+                let c = if r > 7.4 {
+                    [220, 215, 205]
+                } else if ((r * 1.1) as i32 + (p.h(x, y, 23) % 2) as i32) % 2 == 0 {
+                    [206, 190, 146]
+                } else {
+                    [182, 166, 122]
+                };
+                p.put(x, y, shade(c, (p.noise(x, y, 24) - 0.5) * 8.0));
+            }
+        }
+    }
+    // 16 water
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::WATER };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let wave = ((x as f32 * 0.7 + y as f32 * 0.35).sin() * 0.5 + 0.5);
+                let n = (p.noise(x, y, 25) - 0.5) * 18.0;
+                let (rgb, a) = if wave > 0.72 { ([96u8, 156, 228], 180u8) } else { ([46u8, 108, 198], 168u8) };
+                let c = shade(rgb, n);
+                p.put(x, y, [c[0], c[1], c[2], a]);
+            }
+        }
+    }
+    // 17 glass
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::GLASS };
+        p.clear();
+        for i in 0..TILE {
+            for (x, y) in [(i, 0), (i, 15), (0, i), (15, i)] {
+                p.put(x, y, [206, 236, 246, 255]);
+            }
+        }
+        for i in 1..TILE - 1 {
+            for (x, y) in [(i, 1), (i, 14), (1, i), (14, i)] {
+                if (i + y) % 5 != 0 {
+                    p.put(x, y, [176, 214, 232, 255]);
+                }
+            }
+        }
+        for i in 0..5 {
+            p.put(3 + i, 6 - i + 2, [236, 248, 252, 255]);
+            p.put(4 + i, 6 - i + 2, [236, 248, 252, 255]);
+        }
+    }
+    // 18 snow
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SNOW };
+        p.fill_noise([240, 244, 250], 10.0, 26);
+    }
+    // 19 ice
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::ICE };
+        p.fill_noise([140, 190, 240], 18.0, 27);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let crack = (x + 2 * y) % 11 == 0 || (2 * x + y) % 13 == 0;
+                if crack && p.noise(x, y, 28) > 0.35 {
+                    p.put(x, y, [206, 228, 250, 255]);
+                }
+            }
+        }
+    }
+    // 20 bedrock
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BEDROCK };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = frand(hash2((x / 2) as i32, (y / 2) as i32, 99));
+                let base = 46.0 + v * 50.0;
+                let n = (p.noise(x, y, 29) - 0.5) * 14.0;
+                let c = (base + n) as u8;
+                p.put(x, y, [c, c, c.saturating_add(4), 255]);
+            }
+        }
+    }
+    // 21..24 ores
+    for (tile, color, salt) in [
+        (t::COAL_ORE, [34u8, 34, 38], 300u32),
+        (t::IRON_ORE, [202, 152, 118], 310),
+        (t::GOLD_ORE, [246, 206, 66], 320),
+        (t::DIAMOND_ORE, [86, 220, 226], 330),
+    ] {
+        let mut p = Painter { buf: &mut buf, tile };
+        ore(&mut p, color, salt);
+    }
+    // 25 bricks
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BRICKS };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let row = y / 4;
+                let xo = if row % 2 == 0 { x } else { (x + 4) % 16 };
+                let mortar = y % 4 == 0 || xo % 8 == 0;
+                let n = (p.noise(x, y, 30) - 0.5) * 16.0;
+                let c = if mortar {
+                    [188u8, 180, 170]
+                } else {
+                    let d = (p.noise(xo / 8, row, 31) - 0.5) * 26.0;
+                    let f = |v: u8| (v as f32 + d).clamp(0.0, 255.0) as u8;
+                    [f(154), f(74), f(62)]
+                };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 26 stone bricks
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::STONE_BRICKS };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let row = y / 8;
+                let xo = if row % 2 == 0 { x } else { (x + 4) % 16 };
+                let mortar = y % 8 == 0 || xo % 8 == 0;
+                let n = (p.noise(x, y, 32) - 0.5) * 18.0;
+                let c = if mortar { [86, 86, 90] } else { [126, 126, 128] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 27 crafting table top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CRAFT_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 33) - 0.5) * 12.0;
+                let border = x == 0 || y == 0 || x == 15 || y == 15;
+                let grid = x == 5 || x == 10 || y == 5 || y == 10;
+                let c = if border { [92, 64, 36] } else if grid { [118, 86, 50] } else { [172, 136, 82] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 28 crafting table side
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CRAFT_SIDE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 34) - 0.5) * 12.0;
+                let c = if y < 3 { [92, 64, 36] } else if y % 4 == 0 { [116, 88, 52] } else { [162, 128, 78] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+        // hanging tools (dark silhouettes)
+        for (x, y) in [(3, 5), (3, 6), (3, 7), (4, 7), (5, 7), (6, 7), (11, 5), (11, 6), (11, 7), (11, 8), (12, 4), (12, 5), (13, 4), (13, 5)] {
+            p.put(x, y, [64, 64, 70, 255]);
+        }
+    }
+    // 29 furnace side
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::FURNACE_SIDE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let row = y / 4;
+                let xo = if row % 2 == 0 { x } else { (x + 3) % 16 };
+                let cell = 96.0 + frand(hash2((xo / 4) as i32, row as i32, 303)) * 36.0;
+                let mortar = xo % 4 == 0 || y % 4 == 0;
+                let c = (if mortar { cell * 0.65 } else { cell }) as u8;
+                p.put(x, y, [c, c, c.saturating_add(2), 255]);
+            }
+        }
+    }
+    // 30 furnace front
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::FURNACE_FRONT };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let row = y / 4;
+                let xo = if row % 2 == 0 { x } else { (x + 3) % 16 };
+                let cell = 98.0 + frand(hash2((xo / 4) as i32, row as i32, 304)) * 34.0;
+                let mortar = xo % 4 == 0 || y % 4 == 0;
+                let c = (if mortar { cell * 0.65 } else { cell }) as u8;
+                p.put(x, y, [c, c, c.saturating_add(2), 255]);
+            }
+        }
+        p.rect(3, 6, 13, 14, [94, 92, 90, 255]);
+        p.rect(4, 7, 12, 13, [24, 22, 22, 255]);
+        for x in 5..11 {
+            p.put(x, 11, [255, 150, 46, 255]);
+            if x % 2 == 0 { p.put(x, 10, [255, 196, 70, 255]); }
+        }
+    }
+    // 31 furnace top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::FURNACE_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 35) - 0.5) * 18.0;
+                let border = x == 0 || y == 0 || x == 15 || y == 15;
+                let c = if border { [86, 86, 88] } else { [118, 118, 120] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 32 bookshelf
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
+        let books: [[u8; 3]; 8] = [
+            [150, 52, 46], [52, 92, 150], [70, 132, 66], [176, 142, 62],
+            [122, 68, 142], [60, 140, 140], [172, 96, 60], [92, 92, 110],
+        ];
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let plank = y < 2 || y > 13;
+                let n = (p.noise(x, y, 36) - 0.5) * 12.0;
+                let c = if plank {
+                    if y == 0 || y == 15 { [104, 80, 48] } else { [162, 130, 78] }
+                } else if x % 2 == 0 {
+                    let idx = ((x / 2) as usize + (y / 7) as usize * 3) % books.len();
+                    books[idx]
+                } else {
+                    [40, 30, 22]
+                };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 33 tall grass
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::TALL_GRASS };
+        p.clear();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let base_h = 6 + (p.h(x, 0, 38) % 9) as usize;
+                let lean = ((TILE - 1 - y) / 5) as usize;
+                let bx = x;
+                let sx = if bx % 3 == 1 && x < 14 { bx + lean % 2 } else { bx };
+                if y >= TILE - base_h && (x == sx) && p.h(x, 0, 39) % 3 != 0 {
+                    let d = (p.noise(x, y, 40) - 0.5) * 30.0;
+                    p.put(x, y, shade([74, 150, 56], d));
+                }
+            }
+        }
+    }
+    // 34 poppy
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::POPPY };
+        p.clear();
+        for y in 8..TILE { p.put(8, y, [60, 128, 48, 255]); }
+        for (x, y) in [(6, 11), (7, 12), (10, 10), (11, 11), (10, 11), (6, 10)] {
+            p.put(x, y, [72, 140, 52, 255]);
+        }
+        for y in 3..8 {
+            for x in 6..11 {
+                if (x, y) != (8, 5) { p.put(x, y, shade([214, 48, 44], (p.noise(x, y, 41) - 0.5) * 30.0)); }
+            }
+        }
+        p.put(8, 5, [70, 20, 20, 255]);
+    }
+    // 35 dandelion
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::DANDELION };
+        p.clear();
+        for y in 8..TILE { p.put(8, y, [60, 128, 48, 255]); }
+        for (x, y) in [(6, 12), (7, 12), (10, 11), (11, 11)] { p.put(x, y, [72, 140, 52, 255]); }
+        for y in 4..8 {
+            for x in 6..11 {
+                let c = if (x == 6 || x == 10) && (y == 4 || y == 7) { continue } else { [246, 218, 54] };
+                p.put(x, y, shade(c, (p.noise(x, y, 42) - 0.5) * 24.0));
+            }
+        }
+    }
+    // 36 cactus side
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CACTUS_SIDE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 43) - 0.5) * 16.0;
+                let rib = x % 4 == 0;
+                let spine = (x % 4 == 2) && (y % 3 == 0);
+                let c = if spine { [30, 52, 26] } else if rib { [48, 100, 42] } else { [76, 140, 58] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 37 cactus top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CACTUS_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                let r = (dx * dx + dy * dy).sqrt();
+                let c = if r > 7.0 { [48, 100, 42] } else if (x + y) % 4 == 0 { [56, 108, 46] } else { [84, 150, 64] };
+                p.put(x, y, shade(c, (p.noise(x, y, 44) - 0.5) * 14.0));
+            }
+        }
+    }
+    // 38 dead bush
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::DEAD_BUSH };
+        p.clear();
+        let c = [118, 86, 50, 255];
+        for y in 8..TILE { p.put(8, y, c); p.put(8, y, c); }
+        for i in 0..5 {
+            p.put(8 - i, 12 - i, c);
+            p.put(8 + i, 11 - i, c);
+            p.put(7 - i / 2, 7 - i, [104, 76, 44, 255]);
+            p.put(9 + i / 2, 6 - i, [104, 76, 44, 255]);
+        }
+    }
+    // 39 obsidian
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::OBSIDIAN };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x, y, 45);
+                let c = if v > 0.78 { [62, 40, 102] } else if v > 0.55 { [36, 26, 58] } else { [22, 16, 34] };
+                p.put(x, y, shade(c, (p.noise(x, y, 46) - 0.5) * 14.0));
+            }
+        }
+    }
+    // 40..47 wool
+    let wool_colors: [[u8; 3]; 8] = [
+        [236, 238, 238], [178, 48, 40], [234, 128, 40], [242, 210, 52],
+        [86, 152, 46], [58, 86, 182], [142, 62, 172], [34, 34, 40],
+    ];
+    for (i, col) in wool_colors.iter().enumerate() {
+        let mut p = Painter { buf: &mut buf, tile: t::WOOL_WHITE + i as u8 };
+        wool(&mut p, *col, 500 + i as u32);
+    }
+    // 48 solid white
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SOLID };
+        p.rect(0, 0, TILE, TILE, [255, 255, 255, 255]);
+    }
+    // mob skins (49..56)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PIG_SKIN };
+        p.fill_noise([238, 164, 162], 12.0, 600);
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PIG_FACE };
+        fence_face(&mut p, [238, 164, 162], [226, 140, 140], 601);
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SHEEP_WOOL };
+        p.fill_noise([238, 236, 226], 22.0, 602);
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SHEEP_FACE };
+        fence_face(&mut p, [214, 190, 166], [176, 150, 130], 603);
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::ZOMBIE_SKIN };
+        p.fill_noise([82, 132, 72], 16.0, 604);
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::ZOMBIE_FACE };
+        p.fill_noise([82, 132, 72], 14.0, 605);
+        for y in 5..7 {
+            for x in 0..TILE {
+                if (3..5).contains(&x) || (10..12).contains(&x) {
+                    p.put(x, y, [16, 34, 20, 255]);
+                }
+            }
+        }
+        for x in 5..11 { p.put(x, 11, [30, 52, 30, 255]); }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::COW_SKIN };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let patch = p.noise(x / 3, y / 3, 606) > 0.55;
+                let c = if patch { [52, 40, 34] } else { [232, 228, 220] };
+                p.put(x, y, shade(c, (p.noise(x, y, 607) - 0.5) * 12.0));
+            }
+        }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::COW_FACE };
+        fence_face(&mut p, [72, 54, 44], [198, 166, 150], 608);
+    }
+
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::LEG_DARK };
+        p.fill_noise([126, 104, 86], 16.0, 700);
+    }
+
+    // ---- biome blocks (64..83) ----
+    // red sand
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::RED_SAND };
+        p.fill_noise([196, 112, 68], 20.0, 801);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                if p.noise(x, y, 802) > 0.88 { p.put(x, y, [166, 86, 50, 255]); }
+            }
+        }
+    }
+    // terracotta colours (banded clay)
+    for (tile, base, salt) in [
+        (t::TERRA_WHITE, [212, 196, 180u8], 810u32),
+        (t::TERRA_ORANGE, [184, 106, 60], 811),
+        (t::TERRA_YELLOW, [204, 168, 80], 812),
+        (t::TERRA_RED, [150, 74, 58], 813),
+        (t::TERRA_BROWN, [112, 74, 54], 814),
+    ] {
+        let mut p = Painter { buf: &mut buf, tile };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let strata = if (y + x / 8) % 5 == 0 { -9.0 } else { 0.0 };
+                let d = (p.noise(x, y, salt) - 0.5) * 14.0 + strata;
+                p.put(x, y, shade(base, d));
+            }
+        }
+    }
+    // cherry log side
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CHERRY_SIDE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let streak = frand(hash2(x as i32, 0, 820));
+                let n = (p.noise(x, y, 821) - 0.5) * 12.0;
+                let band = if (y + (x % 3) * 2) % 7 == 0 && streak > 0.4 { 22.0 } else { 0.0 };
+                let base = 50.0 + streak * 26.0 + band;
+                p.put(x, y, shade([(base + 6.0) as u8, (base * 0.68) as u8, (base * 0.80) as u8], n));
+            }
+        }
+    }
+    // cherry log top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CHERRY_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                let r = (dx * dx + dy * dy).sqrt();
+                let c = if r > 7.4 {
+                    [58, 40, 48]
+                } else if ((r * 1.1) as i32 + (p.h(x, y, 822) % 2) as i32) % 2 == 0 {
+                    [200, 146, 154]
+                } else {
+                    [170, 116, 126]
+                };
+                p.put(x, y, shade(c, (p.noise(x, y, 823) - 0.5) * 10.0));
+            }
+        }
+    }
+    // cherry leaves
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CHERRY_LEAVES };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let h = p.noise(x, y, 824);
+                if p.noise(x, y, 825) < 0.2 {
+                    p.put(x, y, [0, 0, 0, 0]);
+                } else if h > 0.82 {
+                    p.put(x, y, shade([252, 198, 222], (p.noise(x, y, 826) - 0.5) * 12.0));
+                } else {
+                    p.put(x, y, shade([236, 148, 188], (h - 0.5) * 34.0));
+                }
+            }
+        }
+    }
+    // jungle log side (mossy bark)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::JUNGLE_SIDE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let streak = frand(hash2(x as i32, 0, 830));
+                let n = (p.noise(x, y, 831) - 0.5) * 14.0;
+                let moss = p.noise(x / 2, y / 2, 832) > 0.66;
+                let c = if moss { [62, 108, 44] } else if streak < 0.3 { [56, 72, 34] } else { [88, 104, 48] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // jungle log top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::JUNGLE_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                let r = (dx * dx + dy * dy).sqrt();
+                let c = if r > 7.4 {
+                    [72, 88, 42]
+                } else if ((r * 1.1) as i32 + (p.h(x, y, 833) % 2) as i32) % 2 == 0 {
+                    [178, 152, 98]
+                } else {
+                    [148, 122, 74]
+                };
+                p.put(x, y, shade(c, (p.noise(x, y, 834) - 0.5) * 10.0));
+            }
+        }
+    }
+    // jungle leaves (dense)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::JUNGLE_LEAVES };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let h = p.noise(x, y, 835);
+                if p.noise(x, y, 836) < 0.13 {
+                    p.put(x, y, [0, 0, 0, 0]);
+                } else {
+                    let c = if h > 0.8 { [86, 172, 62] } else { [50, 136, 44] };
+                    p.put(x, y, shade(c, (h - 0.5) * 30.0));
+                }
+            }
+        }
+    }
+    // acacia (savanna) leaves
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::ACACIA_LEAVES };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let h = p.noise(x, y, 837);
+                if p.noise(x, y, 838) < 0.2 {
+                    p.put(x, y, [0, 0, 0, 0]);
+                } else {
+                    let c = if h > 0.78 { [158, 172, 82] } else { [128, 146, 62] };
+                    p.put(x, y, shade(c, (h - 0.5) * 30.0));
+                }
+            }
+        }
+    }
+    // dry grass plant
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::DRY_GRASS };
+        p.clear();
+        for x in 0..TILE {
+            if p.h(x, 0, 840) % 4 == 0 {
+                continue;
+            }
+            let bh = 5 + (p.h(x, 0, 841) % 8) as usize;
+            let lean = if x % 5 == 2 && x < 14 { 1 } else { 0 };
+            for y in (TILE - bh)..TILE {
+                let col = if p.noise(x, y, 842) > 0.8 { [188, 168, 84] } else { [150, 134, 64] };
+                p.put(x + lean, y, shade(col, (p.noise(x, y, 843) - 0.5) * 18.0));
+            }
+        }
+    }
+    // fern plant
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::FERN };
+        p.clear();
+        for y in 5..TILE {
+            p.put(8, y, [48, 108, 46, 255]);
+        }
+        for i in 0..5usize {
+            let y = 13 - i * 2;
+            let c = if i % 2 == 0 { [70u8, 144, 60, 255] } else { [56u8, 124, 52, 255] };
+            p.put(8 - 1 - i / 2, y, c);
+            p.put(8 + 1 + i / 2, y, c);
+            p.put(8 - 2 - i / 2, y - 1, c);
+            p.put(8 + 2 + i / 2, y - 1, c);
+        }
+        p.put(8, 4, [70, 144, 60, 255]);
+        p.put(7, 5, [70, 144, 60, 255]);
+        p.put(9, 5, [70, 144, 60, 255]);
+    }
+    // podzol top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PODZOL_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x, y, 845);
+                let c = if v > 0.78 { [152, 106, 54] } else if v < 0.2 { [86, 60, 34] } else { [116, 86, 46] };
+                p.put(x, y, shade(c, (p.noise(x, y, 846) - 0.5) * 14.0));
+            }
+        }
+    }
+    // podzol side (dirt with podzol cap)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PODZOL_SIDE };
+        for x in 0..TILE {
+            let depth = 3 + (p.h(x, 0, 847) % 3) as usize;
+            for y in 0..TILE {
+                let n = (p.noise(x, y, 848) - 0.5) * 22.0;
+                if y < depth {
+                    let c = if p.noise(x, y, 849) > 0.7 { [148, 104, 54] } else { [114, 84, 46] };
+                    p.put(x, y, shade(c, n));
+                } else {
+                    p.put(x, y, shade([134, 96, 67], n));
+                }
+            }
+        }
+    }
+    // gold block
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::GOLD_BLOCK };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let border = x == 0 || y == 0 || x == 15 || y == 15;
+                let frame = x == 1 || y == 1 || x == 14 || y == 14;
+                let sheen = if (x + y) % 9 < 2 { 22.0 } else { 0.0 };
+                let c = if border {
+                    [172, 130, 28]
+                } else if frame && (x + y) % 2 == 0 {
+                    [232, 186, 48]
+                } else {
+                    [248, 208, 70]
+                };
+                p.put(x, y, shade(c, sheen + (p.noise(x, y, 850) - 0.5) * 10.0));
+            }
+        }
+        for (x, y) in [(3, 3), (4, 3), (3, 4), (12, 11), (11, 12)] {
+            p.put(x, y, [255, 246, 190, 255]);
+        }
+    }
+    // savanna grass top / side
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SAVANNA_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x, y, 851);
+                let c = if v > 0.82 { [178, 168, 86] } else if v < 0.15 { [128, 120, 58] } else { [156, 148, 74] };
+                p.put(x, y, shade(c, (p.noise(x, y, 852) - 0.5) * 14.0));
+            }
+        }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SAVANNA_SIDE };
+        for x in 0..TILE {
+            let depth = 3 + (p.h(x, 0, 853) % 3) as usize;
+            for y in 0..TILE {
+                let n = (p.noise(x, y, 854) - 0.5) * 22.0;
+                if y < depth {
+                    p.put(x, y, shade([156, 148, 74], n));
+                } else {
+                    p.put(x, y, shade([134, 96, 67], n));
+                }
+            }
+        }
+    }
+
+    buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tile_avg(buf: &[u8], tile: u8) -> [f32; 3] {
+        let col = tile as usize % COLS;
+        let row = tile as usize / COLS;
+        let mut acc = [0.0f32; 3];
+        let mut n = 0.0;
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let i = ((row * TILE + y) * SIZE + col * TILE + x) * 4;
+                acc[0] += buf[i] as f32 / 255.0;
+                acc[1] += buf[i + 1] as f32 / 255.0;
+                acc[2] += buf[i + 2] as f32 / 255.0;
+                n += 1.0;
+            }
+        }
+        [acc[0] / n, acc[1] / n, acc[2] / n]
+    }
+
+    #[test]
+    fn key_tiles_have_expected_colours() {
+        let buf = build_atlas();
+        let snow = tile_avg(&buf, t::SNOW);
+        assert!(snow[0] > 0.85 && snow[1] > 0.85 && snow[2] > 0.85, "snow tile is not white: {snow:?}");
+        let grass = tile_avg(&buf, t::GRASS_TOP);
+        assert!(grass[1] > grass[0] && grass[1] > grass[2], "grass top is not green: {grass:?}");
+        let water = tile_avg(&buf, t::WATER);
+        assert!(water[2] > water[0], "water is not blue: {water:?}");
+        let cherry = tile_avg(&buf, t::CHERRY_LEAVES);
+        assert!(cherry[0] > 0.7 && cherry[2] > 0.55, "cherry leaves are not pink: {cherry:?}");
+        let terra = tile_avg(&buf, t::TERRA_ORANGE);
+        assert!(terra[0] > terra[1] && terra[1] > terra[2], "terracotta orange wrong: {terra:?}");
+    }
+}

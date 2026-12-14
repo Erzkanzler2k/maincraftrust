@@ -1,0 +1,209 @@
+// Block registry: ids, properties and texture tiles.
+
+use crate::atlas::t;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlockKind {
+    Air,
+    Cube,
+    Plant,
+    Liquid,
+}
+
+#[derive(Clone, Copy)]
+pub struct BlockDef {
+    pub name: &'static str,
+    pub kind: BlockKind,
+    pub top: u8,
+    pub bottom: u8,
+    pub side: u8,
+    pub solid: bool,
+    pub opaque: bool,
+    pub hardness: f32, // seconds-ish; < 0 = unbreakable
+    pub drop: u8,
+    pub replaceable: bool,
+}
+
+pub const AIR: u8 = 0;
+pub const GRASS: u8 = 1;
+pub const DIRT: u8 = 2;
+pub const STONE: u8 = 3;
+pub const COBBLE: u8 = 4;
+pub const SAND: u8 = 5;
+pub const SANDSTONE: u8 = 6;
+pub const GRAVEL: u8 = 7;
+pub const OAK_LOG: u8 = 8;
+pub const OAK_LEAVES: u8 = 9;
+pub const OAK_PLANKS: u8 = 10;
+pub const BIRCH_LOG: u8 = 11;
+pub const BIRCH_LEAVES: u8 = 12;
+pub const WATER: u8 = 13;
+pub const GLASS: u8 = 14;
+pub const SNOW: u8 = 15;
+pub const ICE: u8 = 16;
+pub const BEDROCK: u8 = 17;
+pub const COAL_ORE: u8 = 18;
+pub const IRON_ORE: u8 = 19;
+pub const GOLD_ORE: u8 = 20;
+pub const DIAMOND_ORE: u8 = 21;
+pub const BRICKS: u8 = 22;
+pub const STONE_BRICKS: u8 = 23;
+pub const CRAFTING_TABLE: u8 = 24;
+pub const FURNACE: u8 = 25;
+pub const BOOKSHELF: u8 = 26;
+pub const TALL_GRASS: u8 = 27;
+pub const POPPY: u8 = 28;
+pub const DANDELION: u8 = 29;
+pub const CACTUS: u8 = 30;
+pub const DEAD_BUSH: u8 = 31;
+pub const OBSIDIAN: u8 = 32;
+pub const WOOL_WHITE: u8 = 33;
+pub const WOOL_RED: u8 = 34;
+pub const WOOL_ORANGE: u8 = 35;
+pub const WOOL_YELLOW: u8 = 36;
+pub const WOOL_GREEN: u8 = 37;
+pub const WOOL_BLUE: u8 = 38;
+pub const WOOL_PURPLE: u8 = 39;
+pub const WOOL_BLACK: u8 = 40;
+pub const RED_SAND: u8 = 41;
+pub const TERRA_WHITE: u8 = 42;
+pub const TERRA_ORANGE: u8 = 43;
+pub const TERRA_YELLOW: u8 = 44;
+pub const TERRA_RED: u8 = 45;
+pub const TERRA_BROWN: u8 = 46;
+pub const CHERRY_LOG: u8 = 47;
+pub const CHERRY_LEAVES: u8 = 48;
+pub const JUNGLE_LOG: u8 = 49;
+pub const JUNGLE_LEAVES: u8 = 50;
+pub const ACACIA_LEAVES: u8 = 51;
+pub const DRY_GRASS: u8 = 52;
+pub const FERN: u8 = 53;
+pub const PODZOL: u8 = 54;
+pub const GOLD_BLOCK: u8 = 55;
+pub const SAVANNA_GRASS: u8 = 56;
+
+const fn air() -> BlockDef {
+    BlockDef {
+        name: "Air", kind: BlockKind::Air, top: 0, bottom: 0, side: 0,
+        solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: true,
+    }
+}
+const fn cube(name: &'static str, top: u8, bottom: u8, side: u8, opaque: bool, hardness: f32) -> BlockDef {
+    BlockDef {
+        name, kind: BlockKind::Cube, top, bottom, side,
+        solid: true, opaque, hardness, drop: 0, replaceable: false,
+    }
+}
+const fn plant(name: &'static str, tile: u8, drop: u8) -> BlockDef {
+    BlockDef {
+        name, kind: BlockKind::Plant, top: tile, bottom: tile, side: tile,
+        solid: false, opaque: false, hardness: 0.05, drop, replaceable: true,
+    }
+}
+const fn water() -> BlockDef {
+    BlockDef {
+        name: "Water", kind: BlockKind::Liquid, top: t::WATER, bottom: t::WATER, side: t::WATER,
+        solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: true,
+    }
+}
+
+pub const BLOCK_COUNT: usize = 57;
+
+pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
+    air(),                                                                              // 0
+    BlockDef { drop: DIRT, ..cube("Grass Block", t::GRASS_TOP, t::DIRT, t::GRASS_SIDE, true, 0.6) }, // 1
+    cube("Dirt", t::DIRT, t::DIRT, t::DIRT, true, 0.5),                                 // 2
+    BlockDef { drop: COBBLE, ..cube("Stone", t::STONE, t::STONE, t::STONE, true, 1.5) }, // 3
+    cube("Cobblestone", t::COBBLE, t::COBBLE, t::COBBLE, true, 1.6),                    // 4
+    cube("Sand", t::SAND, t::SAND, t::SAND, true, 0.5),                                 // 5
+    BlockDef { drop: SANDSTONE, ..cube("Sandstone", t::SANDSTONE_TOP, t::SANDSTONE_TOP, t::SANDSTONE_SIDE, true, 0.8) }, // 6
+    cube("Gravel", t::GRAVEL, t::GRAVEL, t::GRAVEL, true, 0.6),                         // 7
+    BlockDef { drop: OAK_LOG, ..cube("Oak Log", t::LOG_TOP, t::LOG_TOP, t::LOG_SIDE, true, 1.0) }, // 8
+    BlockDef { drop: OAK_LEAVES, ..cube("Oak Leaves", t::LEAVES, t::LEAVES, t::LEAVES, false, 0.2) }, // 9
+    cube("Oak Planks", t::PLANKS, t::PLANKS, t::PLANKS, true, 1.0),                     // 10
+    BlockDef { drop: BIRCH_LOG, ..cube("Birch Log", t::BIRCH_TOP, t::BIRCH_TOP, t::BIRCH_SIDE, true, 1.0) }, // 11
+    BlockDef { drop: BIRCH_LEAVES, ..cube("Birch Leaves", t::BIRCH_LEAVES, t::BIRCH_LEAVES, t::BIRCH_LEAVES, false, 0.2) }, // 12
+    water(),                                                                            // 13
+    cube("Glass", t::GLASS, t::GLASS, t::GLASS, false, 0.3),                            // 14
+    cube("Snow Block", t::SNOW, t::SNOW, t::SNOW, true, 0.4),                           // 15
+    cube("Ice", t::ICE, t::ICE, t::ICE, true, 0.5),                                     // 16
+    BlockDef { drop: AIR, ..cube("Bedrock", t::BEDROCK, t::BEDROCK, t::BEDROCK, true, -1.0) }, // 17
+    BlockDef { drop: COAL_ORE, ..cube("Coal Ore", t::COAL_ORE, t::COAL_ORE, t::COAL_ORE, true, 2.0) }, // 18
+    BlockDef { drop: IRON_ORE, ..cube("Iron Ore", t::IRON_ORE, t::IRON_ORE, t::IRON_ORE, true, 2.2) }, // 19
+    BlockDef { drop: GOLD_ORE, ..cube("Gold Ore", t::GOLD_ORE, t::GOLD_ORE, t::GOLD_ORE, true, 2.4) }, // 20
+    BlockDef { drop: DIAMOND_ORE, ..cube("Diamond Ore", t::DIAMOND_ORE, t::DIAMOND_ORE, t::DIAMOND_ORE, true, 2.6) }, // 21
+    cube("Bricks", t::BRICKS, t::BRICKS, t::BRICKS, true, 1.6),                         // 22
+    cube("Stone Bricks", t::STONE_BRICKS, t::STONE_BRICKS, t::STONE_BRICKS, true, 1.5), // 23
+    BlockDef { drop: CRAFTING_TABLE, ..cube("Crafting Table", t::CRAFT_TOP, t::PLANKS, t::CRAFT_SIDE, true, 1.2) }, // 24
+    BlockDef { drop: FURNACE, ..cube("Furnace", t::FURNACE_TOP, t::FURNACE_TOP, t::FURNACE_SIDE, true, 1.8) }, // 25 (front handled via side below)
+    cube("Bookshelf", t::PLANKS, t::PLANKS, t::BOOKSHELF, true, 0.8),                   // 26
+    plant("Tall Grass", t::TALL_GRASS, AIR),                                            // 27
+    plant("Poppy", t::POPPY, POPPY),                                                    // 28
+    plant("Dandelion", t::DANDELION, DANDELION),                                        // 29
+    BlockDef { drop: CACTUS, ..cube("Cactus", t::CACTUS_TOP, t::CACTUS_TOP, t::CACTUS_SIDE, true, 0.4) }, // 30
+    plant("Dead Bush", t::DEAD_BUSH, AIR),                                              // 31
+    cube("Obsidian", t::OBSIDIAN, t::OBSIDIAN, t::OBSIDIAN, true, 4.0),                 // 32
+    BlockDef { drop: WOOL_WHITE, ..cube("White Wool", t::WOOL_WHITE, t::WOOL_WHITE, t::WOOL_WHITE, true, 0.5) }, // 33
+    BlockDef { drop: WOOL_RED, ..cube("Red Wool", t::WOOL_WHITE + 1, t::WOOL_WHITE + 1, t::WOOL_WHITE + 1, true, 0.5) }, // 34
+    BlockDef { drop: WOOL_ORANGE, ..cube("Orange Wool", t::WOOL_WHITE + 2, t::WOOL_WHITE + 2, t::WOOL_WHITE + 2, true, 0.5) }, // 35
+    BlockDef { drop: WOOL_YELLOW, ..cube("Yellow Wool", t::WOOL_WHITE + 3, t::WOOL_WHITE + 3, t::WOOL_WHITE + 3, true, 0.5) }, // 36
+    BlockDef { drop: WOOL_GREEN, ..cube("Green Wool", t::WOOL_WHITE + 4, t::WOOL_WHITE + 4, t::WOOL_WHITE + 4, true, 0.5) }, // 37
+    BlockDef { drop: WOOL_BLUE, ..cube("Blue Wool", t::WOOL_WHITE + 5, t::WOOL_WHITE + 5, t::WOOL_WHITE + 5, true, 0.5) }, // 38
+    BlockDef { drop: WOOL_PURPLE, ..cube("Purple Wool", t::WOOL_WHITE + 6, t::WOOL_WHITE + 6, t::WOOL_WHITE + 6, true, 0.5) }, // 39
+    BlockDef { drop: WOOL_BLACK, ..cube("Black Wool", t::WOOL_WHITE + 7, t::WOOL_WHITE + 7, t::WOOL_WHITE + 7, true, 0.5) }, // 40
+    cube("Red Sand", t::RED_SAND, t::RED_SAND, t::RED_SAND, true, 0.5),                 // 41
+    cube("White Terracotta", t::TERRA_WHITE, t::TERRA_WHITE, t::TERRA_WHITE, true, 1.25), // 42
+    cube("Orange Terracotta", t::TERRA_ORANGE, t::TERRA_ORANGE, t::TERRA_ORANGE, true, 1.25), // 43
+    cube("Yellow Terracotta", t::TERRA_YELLOW, t::TERRA_YELLOW, t::TERRA_YELLOW, true, 1.25), // 44
+    BlockDef { drop: TERRA_RED, ..cube("Red Terracotta", t::TERRA_RED, t::TERRA_RED, t::TERRA_RED, true, 1.25) }, // 45
+    cube("Brown Terracotta", t::TERRA_BROWN, t::TERRA_BROWN, t::TERRA_BROWN, true, 1.25), // 46
+    BlockDef { drop: CHERRY_LOG, ..cube("Cherry Log", t::CHERRY_TOP, t::CHERRY_TOP, t::CHERRY_SIDE, true, 1.0) }, // 47
+    BlockDef { drop: CHERRY_LEAVES, ..cube("Cherry Leaves", t::CHERRY_LEAVES, t::CHERRY_LEAVES, t::CHERRY_LEAVES, false, 0.2) }, // 48
+    BlockDef { drop: JUNGLE_LOG, ..cube("Jungle Log", t::JUNGLE_TOP, t::JUNGLE_TOP, t::JUNGLE_SIDE, true, 1.0) }, // 49
+    BlockDef { drop: JUNGLE_LEAVES, ..cube("Jungle Leaves", t::JUNGLE_LEAVES, t::JUNGLE_LEAVES, t::JUNGLE_LEAVES, false, 0.2) }, // 50
+    BlockDef { drop: ACACIA_LEAVES, ..cube("Acacia Leaves", t::ACACIA_LEAVES, t::ACACIA_LEAVES, t::ACACIA_LEAVES, false, 0.2) }, // 51
+    plant("Dry Grass", t::DRY_GRASS, AIR),                                              // 52
+    plant("Fern", t::FERN, AIR),                                                        // 53
+    BlockDef { drop: PODZOL, ..cube("Podzol", t::PODZOL_TOP, t::DIRT, t::PODZOL_SIDE, true, 0.5) }, // 54
+    cube("Block of Gold", t::GOLD_BLOCK, t::GOLD_BLOCK, t::GOLD_BLOCK, true, 2.0),      // 55
+    BlockDef { drop: SAVANNA_GRASS, ..cube("Savanna Grass", t::SAVANNA_TOP, t::DIRT, t::SAVANNA_SIDE, true, 0.6) }, // 56
+];
+
+#[inline]
+pub fn def(id: u8) -> &'static BlockDef {
+    &BLOCKS[(id as usize).min(BLOCK_COUNT - 1)]
+}
+
+#[inline]
+pub fn is_solid(id: u8) -> bool {
+    def(id).solid
+}
+
+#[inline]
+pub fn is_opaque(id: u8) -> bool {
+    def(id).opaque
+}
+
+#[inline]
+pub fn is_plant(id: u8) -> bool {
+    def(id).kind == BlockKind::Plant
+}
+
+#[inline]
+pub fn is_liquid(id: u8) -> bool {
+    def(id).kind == BlockKind::Liquid
+}
+
+/// Blocks the player can select in the inventory.
+pub fn placeable() -> Vec<u8> {
+    (1..BLOCK_COUNT as u8).filter(|&id| id != WATER && id != BEDROCK).collect()
+}
+
+/// Front face tile override (furnace has a distinct front on +Z / -Z).
+pub fn side_tile(id: u8, facing_pos_z: bool) -> u8 {
+    if id == FURNACE && facing_pos_z {
+        t::FURNACE_FRONT
+    } else {
+        def(id).side
+    }
+}

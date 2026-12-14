@@ -1,0 +1,409 @@
+// WGSL shaders: terrain (opaque + water + wind + cloud shadows), sky, lines, HUD, post-processing.
+
+pub const GLOBALS_WGSL: &str = r#"
+struct Globals {
+    view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    cam_pos: vec4<f32>,
+    sun_dir: vec4<f32>,
+    fog_color: vec4<f32>,
+    params: vec4<f32>, // time, fog_start, fog_end, daylight
+    screen: vec4<f32>,
+    fx: vec4<f32>,     // underwater, damage flash, 0, 0
+};
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var atlas_sampler: sampler;
+"#;
+
+pub const TERRAIN_WGSL: &str = r#"
+struct VIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) light: f32,
+    @location(3) wave: f32,
+};
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) light: f32,
+    @location(2) world: vec3<f32>,
+};
+
+@vertex
+fn vs_terrain(v: VIn) -> VOut {
+    var p = v.pos;
+    let t = g.params.x;
+    if (v.wave > 0.5 && v.wave < 1.5) {
+        // water surface swell
+        p.y += sin(t * 1.7 + p.x * 0.9 + p.z * 0.7) * 0.035 - 0.085;
+    } else if (v.wave >= 1.9) {
+        // wind: 2.0 = pinned base, 3.0 = top of a plant, ~2.3 = leaves
+        let amt = v.wave - 2.0;
+        let sway = sin(t * 1.9 + p.x * 0.8 + p.z * 0.55) + 0.35 * sin(t * 3.3 + p.x * 1.9 + p.z * 1.3);
+        p.x += sway * 0.085 * amt;
+        p.z += sway * 0.055 * amt;
+    }
+    var o: VOut;
+    o.clip = g.view_proj * vec4<f32>(p, 1.0);
+    o.uv = v.uv;
+    o.light = v.light;
+    o.world = p;
+    return o;
+}
+
+fn fog_amount(dist: f32) -> f32 {
+    return clamp((dist - g.params.y) / max(g.params.z - g.params.y, 1.0), 0.0, 1.0);
+}
+
+fn hash21(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+fn vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+// 4 octaves, must match fbm() in SKY_WGSL so shadows line up under the clouds
+fn cloud_fbm(p: vec2<f32>) -> f32 {
+    var s = 0.0;
+    var a = 0.5;
+    var q = p;
+    for (var i = 0; i < 4; i = i + 1) {
+        s += a * vnoise(q);
+        q = q * 2.03 + vec2<f32>(17.3, 9.1);
+        a *= 0.5;
+    }
+    return s;
+}
+
+@fragment
+fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(atlas, atlas_sampler, i.uv);
+    if (c.a < 0.5) {
+        discard;
+    }
+    let daylight = g.params.w;
+    let t = g.params.x;
+    let amb = 0.2 + 0.8 * daylight;
+    var col = c.rgb * (i.light * amb + 0.035);
+
+    // warm sunrise / sunset light on lit faces
+    let sun_y = g.sun_dir.y;
+    let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
+    let warm = vec3<f32>(1.20, 0.88, 0.66);
+    col *= mix(vec3<f32>(1.0), warm, sunset * 0.6 * clamp(i.light, 0.0, 1.0));
+
+    // drifting cloud shadows that follow the sky clouds
+    let n = cloud_fbm((i.world.xz + vec2<f32>(t * 1.4, t * 0.5)) * 0.006);
+    let shadow = smoothstep(0.48, 0.68, n);
+    col *= mix(1.0, mix(1.0, 0.66, shadow), daylight);
+
+    let d = distance(i.world, g.cam_pos.xyz);
+    col = mix(col, g.fog_color.rgb, fog_amount(d));
+    return vec4<f32>(col, 1.0);
+}
+
+@fragment
+fn fs_water(i: VOut) -> @location(0) vec4<f32> {
+    let t = g.params.x;
+    let daylight = g.params.w;
+    // animated ripple distortion of the atlas lookup
+    let w1 = sin(i.world.x * 2.6 + t * 1.9) * 0.0018 + sin(i.world.z * 3.4 - t * 1.5) * 0.0018;
+    let w2 = cos(i.world.z * 2.9 + t * 2.1) * 0.0018 + cos(i.world.x * 3.8 - t * 1.3) * 0.0018;
+    // distort uv but stay inside this atlas tile (never bleed into neighbouring tiles)
+    let tiles = i.uv * 16.0;
+    let tile_id = floor(tiles);
+    let local = clamp(fract(tiles) + vec2<f32>(w1, w2) * 16.0, vec2<f32>(0.03), vec2<f32>(0.97));
+    let c = textureSample(atlas, atlas_sampler, (tile_id + local) / 16.0);
+
+    let view = normalize(g.cam_pos.xyz - i.world);
+    let fres = pow(1.0 - clamp(view.y, 0.0, 1.0), 3.0);
+    // sky reflection at grazing angles
+    let sky_day = vec3<f32>(0.62, 0.78, 0.95);
+    let sky_night = vec3<f32>(0.03, 0.04, 0.09);
+    let sky_col = mix(sky_night, sky_day, daylight);
+    let sun_y = g.sun_dir.y;
+    let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
+    let refl = mix(sky_col, vec3<f32>(0.95, 0.55, 0.36), sunset * 0.5);
+
+    // sun specular highlight on perturbed normal
+    let n = normalize(vec3<f32>(w1 * 48.0, 1.0, w2 * 48.0));
+    let h = normalize(normalize(g.sun_dir.xyz) + view);
+    let spec = pow(max(dot(n, h), 0.0), 80.0) * 1.3 * daylight;
+
+    let amb = 0.24 + 0.76 * daylight;
+    var col = c.rgb * (i.light * amb + 0.07);
+    col = mix(col, refl, fres * 0.55);
+    col += vec3<f32>(1.0, 0.95, 0.82) * spec;
+    // soft moving glints on the ripples
+    let g1 = sin(i.world.x * 1.9 + t * 1.2) * sin(i.world.z * 2.3 - t * 1.0);
+    let glint = smoothstep(0.82, 1.0, g1);
+    col += vec3<f32>(0.75, 0.88, 1.0) * glint * (0.04 + 0.08 * daylight);
+
+    let d = distance(i.world, g.cam_pos.xyz);
+    col = mix(col, g.fog_color.rgb, fog_amount(d));
+    let alpha = mix(c.a, 0.94, fres * 0.8);
+    return vec4<f32>(col, alpha);
+}
+"#;
+
+pub const SKY_WGSL: &str = r#"
+struct SkyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+};
+
+@vertex
+fn vs_sky(@builtin(vertex_index) vi: u32) -> SkyOut {
+    var pts = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0)
+    );
+    let p = pts[vi];
+    var o: SkyOut;
+    o.clip = vec4<f32>(p, 1.0, 1.0);
+    o.ndc = p;
+    return o;
+}
+
+fn hash21(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+fn hash31(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+}
+fn vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+fn fbm(p: vec2<f32>) -> f32 {
+    var s = 0.0;
+    var a = 0.5;
+    var q = p;
+    for (var i = 0; i < 4; i = i + 1) {
+        s += a * vnoise(q);
+        q = q * 2.03 + vec2<f32>(17.3, 9.1);
+        a *= 0.5;
+    }
+    return s;
+}
+fn sky_tint(sun_y: f32, day: f32, dir_y: f32) -> vec3<f32> {
+    let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
+    let zen_day = vec3<f32>(0.20, 0.42, 0.86);
+    let zen_night = vec3<f32>(0.010, 0.015, 0.045);
+    let hor_day = vec3<f32>(0.64, 0.79, 0.95);
+    let hor_night = vec3<f32>(0.035, 0.045, 0.10);
+    var zen = mix(zen_night, zen_day, day);
+    var hor = mix(hor_night, hor_day, day);
+    let warm = vec3<f32>(0.95, 0.48, 0.24);
+    hor = mix(hor, warm, sunset * 0.6);
+    zen = mix(zen, warm * 0.6, sunset * 0.25);
+    let t = pow(clamp(dir_y, 0.0, 1.0), 0.55);
+    return mix(hor, zen, t);
+}
+
+@fragment
+fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
+    let far = g.inv_view_proj * vec4<f32>(i.ndc, 1.0, 1.0);
+    let dir = normalize(far.xyz / far.w - g.cam_pos.xyz);
+    let sun = normalize(g.sun_dir.xyz);
+    let day = g.params.w;
+    let time = g.params.x;
+    let sun_y = sun.y;
+    let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
+
+    var col = sky_tint(sun_y, day, dir.y);
+    if (dir.y < 0.0) {
+        col = col * 0.82;
+    }
+
+    // stars with slow twinkle
+    if (dir.y > 0.03) {
+        let cell = floor(dir * 220.0);
+        let h = hash31(cell);
+        if (h > 0.9966) {
+            let tw = 0.6 + 0.4 * sin(time * 2.0 + h * 500.0);
+            col += vec3<f32>(0.82, 0.9, 1.0) * (1.0 - day) * tw * smoothstep(0.03, 0.25, dir.y);
+        }
+        // faint milky way band
+        let band = exp(-pow(dot(dir, normalize(vec3<f32>(0.45, 0.35, 0.82))) * 3.2, 2.0));
+        let dust = fbm(dir.xz * 26.0 + dir.y * 11.0);
+        col += vec3<f32>(0.10, 0.12, 0.20) * band * dust * (1.0 - day) * 0.8;
+    }
+
+    // sun
+    let sd = dot(dir, sun);
+    let sun_disc = smoothstep(0.99915, 0.99955, sd);
+    let sun_glow = pow(max(sd, 0.0), 180.0) * 0.55 + pow(max(sd, 0.0), 16.0) * 0.12 + pow(max(sd, 0.0), 4.0) * 0.06;
+    col += vec3<f32>(1.0, 0.86, 0.55) * sun_glow * (0.35 + 0.65 * day);
+    col = mix(col, vec3<f32>(1.0, 0.95, 0.78), sun_disc * smoothstep(-0.1, 0.02, sun_y));
+
+    // moon (opposite the sun), with a soft crescent shadow
+    let md = dot(dir, -sun);
+    let moon_disc = smoothstep(0.9993, 0.9996, md);
+    col += vec3<f32>(0.55, 0.65, 0.85) * pow(max(md, 0.0), 300.0) * 0.3 * (1.0 - day * 0.8);
+    let moon_col = vec3<f32>(0.82, 0.86, 0.95) * (0.55 + 0.45 * smoothstep(-0.3, 0.3, dir.y));
+    col = mix(col, moon_col, moon_disc * (1.0 - day * 0.85));
+
+    // clouds on a plane at y = 132
+    if (dir.y > 0.025) {
+        let cloud_y = 132.0;
+        let tc = (cloud_y - g.cam_pos.y) / dir.y;
+        if (tc > 0.0) {
+            let pos = g.cam_pos.xz + dir.xz * tc + vec2<f32>(time * 1.4, time * 0.5);
+            let n = fbm(pos * 0.006);
+            let cover = smoothstep(0.50, 0.70, n);
+            let fade = exp(-tc * 0.00045) * smoothstep(0.025, 0.12, dir.y);
+            let a = cover * fade * 0.85;
+            var cloud_col = mix(vec3<f32>(0.10, 0.11, 0.16), vec3<f32>(1.0, 1.0, 1.0), day);
+            cloud_col = mix(cloud_col, vec3<f32>(1.0, 0.68, 0.50), sunset * 0.7);
+            let shade = 0.80 + 0.20 * clamp(n * 1.3, 0.0, 1.0);
+            col = mix(col, cloud_col * shade, a);
+        }
+    }
+
+    return vec4<f32>(col, 1.0);
+}
+"#;
+
+pub const LINE_WGSL: &str = r#"
+struct LIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) color: vec4<f32>,
+};
+struct LOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+@vertex
+fn vs_line(v: LIn) -> LOut {
+    var o: LOut;
+    o.clip = g.view_proj * vec4<f32>(v.pos, 1.0);
+    o.color = v.color;
+    return o;
+}
+@fragment
+fn fs_line(i: LOut) -> @location(0) vec4<f32> {
+    return i.color;
+}
+"#;
+
+pub const HUD_WGSL: &str = r#"
+struct HIn {
+    @location(0) pos: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+};
+struct HOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+};
+@vertex
+fn vs_hud(v: HIn) -> HOut {
+    let nx = v.pos.x / g.screen.x * 2.0 - 1.0;
+    let ny = 1.0 - v.pos.y / g.screen.y * 2.0;
+    var o: HOut;
+    o.clip = vec4<f32>(nx, ny, 0.0, 1.0);
+    o.uv = v.uv;
+    o.color = v.color;
+    return o;
+}
+@fragment
+fn fs_hud(i: HOut) -> @location(0) vec4<f32> {
+    let c = textureSample(atlas, atlas_sampler, i.uv);
+    return vec4<f32>(c.rgb * i.color.rgb, c.a * i.color.a);
+}
+"#;
+
+// Standalone post-processing shader: samples the resolved scene texture, applies
+// underwater refraction/tint, chromatic aberration, grading, vignette, damage pulse and grain.
+pub const POST_WGSL: &str = r#"
+struct Globals {
+    view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    cam_pos: vec4<f32>,
+    sun_dir: vec4<f32>,
+    fog_color: vec4<f32>,
+    params: vec4<f32>,
+    screen: vec4<f32>,
+    fx: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(0) var scene_tex: texture_2d<f32>;
+@group(1) @binding(1) var scene_sampler: sampler;
+
+struct POut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_post(@builtin(vertex_index) vi: u32) -> POut {
+    var pts = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0)
+    );
+    let p = pts[vi];
+    var o: POut;
+    o.clip = vec4<f32>(p, 0.0, 1.0);
+    o.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return o;
+}
+
+fn hash21(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+@fragment
+fn fs_post(i: POut) -> @location(0) vec4<f32> {
+    var uv = i.uv;
+    let t = g.params.x;
+    let underwater = g.fx.x;
+    if (underwater > 0.5) {
+        uv.x += sin(uv.y * 38.0 + t * 3.4) * 0.004 + sin(uv.y * 71.0 - t * 2.1) * 0.0015;
+        uv.y += cos(uv.x * 31.0 + t * 2.7) * 0.003 + cos(uv.x * 59.0 + t * 3.9) * 0.0012;
+    }
+    let c = vec2<f32>(0.5, 0.5);
+    let d = uv - c;
+    let ca = dot(d, d) * 0.010;
+    var col = vec3<f32>(
+        textureSample(scene_tex, scene_sampler, uv + d * ca).r,
+        textureSample(scene_tex, scene_sampler, uv).g,
+        textureSample(scene_tex, scene_sampler, uv - d * ca).b
+    );
+    if (underwater > 0.5) {
+        col = mix(col, col * vec3<f32>(0.55, 0.86, 1.15) + vec3<f32>(0.0, 0.02, 0.07), 0.7);
+    }
+    // saturation + gentle contrast
+    let lum = dot(col, vec3<f32>(0.299, 0.587, 0.114));
+    col = mix(vec3<f32>(lum), col, 1.14);
+    col = clamp((col - vec3<f32>(0.5)) * 1.05 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+    // warm days, cool nights
+    col *= mix(vec3<f32>(0.93, 0.97, 1.07), vec3<f32>(1.03, 1.0, 0.96), g.params.w);
+    // vignette
+    let v = smoothstep(1.02, 0.38, length(d * vec2<f32>(1.08, 1.0)));
+    col *= mix(0.70, 1.0, v);
+    // damage pulse from the edges
+    let dmg = g.fx.y;
+    col = mix(col, vec3<f32>(0.62, 0.04, 0.04), dmg * 0.45 * smoothstep(0.25, 0.9, length(d) * 1.35));
+    // fine film grain
+    let n = hash21(i.clip.xy + vec2<f32>(fract(t * 7.0) * 113.0, fract(t * 3.0) * 57.0));
+    col += vec3<f32>((n - 0.5) * 0.018);
+    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+"#;

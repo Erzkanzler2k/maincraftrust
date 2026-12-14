@@ -1,0 +1,1765 @@
+// Renderer + game state for MainCraftRust (wgpu 24).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use glam::{IVec3, Mat4, Vec3};
+use wgpu::util::DeviceExt;
+use winit::event::MouseButton;
+use winit::keyboard::KeyCode;
+use winit::window::{CursorGrabMode, Window};
+
+use crate::atlas::{self, TILE};
+use crate::block::*;
+use crate::hud::{rgba, Hud, HudVertex};
+use crate::mesh::{self, MeshData, Vertex};
+use crate::mobs::{self, Mob};
+use crate::noise::Rng;
+use crate::player::{Input, Player, PlayerSave, PLAYER_HALF_WIDTH, PLAYER_HEIGHT};
+use crate::shaders;
+use crate::world::{World, CHUNK_SIZE, DAY_LENGTH, SAVE_FILE};
+
+pub const RENDER_DISTANCE: i32 = 7;
+const MSAA: u32 = 4;
+const LINE_CAP: usize = 8192;
+const HUD_CAP: usize = 60000;
+const MOB_V_CAP: usize = 24000;
+const MOB_I_CAP: usize = 36000;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Globals {
+    view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
+    cam_pos: [f32; 4],
+    sun_dir: [f32; 4],
+    fog_color: [f32; 4],
+    params: [f32; 4],
+    screen: [f32; 4],
+    fx: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LineVertex {
+    pos: [f32; 3],
+    color: [f32; 4],
+}
+
+struct GpuMesh {
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    count: u32,
+}
+
+#[derive(Default)]
+struct GpuChunk {
+    opaque: Option<GpuMesh>,
+    water: Option<GpuMesh>,
+}
+
+struct Particle {
+    pos: Vec3,
+    vel: Vec3,
+    life: f32,
+    max_life: f32,
+    color: [f32; 4],
+}
+
+pub struct Renderer {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    depth_view: wgpu::TextureView,
+    scene_msaa_view: Option<wgpu::TextureView>,
+    scene_resolve_view: wgpu::TextureView,
+    globals_buf: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    scene_layout: wgpu::BindGroupLayout,
+    scene_bind_group: wgpu::BindGroup,
+    scene_sampler: wgpu::Sampler,
+    sky_pipeline: wgpu::RenderPipeline,
+    terrain_opaque: wgpu::RenderPipeline,
+    terrain_water: wgpu::RenderPipeline,
+    line_pipeline: wgpu::RenderPipeline,
+    hud_pipeline: wgpu::RenderPipeline,
+    post_pipeline: wgpu::RenderPipeline,
+    sample_count: u32,
+
+    line_buf: wgpu::Buffer,
+    hud_buf: wgpu::Buffer,
+    mob_vb: wgpu::Buffer,
+    mob_ib: wgpu::Buffer,
+    mob_v: Vec<Vertex>,
+    mob_i: Vec<u32>,
+    line_scratch: Vec<LineVertex>,
+    hud: Hud,
+    inv_slots: Vec<(f32, f32, f32, f32, u8)>,
+    hover_slot: Option<u8>,
+    tile_colors: Vec<[f32; 3]>,
+
+    pub world: World,
+    pub player: Player,
+    pub mobs: Vec<Mob>,
+    mob_rng: Rng,
+    spawn_timer: f32,
+    attack_cooldown: f32,
+    visit_lock: f32,
+    gpu_chunks: HashMap<(i32, i32), GpuChunk>,
+
+    pub playing: bool,
+    pub inventory_open: bool,
+    pub debug: bool,
+    keys: HashSet<KeyCode>,
+    mouse_left: bool,
+    mouse_right: bool,
+    prev_jump: bool,
+    jump_pressed: bool,
+    place_cooldown: f32,
+    breaking: Option<IVec3>,
+    break_progress: f32,
+    last_space_press: Option<Instant>,
+    cursor_pos: (f32, f32),
+    size: (u32, u32),
+    aspect: f32,
+
+    particles: Vec<Particle>,
+    tick: f32,
+    fps_timer: f32,
+    fps_frames: u32,
+    fps: f32,
+    save_timer: f32,
+    toast: Option<(String, f32)>,
+    debug_target: Option<(String, IVec3)>,
+    debug_mob: Option<(String, f32, f32)>,
+    pub loaded_from_save: bool,
+    break_particles_pending: Option<(IVec3, u8)>,
+}
+
+impl Renderer {
+    pub async fn new(window: Arc<Window>) -> Result<Self, String> {
+        let size = window.inner_size();
+        let width = size.width.max(1);
+        let height = size.height.max(1);
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::PRIMARY,
+            ..Default::default()
+        });
+        let surface = instance.create_surface(window.clone()).map_err(|e| format!("create_surface: {e}"))?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await
+            .ok_or_else(|| "no suitable GPU adapter".to_string())?;
+        let info = adapter.get_info();
+        log::info!("GPU: {} ({:?})", info.name, info.backend);
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("maincraftrust"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: wgpu::Limits::default(),
+                    memory_hints: wgpu::MemoryHints::default(),
+                },
+                None,
+            )
+            .await
+            .map_err(|e| format!("request_device: {e}"))?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| matches!(f, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm))
+            .unwrap_or(caps.formats[0]);
+        let mut config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+        };
+        // clamp to supported size
+        let max_dim = device.limits().max_texture_dimension_2d;
+        config.width = width.min(max_dim);
+        config.height = height.min(max_dim);
+        surface.configure(&device, &config);
+
+        let sample_count = if MSAA > 1 { MSAA } else { 1 };
+        let (depth_view, scene_msaa_view, scene_resolve_view) = create_targets(&device, &config, sample_count);
+
+        // scene texture layout (post-processing input)
+        let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("scene_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let scene_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("scene_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let scene_bind_group = make_scene_bind_group(&device, &scene_layout, &scene_resolve_view, &scene_sampler);
+
+        // ---- atlas texture ----
+        let atlas_data = atlas::build_atlas();
+        let atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("atlas"),
+            size: wgpu::Extent3d { width: atlas::SIZE as u32, height: atlas::SIZE as u32, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &atlas_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &atlas_data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some((atlas::SIZE * 4) as u32),
+                rows_per_image: Some(atlas::SIZE as u32),
+            },
+            wgpu::Extent3d { width: atlas::SIZE as u32, height: atlas::SIZE as u32, depth_or_array_layers: 1 },
+        );
+        let atlas_view = atlas_tex.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("atlas_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("globals_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globals_bind_group"),
+            layout: &bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pipeline_layout"),
+            bind_group_layouts: &[&bind_group_layout],
+            push_constant_ranges: &[],
+        });
+
+        // ---- shaders ----
+        let make_shader = |body: &str, label: &str| -> wgpu::ShaderModule {
+            let src = format!("{}\n{}", shaders::GLOBALS_WGSL, body);
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            })
+        };
+        let terrain_mod = make_shader(shaders::TERRAIN_WGSL, "terrain");
+        let sky_mod = make_shader(shaders::SKY_WGSL, "sky");
+        let line_mod = make_shader(shaders::LINE_WGSL, "line");
+        let hud_mod = make_shader(shaders::HUD_WGSL, "hud");
+        let post_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post"),
+            source: wgpu::ShaderSource::Wgsl(shaders::POST_WGSL.into()),
+        });
+
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 12, shader_location: 1 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 20, shader_location: 2 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 24, shader_location: 3 },
+            ],
+        };
+        let line_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<LineVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 12, shader_location: 1 },
+            ],
+        };
+        let hud_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<HudVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 8, shader_location: 1 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 2 },
+            ],
+        };
+
+        // main pass renders into the offscreen scene texture; only the post pass writes the swapchain
+        let scene_format = wgpu::TextureFormat::Rgba8Unorm;
+        let sky_pipeline = make_pipeline(
+            &device, &pipeline_layout, &sky_mod, "vs_sky", "fs_sky", None,
+            wgpu::PrimitiveTopology::TriangleList, None, false, wgpu::CompareFunction::Always, None, sample_count, scene_format,
+        );
+        let terrain_opaque = make_pipeline(
+            &device, &pipeline_layout, &terrain_mod, "vs_terrain", "fs_opaque", Some(vertex_layout.clone()),
+            wgpu::PrimitiveTopology::TriangleList, Some(wgpu::Face::Back), true, wgpu::CompareFunction::Less, None, sample_count, scene_format,
+        );
+        let terrain_water = make_pipeline(
+            &device, &pipeline_layout, &terrain_mod, "vs_terrain", "fs_water", Some(vertex_layout),
+            wgpu::PrimitiveTopology::TriangleList, None, false, wgpu::CompareFunction::Less, Some(wgpu::BlendState::ALPHA_BLENDING), sample_count, scene_format,
+        );
+        let line_pipeline = make_pipeline(
+            &device, &pipeline_layout, &line_mod, "vs_line", "fs_line", Some(line_layout),
+            wgpu::PrimitiveTopology::LineList, None, false, wgpu::CompareFunction::LessEqual, Some(wgpu::BlendState::ALPHA_BLENDING), sample_count, scene_format,
+        );
+        let hud_pipeline = make_pipeline(
+            &device, &pipeline_layout, &hud_mod, "vs_hud", "fs_hud", Some(hud_layout),
+            wgpu::PrimitiveTopology::TriangleList, None, false, wgpu::CompareFunction::Always, Some(wgpu::BlendState::ALPHA_BLENDING), sample_count, scene_format,
+        );
+        let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post_layout"),
+            bind_group_layouts: &[&bind_group_layout, &scene_layout],
+            push_constant_ranges: &[],
+        });
+        let post_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("post"),
+            layout: Some(&post_layout),
+            vertex: wgpu::VertexState {
+                module: &post_mod,
+                entry_point: Some("vs_post"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
+            fragment: Some(wgpu::FragmentState {
+                module: &post_mod,
+                entry_point: Some("fs_post"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+
+        let line_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lines"),
+            size: (LINE_CAP * std::mem::size_of::<LineVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let hud_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hud"),
+            size: (HUD_CAP * std::mem::size_of::<HudVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mob_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mob_vb"),
+            size: (MOB_V_CAP * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mob_ib = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mob_ib"),
+            size: (MOB_I_CAP * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // average tile colors for particles
+        let mut tile_colors = vec![[0.5f32, 0.5, 0.5]; 256];
+        for tile in 0..256usize {
+            let mut acc = [0.0f32; 3];
+            let mut n = 0.0f32;
+            let col = tile % atlas::COLS;
+            let row = tile / atlas::COLS;
+            for py in 0..TILE {
+                for px in 0..TILE {
+                    let x = col * TILE + px;
+                    let y = row * TILE + py;
+                    let i = (y * atlas::SIZE + x) * 4;
+                    if atlas_data[i + 3] > 100 {
+                        acc[0] += atlas_data[i] as f32 / 255.0;
+                        acc[1] += atlas_data[i + 1] as f32 / 255.0;
+                        acc[2] += atlas_data[i + 2] as f32 / 255.0;
+                        n += 1.0;
+                    }
+                }
+            }
+            if n > 0.0 {
+                tile_colors[tile] = [acc[0] / n, acc[1] / n, acc[2] / n];
+            }
+        }
+
+        // ---- world & player ----
+        let loaded = World::load(SAVE_FILE);
+        let (world, player, loaded_from_save) = match loaded {
+            Some((world, save)) => {
+                let mut p = Player::new(save.spawn);
+                save.apply(&mut p);
+                (world, p, true)
+            }
+            None => {
+                let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(12345);
+                let mut world = World::new(seed);
+                world.ensure_chunk(0, 0);
+                // find a dry spawn column in chunk (0,0)
+                let mut best = (8.5f32, 80.0f32, 8.5f32);
+                'outer: for lz in 0..16 {
+                    for lx in 0..16 {
+                        let col = world.column_info(lx, lz);
+                        if col.height > crate::world::SEA_LEVEL + 1 && col.height < 110 {
+                            let h = world.highest_solid(lx, lz).unwrap_or(col.height);
+                            // prefer a column with open air above (not inside a tree canopy)
+                            if world.get_block(lx, h + 1, lz) == AIR && world.get_block(lx, h + 2, lz) == AIR && world.get_block(lx + 1, h + 1, lz) == AIR {
+                                best = (lx as f32 + 0.5, h as f32 + 1.05, lz as f32 + 0.5);
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+                world.spawn = Vec3::new(best.0, best.1, best.2);
+                let p = Player::new(world.spawn);
+                (world, p, false)
+            }
+        };
+        let mut renderer = Self {
+            window,
+            surface,
+            device,
+            queue,
+            config,
+            depth_view,
+            scene_msaa_view,
+            scene_resolve_view,
+            globals_buf,
+            bind_group,
+            scene_layout,
+            scene_bind_group,
+            scene_sampler,
+            sky_pipeline,
+            terrain_opaque,
+            terrain_water,
+            line_pipeline,
+            hud_pipeline,
+            post_pipeline,
+            sample_count,
+            line_buf,
+            hud_buf,
+            mob_vb,
+            mob_ib,
+            mob_v: Vec::with_capacity(MOB_V_CAP),
+            mob_i: Vec::with_capacity(MOB_I_CAP),
+            line_scratch: Vec::with_capacity(LINE_CAP),
+            hud: Hud::new(width as f32, height as f32),
+            inv_slots: Vec::new(),
+            hover_slot: None,
+            tile_colors,
+            world,
+            player,
+            mobs: Vec::new(),
+            mob_rng: Rng::new(0x51ED5EED),
+            spawn_timer: 0.0,
+            attack_cooldown: 0.0,
+            visit_lock: 0.0,
+            gpu_chunks: HashMap::new(),
+            playing: false,
+            inventory_open: false,
+            debug: false,
+            keys: HashSet::new(),
+            mouse_left: false,
+            mouse_right: false,
+            prev_jump: false,
+            jump_pressed: false,
+            place_cooldown: 0.0,
+            breaking: None,
+            break_progress: 0.0,
+            last_space_press: None,
+            cursor_pos: (width as f32 * 0.5, height as f32 * 0.5),
+            size: (width, height),
+            aspect: width as f32 / height as f32,
+            particles: Vec::new(),
+            tick: 0.0,
+            fps_timer: 0.0,
+            fps_frames: 0,
+            fps: 0.0,
+            save_timer: 0.0,
+            toast: None,
+            debug_target: None,
+            debug_mob: None,
+            loaded_from_save,
+            break_particles_pending: None,
+        };
+        // make sure the area around the spawn has terrain immediately
+        let pcx = renderer.player.pos.x.div_euclid(16.0) as i32;
+        let pcz = renderer.player.pos.z.div_euclid(16.0) as i32;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                renderer.world.ensure_chunk(pcx + dx, pcz + dz);
+            }
+        }
+        if !renderer.loaded_from_save {
+            if let Some(h) = renderer.world.highest_solid(renderer.world.spawn.x.floor() as i32, renderer.world.spawn.z.floor() as i32) {
+                renderer.player.pos.y = h as f32 + 1.02;
+                renderer.player.spawn = renderer.player.pos;
+            }
+        }
+        let seed_mix = renderer.world.seed.wrapping_mul(2654435761) ^ renderer.tick.to_bits();
+        renderer.mob_rng = Rng::new(seed_mix as u64);
+        for _ in 0..3 {
+            let before = renderer.mobs.len();
+            mobs::try_spawn(&renderer.world, &mut renderer.mobs, renderer.player.pos, &mut renderer.mob_rng, true);
+            if renderer.mobs.len() == before && renderer.mobs.len() >= 3 {
+                break;
+            }
+        }
+        // MCR_SHOWCASE=1 spawns one of each mob in front of the spawn for a visual smoke test
+        if std::env::var("MCR_SHOWCASE").is_ok() {
+            let p = renderer.player.pos;
+            let yaw = renderer.player.yaw;
+            let f = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+            let r = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
+            let lift = Vec3::new(0.0, 0.6, 0.0);
+            renderer.mobs.push(Mob::new(mobs::MobKind::Pig, p + f * 4.0 - r * 1.7 + lift));
+            renderer.mobs.push(Mob::new(mobs::MobKind::Sheep, p + f * 5.0 - r * 0.55 + lift));
+            renderer.mobs.push(Mob::new(mobs::MobKind::Cow, p + f * 5.0 + r * 0.75 + lift));
+            renderer.mobs.push(Mob::new(mobs::MobKind::Zombie, p + f * 4.5 + r * 2.1 + lift));
+            renderer.debug = true;
+        }
+        // MCR_VISIT=<biome|pyramid|tower> teleports the player above an example for visual checks
+        if let Ok(what) = std::env::var("MCR_VISIT") {
+            renderer.visit(&what);
+            renderer.debug = true;
+        }
+        renderer.capture_cursor_inner();
+        Ok(renderer)
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let max_dim = self.device.limits().max_texture_dimension_2d;
+        let w = width.min(max_dim);
+        let h = height.min(max_dim);
+        self.config.width = w;
+        self.config.height = h;
+        self.size = (w, h);
+        self.aspect = w as f32 / h as f32;
+        self.surface.configure(&self.device, &self.config);
+        let (depth, msaa, resolve) = create_targets(&self.device, &self.config, self.sample_count);
+        self.depth_view = depth;
+        self.scene_msaa_view = msaa;
+        self.scene_resolve_view = resolve;
+        self.scene_bind_group = make_scene_bind_group(&self.device, &self.scene_layout, &self.scene_resolve_view, &self.scene_sampler);
+    }
+
+    // ---------------- cursor / focus ----------------
+
+    fn capture_cursor_inner(&mut self) {
+        let _ = self.window.set_cursor_grab(CursorGrabMode::Locked)
+            .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined));
+        self.window.set_cursor_visible(false);
+        self.playing = true;
+        self.keys.clear();
+    }
+
+    pub fn capture_cursor(&mut self) {
+        if !self.inventory_open {
+            self.capture_cursor_inner();
+        }
+    }
+
+    pub fn release_cursor(&mut self) {
+        let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+        self.window.set_cursor_visible(true);
+        self.playing = false;
+        self.keys.clear();
+        self.mouse_left = false;
+        self.mouse_right = false;
+    }
+
+    pub fn pause(&mut self) {
+        self.release_cursor();
+        self.breaking = None;
+        self.break_progress = 0.0;
+    }
+
+    pub fn on_focus(&mut self, focused: bool) {
+        if focused {
+            if self.playing && !self.inventory_open {
+                self.capture_cursor_inner();
+            }
+        } else {
+            self.pause();
+        }
+    }
+
+    pub fn on_exit(&mut self) {
+        self.save_game();
+    }
+
+    /// Debug helper for MCR_VISIT: find a biome or landmark and place the player in front of it.
+    fn visit(&mut self, what: &str) {
+        let want = match what {
+            "ocean" => Some(crate::world::Biome::Ocean),
+            "beach" => Some(crate::world::Biome::Beach),
+            "plains" => Some(crate::world::Biome::Plains),
+            "forest" => Some(crate::world::Biome::Forest),
+            "cherry" => Some(crate::world::Biome::CherryGrove),
+            "jungle" => Some(crate::world::Biome::Jungle),
+            "savanna" => Some(crate::world::Biome::Savanna),
+            "desert" => Some(crate::world::Biome::Desert),
+            "badlands" => Some(crate::world::Biome::Badlands),
+            "snowy" => Some(crate::world::Biome::Snowy),
+            "taiga" => Some(crate::world::Biome::Taiga),
+            "mountains" => Some(crate::world::Biome::Mountains),
+            _ => None,
+        };
+        let mut target: Option<(i32, i32, i32)> = None;
+        if what == "pyramid" || what == "tower" {
+            let s = self.world.seed;
+            'regions: for rz in -16..=16 {
+                for rx in -16..=16 {
+                    let hv = crate::noise::hash2(rx, rz, s.wrapping_add(6000));
+                    let wx = rx * crate::world::REGION + 24 + (hv % 96) as i32;
+                    let wz = rz * crate::world::REGION + 24 + ((hv >> 8) % 96) as i32;
+                    let col = self.world.column_info(wx, wz);
+                    let kind = (hv >> 16) % 4;
+                    let ok = if what == "pyramid" {
+                        col.biome == crate::world::Biome::Desert && kind < 3
+                    } else {
+                        matches!(col.biome, crate::world::Biome::Plains | crate::world::Biome::Savanna | crate::world::Biome::Forest | crate::world::Biome::Taiga) && kind == 0
+                    };
+                    if ok {
+                        target = Some((wx, col.height, wz));
+                        break 'regions;
+                    }
+                }
+            }
+        } else if let Some(biome) = want {
+            let mut fallback: Option<(i32, i32, i32)> = None;
+            'scan: for z in (-4200..=4200).step_by(20) {
+                for x in (-4200..=4200).step_by(20) {
+                    let col = self.world.column_info(x, z);
+                    if col.biome != biome {
+                        continue;
+                    }
+                    let good = if biome == crate::world::Biome::Ocean {
+                        col.height < crate::world::SEA_LEVEL - 6
+                    } else {
+                        col.height > crate::world::SEA_LEVEL
+                    };
+                    if !good {
+                        continue;
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((x, col.height, z));
+                    }
+                    // prefer large biome areas: all 3x3 samples around must match too
+                    let mut ok = true;
+                    'nb: for dz in [-12, 0, 12] {
+                        for dx in [-12, 0, 12] {
+                            if self.world.column_info(x + dx, z + dz).biome != biome {
+                                ok = false;
+                                break 'nb;
+                            }
+                        }
+                    }
+                    if ok {
+                        target = Some((x, col.height, z));
+                        break 'scan;
+                    }
+                }
+            }
+            if target.is_none() {
+                target = fallback;
+            }
+        }
+        let Some((tx, ty, tz)) = target else {
+            log::warn!("MCR_VISIT: nothing found for {what}");
+            return;
+        };
+        let dist = if what == "pyramid" { 20 } else if what == "tower" { 17 } else { 10 };
+        let px = tx as f32 + 0.5;
+        let pz = tz as f32 + 0.5 + dist as f32;
+        let py = ty as f32 + 9.0;
+        // make sure the area around the target is generated
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                self.world.ensure_chunk((px.floor() as i32 >> 4) + dx, (pz.floor() as i32 >> 4) + dz);
+            }
+        }
+        self.player.pos = Vec3::new(px, py, pz);
+        self.player.vel = Vec3::ZERO;
+        self.player.flying = true;
+        self.player.yaw = 0.0;
+        self.player.pitch = if what == "pyramid" || what == "tower" { -0.12 } else { -0.28 };
+        self.player.spawn = Vec3::new(px, py, pz);
+        self.mobs.clear();
+        self.visit_lock = 3.0;
+    }
+
+    fn save_game(&mut self) {
+        let save = PlayerSave::from_player(&self.player);
+        match self.world.save(SAVE_FILE, &save) {
+            Ok(_) => log::info!("world saved"),
+            Err(e) => log::warn!("save failed: {e}"),
+        }
+    }
+
+    // ---------------- input ----------------
+
+    pub fn on_key(&mut self, code: KeyCode, pressed: bool) {
+        if pressed {
+            self.keys.insert(code);
+            match code {
+                KeyCode::Escape => {
+                    if self.inventory_open {
+                        self.inventory_open = false;
+                        self.capture_cursor_inner();
+                    } else if self.playing {
+                        self.pause();
+                    } else {
+                        self.capture_cursor_inner();
+                    }
+                }
+                KeyCode::KeyE => {
+                    if self.inventory_open {
+                        self.inventory_open = false;
+                        self.capture_cursor_inner();
+                    } else if self.playing {
+                        self.inventory_open = true;
+                        self.release_cursor();
+                    }
+                }
+                KeyCode::F3 => self.debug = !self.debug,
+                KeyCode::KeyF => {
+                    if self.playing && !self.inventory_open {
+                        self.player.flying = !self.player.flying;
+                        self.player.vel.y = 0.0;
+                        self.toast = Some((if self.player.flying { "FLYING ON".into() } else { "FLYING OFF".into() }, 1.5));
+                    }
+                }
+                KeyCode::Space => {
+                    if self.playing && !self.inventory_open {
+                        let now = Instant::now();
+                        if let Some(prev) = self.last_space_press {
+                            if now.duration_since(prev).as_millis() < 320 {
+                                self.player.flying = !self.player.flying;
+                                self.player.vel.y = 0.0;
+                                self.last_space_press = None;
+                                self.toast = Some((if self.player.flying { "FLYING ON".into() } else { "FLYING OFF".into() }, 1.5));
+                            } else {
+                                self.last_space_press = Some(now);
+                            }
+                        } else {
+                            self.last_space_press = Some(now);
+                        }
+                        self.jump_pressed = true;
+                    }
+                }
+                _ => {
+                    if self.playing && !self.inventory_open {
+                        let digit = match code {
+                            KeyCode::Digit1 => Some(0),
+                            KeyCode::Digit2 => Some(1),
+                            KeyCode::Digit3 => Some(2),
+                            KeyCode::Digit4 => Some(3),
+                            KeyCode::Digit5 => Some(4),
+                            KeyCode::Digit6 => Some(5),
+                            KeyCode::Digit7 => Some(6),
+                            KeyCode::Digit8 => Some(7),
+                            KeyCode::Digit9 => Some(8),
+                            _ => None,
+                        };
+                        if let Some(d) = digit {
+                            self.player.selected = d;
+                        }
+                    }
+                }
+            }
+        } else {
+            self.keys.remove(&code);
+        }
+    }
+
+    pub fn on_mouse_button(&mut self, button: MouseButton, pressed: bool) {
+        if self.inventory_open {
+            if pressed && button == MouseButton::Left {
+                if let Some(id) = self.hover_slot {
+                    let sel = self.player.selected;
+                    self.player.hotbar[sel] = id;
+                }
+            }
+            return;
+        }
+        if !self.playing {
+            if pressed {
+                self.capture_cursor_inner();
+            }
+            return;
+        }
+        match button {
+            MouseButton::Left => self.mouse_left = pressed,
+            MouseButton::Right => self.mouse_right = pressed,
+            MouseButton::Middle => {
+                if pressed {
+                    let hit = self.world.raycast(self.player.eye(), self.player.forward(), 6.0);
+                    if let Some(hit) = hit {
+                        if hit.id != AIR && !is_liquid(hit.id) {
+                            let sel = self.player.selected;
+                            self.player.hotbar[sel] = hit.id;
+                            self.toast = Some((format!("PICKED {}", def(hit.id).name), 1.2));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn on_scroll(&mut self, dy: f32) {
+        if !self.playing || self.inventory_open || dy == 0.0 {
+            return;
+        }
+        let sel = self.player.selected as i32;
+        let next = (sel + if dy < 0.0 { 1 } else { -1 }).rem_euclid(9);
+        self.player.selected = next as usize;
+    }
+
+    pub fn on_mouse_motion(&mut self, dx: f32, dy: f32) {
+        if self.visit_lock > 0.0 {
+            return;
+        }
+        if self.playing && !self.inventory_open {
+            self.player.look(dx, dy, 0.0022);
+        }
+    }
+
+    pub fn on_cursor_moved(&mut self, x: f32, y: f32) {
+        let scale = self.window.scale_factor() as f32;
+        self.cursor_pos = (x * scale, y * scale);
+    }
+
+    // ---------------- per-frame update ----------------
+
+    pub fn frame(&mut self, dt: f32) {
+        self.tick += dt;
+        self.visit_lock = (self.visit_lock - dt).max(0.0);
+        self.fps_timer += dt;
+        self.fps_frames += 1;
+        if self.fps_timer >= 0.5 {
+            self.fps = self.fps_frames as f32 / self.fps_timer;
+            self.fps_timer = 0.0;
+            self.fps_frames = 0;
+        }
+        self.place_cooldown = (self.place_cooldown - dt).max(0.0);
+        if let Some((_, t)) = &mut self.toast {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.toast = None;
+            }
+        }
+
+        if self.playing && !self.inventory_open {
+            self.world.time = (self.world.time + dt as f64).rem_euclid(DAY_LENGTH);
+            let input = self.build_input();
+            let Renderer { world, player, .. } = self;
+            player.update(dt, world, input);
+            self.jump_pressed = false;
+            self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
+            self.update_interaction(dt);
+            let Renderer { world, player, mobs, mob_rng, .. } = self;
+            mobs::update_mobs(world, mobs, player, dt, mob_rng);
+            self.spawn_timer += dt;
+            if self.spawn_timer > 2.5 && self.mobs.len() < 14 {
+                self.spawn_timer = 0.0;
+                let Renderer { world, mobs, mob_rng, player, .. } = self;
+                mobs::try_spawn(world, mobs, player.pos, mob_rng, false);
+            }
+            self.update_particles(dt);
+            self.save_timer += dt;
+            if self.save_timer > 20.0 {
+                self.save_timer = 0.0;
+                self.save_game();
+            }
+        } else {
+            self.jump_pressed = false;
+            self.mouse_left = false;
+            self.mouse_right = false;
+            self.breaking = None;
+            self.break_progress = 0.0;
+        }
+        self.update_chunks();
+        self.render();
+    }
+
+    fn build_input(&self) -> Input {
+        let k = |c: KeyCode| self.keys.contains(&c);
+        let jump = k(KeyCode::Space);
+        let input = Input {
+            forward: k(KeyCode::KeyW) || k(KeyCode::ArrowUp),
+            back: k(KeyCode::KeyS) || k(KeyCode::ArrowDown),
+            left: k(KeyCode::KeyA) || k(KeyCode::ArrowLeft),
+            right: k(KeyCode::KeyD) || k(KeyCode::ArrowRight),
+            jump,
+            jump_pressed: self.jump_pressed && !self.prev_jump,
+            sneak: k(KeyCode::ShiftLeft) || k(KeyCode::ShiftRight),
+            sprint: k(KeyCode::ControlLeft) || k(KeyCode::ControlRight),
+            descend: k(KeyCode::KeyC),
+        };
+        input
+    }
+
+    fn update_interaction(&mut self, dt: f32) {
+        self.prev_jump = self.keys.contains(&KeyCode::Space);
+        let eye = self.player.eye();
+        let dir = self.player.forward();
+        let hit = self.world.raycast(eye, dir, 6.0);
+        self.debug_target = hit.map(|h| (def(h.id).name.to_string(), h.block));
+
+        // nearest mob under the crosshair
+        let mut mob_hit: Option<(usize, f32)> = None;
+        for (i, m) in self.mobs.iter().enumerate() {
+            if let Some(t) = mobs::ray_mob(m, eye, dir, 6.0) {
+                if mob_hit.map_or(true, |(_, bd)| t < bd) {
+                    mob_hit = Some((i, t));
+                }
+            }
+        }
+        let block_dist = hit.map_or(f32::MAX, |h| h.dist);
+        let mob_is_target = mob_hit.map_or(false, |(_, t)| t <= block_dist);
+        self.debug_mob = if mob_is_target {
+            mob_hit.map(|(i, t)| (self.mobs[i].kind.name().to_string(), self.mobs[i].health, t))
+        } else {
+            None
+        };
+
+        // attack the mob under the crosshair
+        if self.mouse_left && mob_is_target && self.attack_cooldown <= 0.0 {
+            if let Some((idx, t)) = mob_hit {
+                self.attack_cooldown = 0.42;
+                let point = eye + dir * t;
+                let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+                let dmg = 3.0 + self.mob_rng.f32() * 2.0;
+                let tile;
+                {
+                    let mob = &mut self.mobs[idx];
+                    mob.health -= dmg;
+                    mob.hurt_timer = 0.35;
+                    mob.flee_timer = 6.0;
+                    mob.vel.x += dirh.x * 5.0;
+                    mob.vel.z += dirh.z * 5.0;
+                    mob.vel.y = 4.5;
+                    tile = mob.kind.body_color_tile();
+                }
+                self.spawn_particles_at(point, tile, 9);
+            }
+        }
+
+        // ---- breaking ----
+        if self.mouse_left && !mob_is_target {
+            if let Some(h) = hit {
+                let hardness = def(h.id).hardness;
+                if hardness > 0.0 && self.breaking == Some(h.block) {
+                    let time = (hardness * 0.8).max(0.06);
+                    self.break_progress += dt / time;
+                    if self.break_progress >= 1.0 {
+                        let above = self.world.get_block(h.block.x, h.block.y + 1, h.block.z);
+                        self.world.set_block(h.block.x, h.block.y, h.block.z, AIR);
+                        self.spawn_break_particles(h.block, h.id);
+                        if is_plant(above) {
+                            self.world.set_block(h.block.x, h.block.y + 1, h.block.z, AIR);
+                        }
+                        self.breaking = None;
+                        self.break_progress = 0.0;
+                    }
+                } else if hardness > 0.0 {
+                    self.breaking = Some(h.block);
+                    self.break_progress = 0.0;
+                } else {
+                    // unbreakable: small shake of progress bar
+                    self.breaking = Some(h.block);
+                    self.break_progress = 0.0;
+                }
+            } else {
+                self.breaking = None;
+                self.break_progress = 0.0;
+            }
+        } else {
+            self.breaking = None;
+            self.break_progress = 0.0;
+        }
+
+        // ---- placing ----
+        if self.mouse_right && self.place_cooldown <= 0.0 {
+            if let Some(h) = hit {
+                let target = h.block + h.normal;
+                let existing = self.world.get_block(target.x, target.y, target.z);
+                let sel = self.player.hotbar[self.player.selected];
+                if sel != AIR && (existing == AIR || is_plant(existing) || is_liquid(existing)) {
+                    let mut allowed = target.y >= 1 && target.y < crate::world::WORLD_HEIGHT as i32;
+                    if is_plant(sel) {
+                        let below = self.world.get_block(target.x, target.y - 1, target.z);
+                        if !is_solid(below) || is_liquid(below) || is_plant(below) {
+                            allowed = false;
+                        }
+                    }
+                    if allowed && is_solid(sel) && self.block_intersects_player(target) {
+                        allowed = false;
+                    }
+                    if allowed {
+                        if self.world.set_block(target.x, target.y, target.z, sel) {
+                            self.place_cooldown = 0.18;
+                            self.mouse_left = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn block_intersects_player(&self, b: IVec3) -> bool {
+        let p = &self.player;
+        let hw = PLAYER_HALF_WIDTH;
+        let (px0, px1) = (p.pos.x - hw, p.pos.x + hw);
+        let (py0, py1) = (p.pos.y, p.pos.y + PLAYER_HEIGHT);
+        let (pz0, pz1) = (p.pos.z - hw, p.pos.z + hw);
+        let (bx0, bx1) = (b.x as f32, b.x as f32 + 1.0);
+        let (by0, by1) = (b.y as f32, b.y as f32 + 1.0);
+        let (bz0, bz1) = (b.z as f32, b.z as f32 + 1.0);
+        px1 > bx0 && px0 < bx1 && py1 > by0 && py0 < by1 && pz1 > bz0 && pz0 < bz1
+    }
+
+    fn spawn_break_particles(&mut self, block: IVec3, id: u8) {
+        let tile = def(id).top;
+        let center = Vec3::new(block.x as f32 + 0.5, block.y as f32 + 0.5, block.z as f32 + 0.5);
+        self.spawn_particles_at(center, tile, 12);
+    }
+
+    fn spawn_particles_at(&mut self, center: Vec3, tile: u8, count: usize) {
+        let base = self.tile_colors[(tile as usize).min(self.tile_colors.len() - 1)];
+        let mut seed = (center.x.to_bits()).wrapping_mul(73856093) ^ (center.y.to_bits()).wrapping_mul(19349663) ^ (center.z.to_bits()).wrapping_mul(83492791) ^ (self.tick * 1000.0) as u32;
+        for _ in 0..count {
+            seed = crate::noise::hash_u32(seed.wrapping_add(0x9e3779b9));
+            let r1 = (seed & 0xffff) as f32 / 65536.0;
+            let r2 = ((seed >> 8) & 0xffff) as f32 / 65536.0;
+            let r3 = ((seed >> 16) & 0xffff) as f32 / 65536.0;
+            let life = 0.45 + r3 * 0.45;
+            let jitter = 0.82 + r3 * 0.36;
+            self.particles.push(Particle {
+                pos: Vec3::new(center.x - 0.3 + r1 * 0.6, center.y - 0.3 + r2 * 0.6, center.z - 0.3 + r3 * 0.6),
+                vel: Vec3::new((r1 - 0.5) * 3.5, 1.5 + r2 * 3.0, (r2 - 0.5) * 3.5),
+                life,
+                max_life: life,
+                color: [base[0] * jitter, base[1] * jitter, base[2] * jitter, 1.0],
+            });
+        }
+        if self.particles.len() > 400 {
+            let excess = self.particles.len() - 400;
+            self.particles.drain(0..excess);
+        }
+    }
+
+    fn update_particles(&mut self, dt: f32) {
+        for p in self.particles.iter_mut() {
+            p.life -= dt;
+            p.vel.y -= 16.0 * dt;
+            let nx = p.pos.x + p.vel.x * dt;
+            let ny = p.pos.y + p.vel.y * dt;
+            let nz = p.pos.z + p.vel.z * dt;
+            if is_solid(self.world.get_block(nx.floor() as i32, ny.floor() as i32, nz.floor() as i32)) {
+                p.vel = Vec3::new(p.vel.x * 0.3, 0.0, p.vel.z * 0.3);
+            } else {
+                p.pos = Vec3::new(nx, ny, nz);
+            }
+        }
+        self.particles.retain(|p| p.life > 0.0);
+    }
+
+    fn update_chunks(&mut self) {
+        let pcx = self.player.pos.x.div_euclid(CHUNK_SIZE as f32) as i32;
+        let pcz = self.player.pos.z.div_euclid(CHUNK_SIZE as f32) as i32;
+        let r = RENDER_DISTANCE;
+        let keep = r + 2;
+        if self.world.chunks.len() > 64 {
+            self.world.chunks.retain(|&(cx, cz), _| (cx - pcx).abs() <= keep && (cz - pcz).abs() <= keep);
+            self.gpu_chunks.retain(|&(cx, cz), _| (cx - pcx).abs() <= keep && (cz - pcz).abs() <= keep);
+        }
+
+        // generate missing chunks, nearest first
+        let mut missing: Vec<(i32, i32, i32)> = Vec::new();
+        for dz in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dz * dz > r * r + 1 {
+                    continue;
+                }
+                let (cx, cz) = (pcx + dx, pcz + dz);
+                if !self.world.chunks.contains_key(&(cx, cz)) {
+                    missing.push((dx * dx + dz * dz, cx, cz));
+                }
+            }
+        }
+        missing.sort_unstable();
+        let gen_budget = if missing.len() > 120 { 3 } else { 2 };
+        for &(_, cx, cz) in missing.iter().take(gen_budget) {
+            self.world.ensure_chunk(cx, cz);
+        }
+
+        // mesh dirty chunks within render distance, nearest first
+        let mut dirty: Vec<(i32, i32, i32)> = Vec::new();
+        for (&(cx, cz), ch) in self.world.chunks.iter() {
+            if ch.dirty {
+                let dx = cx - pcx;
+                let dz = cz - pcz;
+                if dx * dx + dz * dz <= r * r + 1 {
+                    dirty.push((dx * dx + dz * dz, cx, cz));
+                }
+            }
+        }
+        dirty.sort_unstable();
+        let start = Instant::now();
+        let mut built = 0;
+        for &(_, cx, cz) in &dirty {
+            if built >= 3 || (built >= 1 && start.elapsed().as_millis() > 6) {
+                break;
+            }
+            let data = mesh::build_chunk_mesh(&self.world, cx, cz);
+            if let Some(ch) = self.world.chunks.get_mut(&(cx, cz)) {
+                ch.dirty = false;
+            }
+            self.upload_mesh(cx, cz, data);
+            built += 1;
+        }
+        // chunks outside radius have their meshes dropped lazily (kept in keep zone)
+    }
+
+    fn upload_mesh(&mut self, cx: i32, cz: i32, data: MeshData) {
+        let entry = self.gpu_chunks.entry((cx, cz)).or_default();
+        entry.opaque = if data.opaque_i.is_empty() {
+            None
+        } else {
+            let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("chunk_vb"),
+                contents: bytemuck::cast_slice(&data.opaque_v),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("chunk_ib"),
+                contents: bytemuck::cast_slice(&data.opaque_i),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            Some(GpuMesh { vb, ib, count: data.opaque_i.len() as u32 })
+        };
+        entry.water = if data.water_i.is_empty() {
+            None
+        } else {
+            let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("water_vb"),
+                contents: bytemuck::cast_slice(&data.water_v),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("water_ib"),
+                contents: bytemuck::cast_slice(&data.water_i),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            Some(GpuMesh { vb, ib, count: data.water_i.len() as u32 })
+        };
+    }
+
+    // ---------------- rendering ----------------
+
+    fn render(&mut self) {
+        if self.size.0 == 0 || self.size.1 == 0 {
+            return;
+        }
+        let frame = match self.surface.get_current_texture() {
+            Ok(f) => f,
+            Err(wgpu::SurfaceError::Lost) | Err(wgpu::SurfaceError::Outdated) => {
+                self.surface.configure(&self.device, &self.config);
+                return;
+            }
+            Err(wgpu::SurfaceError::OutOfMemory) => {
+                log::error!("surface out of memory");
+                return;
+            }
+            Err(_) => return,
+        };
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+
+        // camera
+        let right = self.player.right();
+        let bob_x = (self.player.walk_phase).sin() * 0.03 * self.player.view_bob;
+        let bob_y = (self.player.walk_phase * 2.0).sin().abs() * 0.035 * self.player.view_bob;
+        let eye = self.player.eye() + right * bob_x + Vec3::new(0.0, bob_y, 0.0);
+        let forward = self.player.forward();
+        let fov = 72.0f32.to_radians();
+        let proj = Mat4::perspective_rh(fov, self.aspect, 0.06, 800.0);
+        let view_m = Mat4::look_to_rh(eye, forward, Vec3::Y);
+        let view_proj = proj * view_m;
+        let inv_view_proj = view_proj.inverse();
+
+        let sun_dir = self.world.sun_dir();
+        let daylight = self.world.daylight();
+        let mut fog_color = fog_color_for(&sun_dir, daylight);
+        let mut fog_start = (RENDER_DISTANCE as f32 * 16.0) * 0.62;
+        let mut fog_end = (RENDER_DISTANCE as f32 * 16.0) as f32 - 2.0;
+        if self.player.head_in_water {
+            fog_color = [0.06, 0.20, 0.42];
+            fog_start = 0.0;
+            fog_end = 24.0;
+        }
+
+        let globals = Globals {
+            view_proj: view_proj.to_cols_array_2d(),
+            inv_view_proj: inv_view_proj.to_cols_array_2d(),
+            cam_pos: [eye.x, eye.y, eye.z, 1.0],
+            sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
+            fog_color: [fog_color[0], fog_color[1], fog_color[2], 1.0],
+            params: [self.tick, fog_start, fog_end, daylight],
+            screen: [w, h, 0.0, 0.0],
+            fx: [
+                if self.player.head_in_water { 1.0 } else { 0.0 },
+                (self.player.damage_flash / 0.5).clamp(0.0, 1.0),
+                0.0,
+                0.0,
+            ],
+        };
+        self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
+
+        // ---- lines: block outline + particles ----
+        self.line_scratch.clear();
+        if self.playing && !self.inventory_open {
+            let hit = self.world.raycast(self.player.eye(), self.player.forward(), 6.0);
+            if let Some(h) = hit {
+                let e = 0.004f32;
+                let x0 = h.block.x as f32 - e;
+                let y0 = h.block.y as f32 - e;
+                let z0 = h.block.z as f32 - e;
+                let x1 = h.block.x as f32 + 1.0 + e;
+                let y1 = h.block.y as f32 + 1.0 + e;
+                let z1 = h.block.z as f32 + 1.0 + e;
+                let t = if self.breaking == Some(h.block) && self.break_progress > 0.0 {
+                    1.0
+                } else {
+                    0.0
+                };
+                let col = [0.02 + t * 0.3, 0.02 + t * 0.3, 0.02 + t * 0.2, 0.9];
+                let corners = [
+                    [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1],
+                    [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1],
+                ];
+                let edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)];
+                for (a, b) in edges {
+                    self.line_scratch.push(LineVertex { pos: corners[a], color: col });
+                    self.line_scratch.push(LineVertex { pos: corners[b], color: col });
+                }
+            }
+        }
+        for p in &self.particles {
+            let a = (p.life / p.max_life).clamp(0.0, 1.0);
+            let c = [p.color[0], p.color[1], p.color[2], a];
+            let s = 0.045 + 0.03 * (1.0 - a);
+            let pos = p.pos.to_array();
+            let pts = [
+                ([pos[0] - s, pos[1], pos[2]], [pos[0] + s, pos[1], pos[2]]),
+                ([pos[0], pos[1] - s, pos[2]], [pos[0], pos[1] + s, pos[2]]),
+                ([pos[0], pos[1], pos[2] - s], [pos[0], pos[1], pos[2] + s]),
+            ];
+            for (a3, b3) in pts {
+                self.line_scratch.push(LineVertex { pos: a3, color: c });
+                self.line_scratch.push(LineVertex { pos: b3, color: c });
+            }
+        }
+        let line_verts = self.line_scratch.len().min(LINE_CAP);
+        if line_verts > 0 {
+            self.queue.write_buffer(&self.line_buf, 0, bytemuck::cast_slice(&self.line_scratch[..line_verts]));
+        }
+
+        // ---- HUD geometry ----
+        self.build_hud(w, h);
+        let hud_verts = self.hud.verts.len().min(HUD_CAP);
+        if hud_verts > 0 {
+            self.queue.write_buffer(&self.hud_buf, 0, bytemuck::cast_slice(&self.hud.verts[..hud_verts]));
+        }
+
+        // ---- mobs ----
+        mobs::build_mob_mesh(&self.mobs, &mut self.mob_v, &mut self.mob_i);
+        let mob_v_n = self.mob_v.len().min(MOB_V_CAP);
+        let mob_i_n = self.mob_i.len().min(MOB_I_CAP);
+        if mob_i_n > 0 {
+            self.queue.write_buffer(&self.mob_vb, 0, bytemuck::cast_slice(&self.mob_v[..mob_v_n]));
+            self.queue.write_buffer(&self.mob_ib, 0, bytemuck::cast_slice(&self.mob_i[..mob_i_n]));
+        }
+
+        // ---- render pass ----
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        {
+            // the scene renders into an offscreen texture; post-processing writes the swapchain
+            let (color_view, resolve_target) = match &self.scene_msaa_view {
+                Some(msaa) => (msaa, Some(&self.scene_resolve_view)),
+                None => (&self.scene_resolve_view, None),
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("main_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    resolve_target,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.02, g: 0.03, b: 0.05, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
+
+            // sky
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.draw(0..3, 0..1);
+
+            // opaque terrain
+            pass.set_pipeline(&self.terrain_opaque);
+            for g in self.gpu_chunks.values() {
+                if let Some(m) = &g.opaque {
+                    pass.set_vertex_buffer(0, m.vb.slice(..));
+                    pass.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.count, 0, 0..1);
+                }
+            }
+
+            // mobs (same pipeline and vertex format as opaque terrain)
+            if mob_i_n > 0 {
+                pass.set_vertex_buffer(0, self.mob_vb.slice(..));
+                pass.set_index_buffer(self.mob_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mob_i_n as u32, 0, 0..1);
+            }
+
+            // lines
+            if line_verts > 0 {
+                pass.set_pipeline(&self.line_pipeline);
+                pass.set_vertex_buffer(0, self.line_buf.slice(..));
+                pass.draw(0..line_verts as u32, 0..1);
+            }
+
+            // water
+            pass.set_pipeline(&self.terrain_water);
+            for g in self.gpu_chunks.values() {
+                if let Some(m) = &g.water {
+                    pass.set_vertex_buffer(0, m.vb.slice(..));
+                    pass.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.count, 0, 0..1);
+                }
+            }
+
+            // hud (drawn into the scene so it stays above world geometry, graded by post)
+            if hud_verts > 0 {
+                pass.set_pipeline(&self.hud_pipeline);
+                pass.set_vertex_buffer(0, self.hud_buf.slice(..));
+                pass.draw(0..hud_verts as u32, 0..1);
+            }
+        }
+        // post-processing pass to the swapchain (must run outside the main pass borrow)
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("post_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.post_pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_bind_group(1, &self.scene_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit(Some(encoder.finish()));
+        frame.present();
+    }
+
+    fn build_hud(&mut self, w: f32, h: f32) {
+        let u = (h / 720.0).clamp(0.55, 3.0);
+        self.hud.begin(w, h);
+        let white = rgba(1.0, 1.0, 1.0, 1.0);
+
+        // (underwater tint and damage flash are now handled by the post-processing shader)
+
+        // crosshair
+        let cx = w * 0.5;
+        let cy = h * 0.5;
+        self.hud.rect(cx - 10.0 * u, cy - 1.5 * u, 20.0 * u, 3.0 * u, rgba(1.0, 1.0, 1.0, 0.8));
+        self.hud.rect(cx - 1.5 * u, cy - 10.0 * u, 3.0 * u, 20.0 * u, rgba(1.0, 1.0, 1.0, 0.8));
+
+        // break progress bar
+        if self.breaking.is_some() && self.break_progress > 0.0 {
+            let bw = 90.0 * u;
+            let bh = 8.0 * u;
+            let bx = cx - bw * 0.5;
+            let by = cy + 26.0 * u;
+            self.hud.rect(bx, by, bw, bh, rgba(0.0, 0.0, 0.0, 0.6));
+            self.hud.rect(bx, by, bw * self.break_progress.clamp(0.0, 1.0), bh, rgba(1.0, 1.0, 1.0, 0.92));
+        }
+
+        // hotbar
+        let slot = 46.0 * u;
+        let gap = 4.0 * u;
+        let total = 9.0 * slot + 8.0 * gap;
+        let x0 = (w - total) * 0.5;
+        let y0 = h - slot - 14.0 * u;
+        self.hud.rect(x0 - 6.0 * u, y0 - 6.0 * u, total + 12.0 * u, slot + 12.0 * u, rgba(0.0, 0.0, 0.0, 0.42));
+        for i in 0..9 {
+            let sx = x0 + i as f32 * (slot + gap);
+            self.hud.rect(sx, y0, slot, slot, rgba(0.10, 0.10, 0.12, 0.62));
+            let id = self.player.hotbar[i];
+            if id != AIR {
+                let inset = 5.0 * u;
+                self.hud.tile(sx + inset, y0 + inset, slot - inset * 2.0, slot - inset * 2.0, def(id).top, white);
+            }
+            if i == self.player.selected {
+                self.hud.frame(sx - 2.0 * u, y0 - 2.0 * u, slot + 4.0 * u, slot + 4.0 * u, 2.5 * u, rgba(1.0, 1.0, 1.0, 0.95));
+            } else {
+                self.hud.frame(sx, y0, slot, slot, 1.5 * u, rgba(0.0, 0.0, 0.0, 0.55));
+            }
+        }
+        // selected block name
+        let sel_id = self.player.hotbar[self.player.selected];
+        self.hud.text_centered(w * 0.5, y0 - 56.0 * u, def(sel_id).name, 1.5 * u, rgba(1.0, 1.0, 1.0, 0.92));
+
+        // hearts
+        let hp = self.player.health;
+        let heart_px = 2.1 * u;
+        let heart_w = 9.0 * heart_px + 3.0 * u;
+        let hy = y0 - 34.0 * u;
+        for i in 0..10 {
+            let fill = ((hp - i as f32 * 2.0) / 2.0).clamp(0.0, 1.0);
+            self.hud.heart(x0 + i as f32 * heart_w, hy, heart_px, fill);
+        }
+
+        // toast
+        if let Some((msg, time_left)) = &self.toast {
+            let a = time_left.clamp(0.0, 1.0);
+            let ty = y0 - 78.0 * u;
+            self.hud.text_centered(w * 0.5, ty, msg, 1.6 * u, rgba(1.0, 0.95, 0.7, a));
+        }
+
+        // inventory overlay
+        self.hover_slot = None;
+        if self.inventory_open {
+            self.hud.rect(0.0, 0.0, w, h, rgba(0.0, 0.0, 0.0, 0.55));
+            let blocks = placeable();
+            let cols = 10usize;
+            let rows = (blocks.len() + cols - 1) / cols;
+            let islot = 48.0 * u;
+            let ipad = 5.0 * u;
+            let panel_w = cols as f32 * (islot + ipad) + ipad;
+            let panel_h = rows as f32 * (islot + ipad) + ipad + 52.0 * u;
+            let px0 = (w - panel_w) * 0.5;
+            let py0 = (h - panel_h) * 0.5;
+            self.hud.rect(px0, py0, panel_w, panel_h, rgba(0.13, 0.11, 0.09, 0.94));
+            self.hud.frame(px0, py0, panel_w, panel_h, 2.0 * u, rgba(0.62, 0.50, 0.32, 1.0));
+            self.hud.text(px0 + ipad + 4.0 * u, py0 + 13.0 * u, "INVENTORY", 2.2 * u, rgba(1.0, 0.92, 0.75, 1.0));
+            self.inv_slots.clear();
+            let (mx, my) = self.cursor_pos;
+            for (idx, &id) in blocks.iter().enumerate() {
+                let sx = px0 + ipad + (idx % cols) as f32 * (islot + ipad);
+                let sy = py0 + 52.0 * u + (idx / cols) as f32 * (islot + ipad);
+                self.hud.rect(sx, sy, islot, islot, rgba(0.22, 0.20, 0.18, 0.9));
+                self.hud.frame(sx, sy, islot, islot, 1.0 * u, rgba(0.0, 0.0, 0.0, 0.45));
+                let inset = 5.0 * u;
+                self.hud.tile(sx + inset, sy + inset, islot - inset * 2.0, islot - inset * 2.0, def(id).top, white);
+                let hovered = mx >= sx && mx <= sx + islot && my >= sy && my <= sy + islot;
+                if hovered {
+                    self.hover_slot = Some(id);
+                    self.hud.frame(sx - 1.5 * u, sy - 1.5 * u, islot + 3.0 * u, islot + 3.0 * u, 2.5 * u, rgba(1.0, 1.0, 1.0, 0.95));
+                }
+                self.inv_slots.push((sx, sy, islot, islot, id));
+            }
+            let hint_y = py0 + panel_h + 10.0 * u;
+            let hovered_name = self.hover_slot.map(|id| def(id).name).unwrap_or("");
+            let line = if hovered_name.is_empty() {
+                format!("HOTBAR SLOT {}: {}   -   CLICK A BLOCK TO ASSIGN   -   E / ESC: CLOSE", self.player.selected + 1, def(sel_id).name)
+            } else {
+                format!("{}   -   CLICK TO PUT IN HOTBAR SLOT {}", hovered_name, self.player.selected + 1)
+            };
+            self.hud.text_centered(w * 0.5, hint_y, &line, 1.25 * u, rgba(1.0, 1.0, 1.0, 0.9));
+        }
+
+        // pause overlay
+        if !self.playing && !self.inventory_open {
+            self.hud.rect(0.0, 0.0, w, h, rgba(0.0, 0.0, 0.0, 0.42));
+            self.hud.text_centered(w * 0.5, h * 0.34, "MAINCRAFTRUST", 4.2 * u, rgba(1.0, 0.95, 0.8, 1.0));
+            self.hud.text_centered(w * 0.5, h * 0.34 + 52.0 * u, "CLICK TO PLAY", 2.0 * u, rgba(0.85, 0.95, 1.0, 1.0));
+            let lines = [
+                "WASD MOVE   SPACE JUMP   DOUBLE SPACE / F FLY   SHIFT SNEAK   CTRL SPRINT   C FLY DOWN",
+                "LMB BREAK   RMB PLACE   MMB PICK BLOCK   E INVENTORY   1-9 / WHEEL HOTBAR   F3 DEBUG",
+                "ESC PAUSE   WORLD IS SAVED AUTOMATICALLY",
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                self.hud.text_centered(w * 0.5, h * 0.34 + 104.0 * u + i as f32 * 20.0 * u, line, 1.25 * u, rgba(0.86, 0.88, 0.92, 1.0));
+            }
+            self.hud.text_centered(w * 0.5, h - 34.0 * u, "V0.1  -  RUST + WGPU", 1.1 * u, rgba(0.6, 0.62, 0.68, 0.8));
+        }
+
+        // debug overlay
+        if self.debug {
+            let mut lines: Vec<String> = Vec::new();
+            lines.push(format!("MAINCRAFTRUST 0.1   FPS {}", self.fps.round() as i32));
+            let p = self.player.pos;
+            lines.push(format!("XYZ {:.1} / {:.1} / {:.1}", p.x, p.y, p.z));
+            let cx = p.x.floor() as i32 >> 4;
+            let cz = p.z.floor() as i32 >> 4;
+            lines.push(format!("CHUNK {} {}   LOADED {}   MESHED {}", cx, cz, self.world.chunks.len(), self.gpu_chunks.len()));
+            let col = self.world.column_info(p.x.floor() as i32, p.z.floor() as i32);
+            lines.push(format!("BIOME {}   SURFACE Y {}   SEED {}", col.biome.name(), col.height, self.world.seed));
+            lines.push(format!("LOOK YAW {:.1} PITCH {:.1}", self.player.yaw.to_degrees(), self.player.pitch.to_degrees()));
+            let day = (self.world.time / DAY_LENGTH) as f32;
+            let hours = day * 24.0;
+            let daylight = self.world.daylight();
+            lines.push(format!("TIME {:02}:{:02}   DAYLIGHT {:.2}   FLYING {}   GROUND {}", hours as i32, (hours.fract() * 60.0) as i32, daylight, self.player.flying, self.player.on_ground));
+            lines.push(format!("HEALTH {:.0}/20   WATER {}   PARTICLES {}", self.player.health, self.player.in_water, self.particles.len()));
+            if let Some((name, pos)) = &self.debug_target {
+                lines.push(format!("TARGET {} @ {} {} {}", name, pos.x, pos.y, pos.z));
+            } else {
+                lines.push("TARGET NONE".to_string());
+            }
+            let hostile = self.mobs.iter().filter(|m| m.kind.hostile()).count();
+            lines.push(format!("MOBS {} (HOSTILE {})", self.mobs.len(), hostile));
+            if let Some((name, hp, dist)) = &self.debug_mob {
+                lines.push(format!("MOB TARGET {} {:.0}HP {:.1}M", name, hp, dist));
+            }
+            for (i, line) in lines.iter().enumerate() {
+                self.hud.text_shadow(10.0 * u, 10.0 * u + i as f32 * 13.0 * u, line, 1.25 * u, rgba(1.0, 1.0, 1.0, 0.95));
+            }
+        }
+    }
+}
+
+fn make_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    vs: &str,
+    fs: &str,
+    vb_layout: Option<wgpu::VertexBufferLayout<'static>>,
+    topology: wgpu::PrimitiveTopology,
+    cull: Option<wgpu::Face>,
+    depth_write: bool,
+    depth_compare: wgpu::CompareFunction,
+    blend: Option<wgpu::BlendState>,
+    sample_count: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let buffers: &[wgpu::VertexBufferLayout<'static>] = match &vb_layout {
+        Some(l) => std::slice::from_ref(l),
+        None => &[],
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(vs),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vs),
+            compilation_options: Default::default(),
+            buffers,
+        },
+        primitive: wgpu::PrimitiveState {
+            topology,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: cull,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: depth_write,
+            depth_compare,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fs),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn create_targets(
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+    sample_count: u32,
+) -> (wgpu::TextureView, Option<wgpu::TextureView>, wgpu::TextureView) {
+    let extent = wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 };
+    let depth = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("depth"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let resolve = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scene_resolve"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let msaa = if sample_count > 1 {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene_msaa"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        Some(tex.create_view(&Default::default()))
+    } else {
+        None
+    };
+    (depth.create_view(&Default::default()), msaa, resolve.create_view(&Default::default()))
+}
+
+fn make_scene_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene_view: &wgpu::TextureView, sampler: &wgpu::Sampler) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("scene_bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(scene_view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn fog_color_for(sun: &Vec3, day: f32) -> [f32; 3] {
+    let sunset = smoothstep(-0.25, 0.05, sun.y) * smoothstep(0.35, 0.02, sun.y);
+    let hor_day = [0.64f32, 0.79, 0.95];
+    let hor_night = [0.035f32, 0.045, 0.10];
+    let mut c = [
+        hor_night[0] + (hor_day[0] - hor_night[0]) * day,
+        hor_night[1] + (hor_day[1] - hor_night[1]) * day,
+        hor_night[2] + (hor_day[2] - hor_night[2]) * day,
+    ];
+    let warm = [0.95f32, 0.48, 0.24];
+    for i in 0..3 {
+        c[i] += (warm[i] - c[i]) * sunset * 0.6;
+    }
+    c
+}
