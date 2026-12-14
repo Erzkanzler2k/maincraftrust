@@ -334,8 +334,8 @@ fn move_mob(world: &World, pos: &mut Vec3, vel: &mut Vec3, hw: f32, h: f32, dt: 
     *on_ground = grounded;
 }
 
-/// Advance all mobs, handle AI and player damage.
-pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: f32, rng: &mut Rng) {
+/// Advance all mobs, handle AI and player damage. Returns (kind, position) of mobs that died.
+pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: f32, rng: &mut Rng) -> Vec<(MobKind, Vec3)> {
     let player_feet = player.pos;
     let player_eye = player.eye();
     let player_target = player_feet + Vec3::new(0.0, PLAYER_HEIGHT * 0.5, 0.0);
@@ -473,6 +473,8 @@ pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: 
         let _ = player_target;
     }
 
+    // collect loot info for mobs that died this tick
+    let killed: Vec<(MobKind, Vec3)> = mobs.iter().filter(|m| m.health <= 0.0).map(|m| (m.kind, m.pos)).collect();
     // remove dead or far-away mobs
     mobs.retain(|m| {
         if m.health <= 0.0 {
@@ -485,6 +487,7 @@ pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: 
             d < 96.0
         }
     });
+    killed
 }
 
 /// Ray vs expanded mob AABB. Returns distance if hit.
@@ -699,7 +702,7 @@ mod tests {
         let mut player = Player::new(Vec3::new(28.0, gy as f32 + 2.0, 28.0));
         let mut rng = Rng::new(7);
         for _ in 0..180 {
-            update_mobs(&world, &mut mobs, &mut player, 1.0 / 60.0, &mut rng);
+            let _ = update_mobs(&world, &mut mobs, &mut player, 1.0 / 60.0, &mut rng);
         }
         assert_eq!(mobs.len(), 1);
         assert!(mobs[0].on_ground, "mob should be standing, y={}", mobs[0].pos.y);
@@ -715,7 +718,7 @@ mod tests {
         let mut rng = Rng::new(9);
         let hp0 = player.health;
         for _ in 0..240 {
-            update_mobs(&world, &mut mobs, &mut player, 1.0 / 60.0, &mut rng);
+            let _ = update_mobs(&world, &mut mobs, &mut player, 1.0 / 60.0, &mut rng);
         }
         assert!(player.health < hp0, "zombie should have damaged the player (hp {} -> {})", hp0, player.health);
     }

@@ -3,13 +3,34 @@
 use glam::Vec3;
 
 use crate::block::{self, is_liquid, is_solid};
+use crate::items::{Inventory, ItemStack};
 use crate::world::{Cursor, World};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GameMode {
+    Survival,
+    Creative,
+}
+
+impl GameMode {
+    pub fn index(self) -> u8 {
+        match self {
+            GameMode::Survival => 0,
+            GameMode::Creative => 1,
+        }
+    }
+    pub fn from_index(v: u8) -> GameMode {
+        if v == 1 { GameMode::Creative } else { GameMode::Survival }
+    }
+}
 
 pub const PLAYER_HALF_WIDTH: f32 = 0.3;
 pub const PLAYER_HEIGHT: f32 = 1.8;
 pub const EYE_HEIGHT: f32 = 1.62;
 pub const GRAVITY: f32 = 28.0;
 pub const JUMP_SPEED: f32 = 8.6;
+/// Exhaustion needed to lose one hunger point (sprint ~7 s, walk ~60 s).
+pub const HUNGER_EXHAUSTION: f32 = 4.0;
 const EPS: f32 = 0.001;
 
 #[derive(Default, Clone, Copy)]
@@ -36,8 +57,13 @@ pub struct Player {
     pub head_in_water: bool,
     pub health: f32,
     pub max_health: f32,
-    pub hotbar: [u8; 9],
+    pub mode: GameMode,
+    /// slots 0..9 are the hotbar, 9..36 the backpack
+    pub inv: Inventory,
     pub selected: usize,
+    pub hunger: f32,
+    pub exhaustion: f32,
+    pub starve_timer: f32,
     pub spawn: Vec3,
     pub fall_distance: f32,
     pub damage_flash: f32,
@@ -59,11 +85,12 @@ impl Player {
             head_in_water: false,
             health: 20.0,
             max_health: 20.0,
-            hotbar: [
-                block::GRASS, block::DIRT, block::STONE, block::COBBLE, block::OAK_PLANKS,
-                block::OAK_LOG, block::GLASS, block::BRICKS, block::SAND,
-            ],
+            mode: GameMode::Survival,
+            inv: Inventory::new(),
             selected: 0,
+            hunger: 20.0,
+            exhaustion: 0.0,
+            starve_timer: 0.0,
             spawn,
             fall_distance: 0.0,
             damage_flash: 0.0,
@@ -96,8 +123,17 @@ impl Player {
         }
     }
 
+    pub fn held(&self) -> Option<ItemStack> {
+        self.inv.slots[self.selected.min(8)]
+    }
+
+    pub fn set_held(&mut self, stack: Option<ItemStack>) {
+        let i = self.selected.min(8);
+        self.inv.slots[i] = stack;
+    }
+
     pub fn damage(&mut self, amount: f32) {
-        if amount <= 0.0 {
+        if amount <= 0.0 || self.mode == GameMode::Creative {
             return;
         }
         self.health = (self.health - amount).max(0.0);
@@ -112,9 +148,17 @@ impl Player {
         self.flying = false;
         self.fall_distance = 0.0;
         self.damage_flash = 0.0;
+        self.starve_timer = 0.0;
     }
 
     pub fn update(&mut self, dt: f32, world: &World, input: Input) {
+        if self.mode == GameMode::Survival {
+            self.flying = false;
+        }
+        if self.health <= 0.0 {
+            // dead: the caller drops the inventory and respawns
+            return;
+        }
         // substep so large dt never tunnels through blocks
         let steps = if dt > 0.034 { 2 } else { 1 };
         let sub = dt / steps as f32;
@@ -123,13 +167,31 @@ impl Player {
         }
         self.damage_flash = (self.damage_flash - dt).max(0.0);
         if self.health < self.max_health && self.health > 0.0 {
-            self.regen_timer += dt;
-            if self.regen_timer > 3.5 {
+            let can_regen = self.mode == GameMode::Creative || self.hunger >= 16.0;
+            if can_regen {
+                self.regen_timer += dt;
+                let period = if self.mode == GameMode::Creative { 1.0 } else { 2.5 };
+                if self.regen_timer > period {
+                    self.regen_timer = 0.0;
+                    self.health = (self.health + 1.0).min(self.max_health);
+                }
+            } else {
                 self.regen_timer = 0.0;
-                self.health = (self.health + 1.0).min(self.max_health);
             }
         } else {
             self.regen_timer = 0.0;
+        }
+        // starvation when the hunger bar is empty
+        if self.mode == GameMode::Survival && self.hunger <= 0.0 {
+            self.starve_timer += dt;
+            if self.starve_timer >= 3.0 {
+                self.starve_timer = 0.0;
+                if self.health > 1.0 {
+                    self.damage(1.0);
+                }
+            }
+        } else {
+            self.starve_timer = 0.0;
         }
         // smooth head-bob amount
         let target_bob = if self.on_ground && !self.flying {
@@ -147,7 +209,7 @@ impl Player {
             || is_liquid(world.get_block(self.pos.x.floor() as i32, (self.pos.y + 0.4).floor() as i32, self.pos.z.floor() as i32));
 
         if self.health <= 0.0 {
-            self.respawn();
+            return;
         }
 
         // desired horizontal movement
@@ -206,6 +268,9 @@ impl Player {
             if input.jump_pressed && self.on_ground {
                 self.vel.y = JUMP_SPEED;
                 self.on_ground = false;
+                if self.mode == GameMode::Survival {
+                    self.exhaustion += 0.05;
+                }
             }
             self.vel.y = (self.vel.y - GRAVITY * dt).max(-55.0);
         }
@@ -236,10 +301,18 @@ impl Player {
         if self.on_ground && moving {
             self.walk_phase += dt * speed * 1.9;
         }
+        // hunger drains with activity in survival: exhaustion per metre (sprint 0.10, walk 0.012)
+        if self.mode == GameMode::Survival && self.on_ground && moving {
+            let per_meter = if input.sprint && input.forward { 0.10 } else { 0.012 };
+            self.exhaustion += per_meter * speed * dt;
+        }
+        if self.mode == GameMode::Survival && self.exhaustion >= HUNGER_EXHAUSTION {
+            self.exhaustion -= HUNGER_EXHAUSTION;
+            self.hunger = (self.hunger - 1.0).max(0.0);
+        }
 
         // safety: fell out of the world
         if self.pos.y < -20.0 {
-            self.damage(100.0);
             self.respawn();
         }
     }
@@ -348,9 +421,11 @@ pub struct PlayerSave {
     pub pitch: f32,
     pub health: f32,
     pub flying: bool,
-    pub hotbar: [u8; 9],
     pub selected: u8,
     pub spawn: Vec3,
+    pub mode: GameMode,
+    pub hunger: f32,
+    pub inv: Inventory,
 }
 
 impl PlayerSave {
@@ -361,9 +436,11 @@ impl PlayerSave {
             pitch: p.pitch,
             health: p.health,
             flying: p.flying,
-            hotbar: p.hotbar,
             selected: p.selected as u8,
             spawn: p.spawn,
+            mode: p.mode,
+            hunger: p.hunger,
+            inv: p.inv.clone(),
         }
     }
     pub fn apply(self, p: &mut Player) {
@@ -371,33 +448,48 @@ impl PlayerSave {
         p.yaw = self.yaw;
         p.pitch = self.pitch;
         p.health = self.health.clamp(1.0, p.max_health);
-        p.flying = self.flying;
-        p.hotbar = self.hotbar;
+        p.flying = self.flying && self.mode == GameMode::Creative;
         p.selected = (self.selected as usize).min(8);
         p.spawn = self.spawn;
+        p.mode = self.mode;
+        p.hunger = self.hunger.clamp(0.0, 20.0);
+        p.inv = self.inv;
         p.vel = Vec3::ZERO;
     }
+    /// New-format (MCR3) player block: common fields, selected, mode, hunger and the 36-slot inventory.
     pub fn write(&self, out: &mut Vec<u8>) {
         for v in [self.pos.x, self.pos.y, self.pos.z, self.yaw, self.pitch, self.health, self.spawn.x, self.spawn.y, self.spawn.z] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.push(self.flying as u8);
-        out.extend_from_slice(&self.hotbar);
         out.push(self.selected);
+        out.push(self.mode.index());
+        out.extend_from_slice(&self.hunger.to_le_bytes());
+        self.inv.write(out);
     }
-    pub fn read(r: &mut Cursor) -> Option<Self> {
+    /// `version` is the save format version (1/2 = old player block without inventory).
+    pub fn read(r: &mut Cursor, version: u32) -> Option<Self> {
         let pos = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let yaw = r.f32()?;
         let pitch = r.f32()?;
         let health = r.f32()?;
         let spawn = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let flying = r.u8()? != 0;
-        let mut hotbar = [0u8; 9];
-        for v in hotbar.iter_mut() {
-            *v = r.u8()?;
-        }
-        let selected = r.u8()?;
-        Some(Self { pos, yaw, pitch, health, flying, hotbar, selected, spawn })
+        let (selected, mode, hunger, inv) = if version >= 3 {
+            let selected = r.u8()?;
+            let mode = GameMode::from_index(r.u8()?);
+            let hunger = r.f32()?;
+            let inv = Inventory::read(r)?;
+            (selected, mode, hunger, inv)
+        } else {
+            // legacy hotbar: 9 block ids (ignored; old saves start with an empty survival inventory)
+            for _ in 0..9 {
+                r.u8()?;
+            }
+            let selected = r.u8()?;
+            (selected, GameMode::Survival, 20.0f32, Inventory::new())
+        };
+        Some(Self { pos, yaw, pitch, health, flying, selected, spawn, mode, hunger, inv })
     }
 }
 
@@ -429,6 +521,94 @@ mod tests {
 
     fn walk_input(sneak: bool) -> Input {
         Input { forward: true, sneak, ..Default::default() }
+    }
+
+    fn flat_arena() -> (World, i32) {
+        let mut w = World::new(42);
+        w.ensure_chunk(0, 0);
+        let py = 112;
+        for y in py..=(py + 8) {
+            for z in 0..16 {
+                for x in 0..16 {
+                    w.set_block(x, y, z, block::AIR);
+                }
+            }
+        }
+        for z in 0..16 {
+            for x in 0..16 {
+                w.set_block(x, py, z, STONE);
+            }
+        }
+        (w, py)
+    }
+
+    #[test]
+    fn creative_ignores_damage_and_survival_takes_it() {
+        let (w, py) = flat_arena();
+        let mut p = Player::new(Vec3::new(8.5, py as f32 + 1.002, 8.5));
+        p.damage(5.0);
+        assert!((p.health - 15.0).abs() < 1e-5, "survival damage: {}", p.health);
+        p.mode = GameMode::Creative;
+        p.health = 20.0;
+        p.damage(10.0);
+        assert!((p.health - 20.0).abs() < 1e-5, "creative must ignore damage: {}", p.health);
+        // falling in creative is harmless too
+        let mut c = Player::new(Vec3::new(8.5, py as f32 + 30.0, 8.5));
+        c.mode = GameMode::Creative;
+        for _ in 0..240 {
+            c.update(1.0 / 60.0, &w, Input::default());
+        }
+        assert!((c.health - 20.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn starvation_damages_and_low_hunger_blocks_regen() {
+        let (w, py) = flat_arena();
+        // starving: 0 hunger -> loses health, but never below 1
+        let mut p = Player::new(Vec3::new(8.5, py as f32 + 1.002, 8.5));
+        p.hunger = 0.0;
+        for _ in 0..300 {
+            p.update(1.0 / 60.0, &w, Input::default());
+        }
+        assert!(p.health < 20.0 && p.health >= 1.0, "starvation should hurt: {}", p.health);
+        // low hunger blocks regeneration
+        let mut q = Player::new(Vec3::new(8.5, py as f32 + 1.002, 8.5));
+        q.health = 10.0;
+        q.hunger = 8.0;
+        for _ in 0..300 {
+            q.update(1.0 / 60.0, &w, Input::default());
+        }
+        assert!((q.health - 10.0).abs() < 1e-5, "regen with low hunger: {}", q.health);
+        // well fed: regeneration works
+        let mut r = Player::new(Vec3::new(8.5, py as f32 + 1.002, 8.5));
+        r.health = 10.0;
+        r.hunger = 20.0;
+        for _ in 0..300 {
+            r.update(1.0 / 60.0, &w, Input::default());
+        }
+        assert!(r.health > 10.0, "well-fed player should regenerate: {}", r.health);
+    }
+
+    #[test]
+    fn sprinting_drains_hunger_through_exhaustion() {
+        let (w, py) = flat_arena();
+        let mut p = Player::new(Vec3::new(1.5, py as f32 + 1.002, 8.5));
+        p.hunger = 15.0;
+        p.exhaustion = 3.9;
+        p.on_ground = true;
+        let input = Input { forward: true, sprint: true, ..Default::default() };
+        for _ in 0..30 {
+            p.update(1.0 / 60.0, &w, input);
+        }
+        assert!((p.hunger - 14.0).abs() < 1e-5, "sprint exhaustion should cost 1 hunger: hunger={} exh={}", p.hunger, p.exhaustion);
+        // creative mode never drains hunger
+        p.mode = GameMode::Creative;
+        p.hunger = 15.0;
+        p.exhaustion = 0.0;
+        for _ in 0..120 {
+            p.update(1.0 / 60.0, &w, input);
+        }
+        assert!((p.hunger - 15.0).abs() < 1e-5);
     }
 
     #[test]

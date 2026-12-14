@@ -13,11 +13,12 @@ use winit::window::{CursorGrabMode, Window};
 use crate::atlas::{self, TILE};
 use crate::block::*;
 use crate::hud::{rgba, Hud, HudVertex};
-use crate::mesh::{self, MeshData, Vertex};
+use crate::items::{self, Inventory, ItemStack, ToolKind};
+use crate::mesh::{self, MeshData, Vertex, CORNERS, DIRS, FACE_SHADE, FLAT_UV, SIDE_UV};
 use crate::mobs::{self, Mob, MobSave};
 use crate::noise::Rng;
+use crate::player::{GameMode, Input, Player, PlayerSave, PLAYER_HALF_WIDTH, PLAYER_HEIGHT};
 use crate::stream::{self, WorkerPool};
-use crate::player::{Input, Player, PlayerSave, PLAYER_HALF_WIDTH, PLAYER_HEIGHT};
 use crate::shaders;
 use crate::world::{World, CHUNK_SIZE, DAY_LENGTH, SAVE_FILE};
 
@@ -83,6 +84,39 @@ struct LoadingState {
     to_game: bool,
 }
 
+/// Which inventory-style screen is open while `inventory_open` is true.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum InvUi {
+    None,
+    Survival { table: bool },
+    Furnace((i32, i32, i32)),
+    Creative,
+}
+
+/// Clickable regions inside the open inventory / furnace UI.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UiSlot {
+    InvSlot(usize),
+    Recipe(usize),
+    FurnaceSlot(u8),
+    CreativeBlock(u8),
+}
+
+/// A dropped item lying in the world.
+struct ItemEntity {
+    pos: Vec3,
+    vel: Vec3,
+    item: ItemStack,
+    age: f32,
+    pickup_delay: f32,
+    on_ground: bool,
+}
+
+const PLAYER_REACH: f32 = 6.0;
+const ITEM_GRAVITY: f32 = 18.0;
+const ITEM_PICKUP_RADIUS: f32 = 2.4;
+const ITEM_LIFETIME: f32 = 300.0;
+
 const LOADING_TIPS: [&str; 6] = [
     "TIP: HOLD SHIFT TO STOP AT LEDGES",
     "TIP: DOUBLE-TAP SPACE OR PRESS F TO FLY",
@@ -122,8 +156,14 @@ pub struct Renderer {
     mob_i: Vec<u32>,
     line_scratch: Vec<LineVertex>,
     hud: Hud,
-    inv_slots: Vec<(f32, f32, f32, f32, u8)>,
-    hover_slot: Option<u8>,
+    ui_slots: Vec<(f32, f32, f32, f32, UiSlot)>,
+    ui_hover_label: Option<String>,
+    inv_ui: InvUi,
+    held_stack: Option<ItemStack>,
+    recipe_scroll: usize,
+    item_entities: Vec<ItemEntity>,
+    right_click_pressed: bool,
+    break_need_hint: Option<&'static str>,
     tile_colors: Vec<[f32; 3]>,
 
     pub world: World,
@@ -545,8 +585,14 @@ impl Renderer {
             mob_i: Vec::with_capacity(MOB_I_CAP),
             line_scratch: Vec::with_capacity(LINE_CAP),
             hud: Hud::new(width as f32, height as f32),
-            inv_slots: Vec::new(),
-            hover_slot: None,
+            ui_slots: Vec::new(),
+            ui_hover_label: None,
+            inv_ui: InvUi::None,
+            held_stack: None,
+            recipe_scroll: 0,
+            item_entities: Vec::new(),
+            right_click_pressed: false,
+            break_need_hint: None,
             tile_colors,
             world,
             player,
@@ -633,7 +679,8 @@ impl Renderer {
         // Normal launch: loading screen -> main menu. Debug/automation env vars skip the UI.
         let auto_game = renderer.smoke_remaining.is_some()
             || std::env::var("MCR_VISIT").is_ok()
-            || std::env::var("MCR_SHOWCASE").is_ok();
+            || std::env::var("MCR_SHOWCASE").is_ok()
+            || std::env::var("MCR_UI").is_ok();
         if auto_game {
             if let Ok(what) = std::env::var("MCR_VISIT") {
                 renderer.visit(&what);
@@ -642,6 +689,72 @@ impl Renderer {
             renderer.loading = None;
             renderer.in_menu = false;
             renderer.capture_cursor_inner();
+            // MCR_UI=<inventory|table|creative|furnace|items> opens a screen with test items (visual checks)
+            if let Ok(ui) = std::env::var("MCR_UI") {
+                renderer.debug = true;
+                let test_items = [
+                    ItemStack::new(OAK_LOG as u16, 12),
+                    ItemStack::new(OAK_PLANKS as u16, 24),
+                    ItemStack::new(items::ITEM_STICK, 16),
+                    ItemStack::new(COBBLE as u16, 32),
+                    ItemStack::new(items::ITEM_IRON_INGOT, 4),
+                    ItemStack::new(items::ITEM_DIAMOND, 2),
+                    ItemStack::new(items::ITEM_COAL, 8),
+                    ItemStack::new(items::ITEM_RAW_IRON, 3),
+                    ItemStack::new(items::tool_item(1, ToolKind::Pickaxe), 1),
+                    ItemStack::new(items::FOOD_ITEM_BASE + 1, 5),
+                ];
+                for st in test_items {
+                    renderer.player.inv.add(st);
+                }
+                match ui.as_str() {
+                    "inventory" => renderer.open_inventory(InvUi::Survival { table: false }),
+                    "table" => renderer.open_inventory(InvUi::Survival { table: true }),
+                    "creative" => {
+                        renderer.toggle_mode();
+                        renderer.open_inventory(InvUi::Creative);
+                    }
+                    "furnace" => {
+                        let p = renderer.player.pos;
+                        let f = renderer.player.forward();
+                        let hdir = Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
+                        let tx = (p.x + hdir.x * 2.2).floor() as i32;
+                        let tz = (p.z + hdir.z * 2.2).floor() as i32;
+                        let ty = (p.y - 0.05).floor() as i32;
+                        renderer.world.set_block(tx, ty, tz, FURNACE);
+                        renderer.open_inventory(InvUi::Furnace((tx, ty, tz)));
+                        if let Some(fs) = renderer.world.furnaces.get_mut(&(tx, ty, tz)) {
+                            fs.input = Some(ItemStack::new(items::ITEM_RAW_IRON, 3));
+                            fs.fuel = Some(ItemStack::new(items::ITEM_COAL, 2));
+                            fs.burn_time = 60.0;
+                            fs.burn_total = 80.0;
+                            fs.cook_progress = 4.0;
+                        }
+                    }
+                    "items" => {
+                        let p = renderer.player.pos;
+                        let f = renderer.player.forward();
+                        let drops = [
+                            (OAK_LOG as u16, 2),
+                            (items::ITEM_DIAMOND, 1),
+                            (items::ITEM_RAW_IRON, 3),
+                            (items::tool_item(3, ToolKind::Pickaxe), 1),
+                            (items::FOOD_ITEM_BASE + 1, 4),
+                            (BRICKS as u16, 16),
+                        ];
+                        for (i, (id, count)) in drops.into_iter().enumerate() {
+                            let off = (i as f32 - 2.5) * 0.55;
+                            let pos = p + f * 2.6 + Vec3::new(off, 0.8, off * 0.4);
+                            renderer.spawn_item_entity(pos, ItemStack::new(id, count), Vec3::ZERO);
+                            if let Some(e) = renderer.item_entities.last_mut() {
+                                e.on_ground = true;
+                                e.pickup_delay = 999.0;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         } else {
             renderer.release_cursor();
             renderer.in_menu = false;
@@ -701,6 +814,9 @@ impl Renderer {
         self.breaking = None;
         self.break_progress = 0.0;
         self.inventory_open = false;
+        self.inv_ui = InvUi::None;
+        self.held_stack = None;
+        self.item_entities.clear();
         self.debug = false;
         self.toast = None;
         self.loaded_from_save = false;
@@ -744,6 +860,310 @@ impl Renderer {
             UiAction::Resume => self.capture_cursor_inner(),
             UiAction::SaveToMenu => self.save_and_to_menu(),
         }
+    }
+
+    // ---------------- inventory, modes, items ----------------
+
+    fn open_inventory(&mut self, ui: InvUi) {
+        if let InvUi::Furnace(pos) = ui {
+            self.world.furnaces.entry(pos).or_default();
+        }
+        self.inv_ui = ui;
+        self.inventory_open = true;
+        self.held_stack = None;
+        self.recipe_scroll = 0;
+        self.ui_slots.clear();
+        self.release_cursor();
+    }
+
+    fn close_inventory(&mut self) {
+        if let Some(hs) = self.held_stack.take() {
+            self.give_or_drop(hs);
+        }
+        self.inventory_open = false;
+        self.inv_ui = InvUi::None;
+        self.capture_cursor_inner();
+    }
+
+    fn toggle_mode(&mut self) {
+        match self.player.mode {
+            GameMode::Survival => {
+                self.player.mode = GameMode::Creative;
+                self.player.health = self.player.max_health;
+                let palette: [u8; 9] = [GRASS, DIRT, STONE, COBBLE, OAK_PLANKS, OAK_LOG, GLASS, BRICKS, SAND];
+                for (i, &b) in palette.iter().enumerate() {
+                    if self.player.inv.slots[i].is_none() {
+                        self.player.inv.slots[i] = Some(ItemStack::new(b as u16, 64));
+                    }
+                }
+                self.toast = Some(("CREATIVE MODE - N TO SWITCH BACK".into(), 1.8));
+            }
+            GameMode::Creative => {
+                self.player.mode = GameMode::Survival;
+                self.player.flying = false;
+                self.player.vel.y = 0.0;
+                self.player.damage_flash = 0.0;
+                self.toast = Some(("SURVIVAL MODE".into(), 1.8));
+            }
+        }
+    }
+
+    fn try_toggle_fly(&mut self) {
+        if self.player.mode != GameMode::Creative {
+            self.toast = Some(("FLYING IS ONLY AVAILABLE IN CREATIVE MODE (N)".into(), 1.6));
+            return;
+        }
+        self.player.flying = !self.player.flying;
+        self.player.vel.y = 0.0;
+        self.toast = Some((if self.player.flying { "FLYING ON".into() } else { "FLYING OFF".into() }, 1.5));
+    }
+
+    /// Remove `n` items from the currently selected hotbar slot.
+    fn consume_held(&mut self, n: u8) {
+        let i = self.player.selected.min(8);
+        if let Some(s) = self.player.inv.slots[i].as_mut() {
+            s.count = s.count.saturating_sub(n);
+            if s.count == 0 {
+                self.player.inv.slots[i] = None;
+            }
+        }
+    }
+
+    /// Apply wear to a tool in the selected slot; breaks the tool at zero durability.
+    fn damage_held_tool(&mut self, amount: u16) {
+        let i = self.player.selected.min(8);
+        let mut broke = false;
+        if let Some(s) = self.player.inv.slots[i].as_mut() {
+            if items::tool_info(s.id).is_some() && s.dur > 0 {
+                s.dur = s.dur.saturating_sub(amount);
+                if s.dur == 0 {
+                    broke = true;
+                }
+            }
+        }
+        if broke {
+            self.player.inv.slots[i] = None;
+            self.toast = Some(("TOOL BROKE".into(), 1.6));
+        }
+    }
+
+    fn spawn_item_entity(&mut self, pos: Vec3, item: ItemStack, vel: Vec3) {
+        if item.count == 0 {
+            return;
+        }
+        self.item_entities.push(ItemEntity { pos, vel, item, age: 0.0, pickup_delay: 0.35, on_ground: false });
+        if self.item_entities.len() > 300 {
+            self.item_entities.remove(0);
+        }
+    }
+
+    /// Spawn a dropped stack at `pos` with a small random scatter.
+    fn scatter_item(&mut self, pos: Vec3, item: ItemStack) {
+        let r1 = self.mob_rng.f32();
+        let r2 = self.mob_rng.f32();
+        let r3 = self.mob_rng.f32();
+        let vel = Vec3::new((r1 - 0.5) * 2.6, 2.2 + r2 * 1.8, (r3 - 0.5) * 2.6);
+        self.spawn_item_entity(pos, item, vel);
+    }
+
+    /// Put a stack into the inventory; whatever does not fit is dropped at the player.
+    fn give_or_drop(&mut self, stack: ItemStack) {
+        if let Some(left) = self.player.inv.add(stack) {
+            let p = self.player.eye() + self.player.forward() * 0.5 - Vec3::new(0.0, 0.6, 0.0);
+            self.scatter_item(p, left);
+        }
+    }
+
+    fn drop_inventory_on_death(&mut self) {
+        let center = self.player.pos + Vec3::new(0.0, 1.0, 0.0);
+        let stacks: Vec<ItemStack> = self.player.inv.slots.iter_mut().filter_map(|s| s.take()).collect();
+        for st in stacks {
+            self.scatter_item(center, st);
+        }
+        if let Some(hs) = self.held_stack.take() {
+            self.scatter_item(center, hs);
+        }
+    }
+
+    /// The click handler for inventory / furnace / recipe / creative-catalog regions.
+    fn click_ui_slot(&mut self, slot: UiSlot) {
+        match slot {
+            UiSlot::CreativeBlock(b) => {
+                let sel = self.player.selected;
+                self.player.inv.slots[sel] = Some(ItemStack::new(b as u16, 64));
+            }
+            UiSlot::InvSlot(i) => self.click_inv_slot(i),
+            UiSlot::Recipe(idx) => {
+                if let InvUi::Survival { table } = self.inv_ui {
+                    let recs = items::recipes();
+                    let Some(rec) = recs.get(idx) else { return };
+                    if rec.table && !table {
+                        self.toast = Some(("NEEDS A CRAFTING TABLE".into(), 1.4));
+                        return;
+                    }
+                    if !items::can_craft(&self.player.inv, rec) {
+                        self.toast = Some(("MISSING MATERIALS".into(), 1.4));
+                        return;
+                    }
+                    if items::craft(&mut self.player.inv, idx) {
+                        let name = items::item_props(rec.result.id).name;
+                        self.toast = Some((format!("CRAFTED {} x{}", name, rec.result.count), 1.2));
+                    }
+                }
+            }
+            UiSlot::FurnaceSlot(k) => self.click_furnace_slot(k),
+        }
+    }
+
+    fn click_inv_slot(&mut self, i: usize) {
+        if i >= items::INV_SIZE {
+            return;
+        }
+        let slot = self.player.inv.slots[i];
+        match (self.held_stack, slot) {
+            (None, Some(s)) => {
+                self.held_stack = Some(s);
+                self.player.inv.slots[i] = None;
+            }
+            (None, None) => {}
+            (Some(h), None) => {
+                self.player.inv.slots[i] = Some(h);
+                self.held_stack = None;
+            }
+            (Some(mut h), Some(s)) => {
+                let max = items::item_props(h.id).max_stack;
+                if h.id == s.id && h.dur == s.dur && max > 1 {
+                    let room = max.saturating_sub(s.count);
+                    let put = room.min(h.count);
+                    if put > 0 {
+                        if let Some(dst) = self.player.inv.slots[i].as_mut() {
+                            dst.count += put;
+                        }
+                        h.count -= put;
+                    }
+                    self.held_stack = if h.count == 0 { None } else { Some(h) };
+                } else {
+                    self.player.inv.slots[i] = Some(h);
+                    self.held_stack = Some(s);
+                }
+            }
+        }
+    }
+
+    fn click_furnace_slot(&mut self, k: u8) {
+        let InvUi::Furnace(pos) = self.inv_ui else { return };
+        let Some(f) = self.world.furnaces.get_mut(&pos) else { return };
+        match k {
+            0 => match self.held_stack {
+                None => {
+                    self.held_stack = f.input.take();
+                }
+                Some(h) => {
+                    if items::smelt_result(h.id).is_some() {
+                        f.input = Some(h);
+                        self.held_stack = None;
+                    } else {
+                        self.toast = Some(("CANNOT SMELT THIS".into(), 1.2));
+                    }
+                }
+            },
+            1 => {
+                // fuel slot: only fuel items (or taking fuel out)
+                match self.held_stack {
+                    None => {
+                        self.held_stack = f.fuel.take();
+                    }
+                    Some(h) => {
+                        if items::fuel_value(h.id).is_some() {
+                            f.fuel = Some(h);
+                            self.held_stack = None;
+                        } else {
+                            self.toast = Some(("NOT A FUEL".into(), 1.2));
+                        }
+                    }
+                }
+            }
+            _ => {
+                // output: take or merge into held stack
+                if let Some(out) = f.output {
+                    match &mut self.held_stack {
+                        None => {
+                            self.held_stack = Some(out);
+                            f.output = None;
+                        }
+                        Some(h) if h.id == out.id => {
+                            let max = items::item_props(h.id).max_stack as u16;
+                            let room = max.saturating_sub(h.count as u16).min(out.count as u16);
+                            if room > 0 {
+                                h.count += room as u8;
+                                let rest = out.count - room as u8;
+                                f.output = if rest == 0 { None } else { Some(ItemStack { id: out.id, count: rest, dur: out.dur }) };
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn update_item_entities(&mut self, dt: f32) {
+        let Renderer { item_entities, world, player, .. } = self;
+        let center = player.pos + Vec3::new(0.0, 0.9, 0.0);
+        let survival = player.mode == GameMode::Survival;
+        for e in item_entities.iter_mut() {
+            e.age += dt;
+            e.pickup_delay = (e.pickup_delay - dt).max(0.0);
+            let to_player = center - e.pos;
+            let d = to_player.length();
+            if survival && e.pickup_delay <= 0.0 && d < ITEM_PICKUP_RADIUS {
+                // magnet toward the player, pick up when close enough
+                let step = to_player.normalize_or_zero() * (9.0 * dt).min(d);
+                e.pos += step;
+                if d < 0.9 {
+                    e.pickup_delay = -1.0;
+                }
+                continue;
+            }
+            if e.on_ground {
+                // gentle idle bob is only visual; stay put
+                continue;
+            }
+            e.vel.y -= ITEM_GRAVITY * dt;
+            let nx = e.pos.x + e.vel.x * dt;
+            let ny = e.pos.y + e.vel.y * dt;
+            let nz = e.pos.z + e.vel.z * dt;
+            let ground_solid = is_solid(world.get_block(nx.floor() as i32, (ny - 0.16).floor() as i32, nz.floor() as i32));
+            if e.vel.y < 0.0 && ground_solid {
+                e.pos = Vec3::new(nx, (ny - 0.16).floor() + 1.0 + 0.17, nz);
+                e.vel = Vec3::ZERO;
+                e.on_ground = true;
+            } else if is_solid(world.get_block(nx.floor() as i32, ny.floor() as i32, nz.floor() as i32)) {
+                e.vel = Vec3::new(0.0, 0.0, 0.0);
+                e.on_ground = true;
+            } else {
+                e.pos = Vec3::new(nx, ny, nz);
+            }
+        }
+        // pickups
+        let mut i = 0;
+        while i < item_entities.len() {
+            if item_entities[i].pickup_delay < 0.0 {
+                let stack = item_entities[i].item;
+                match player.inv.add(stack) {
+                    None => {
+                        item_entities.remove(i);
+                        continue;
+                    }
+                    Some(left) => {
+                        item_entities[i].item = left;
+                        item_entities[i].pickup_delay = 0.6;
+                    }
+                }
+            }
+            i += 1;
+        }
+        item_entities.retain(|e| e.age < ITEM_LIFETIME && e.pos.y > -40.0);
     }
 
     /// (target, loaded, meshed) chunk counts within the render distance around the player.
@@ -931,6 +1351,7 @@ impl Renderer {
         }
         self.player.pos = Vec3::new(px, py, pz);
         self.player.vel = Vec3::ZERO;
+        self.player.mode = GameMode::Creative;
         self.player.flying = true;
         self.player.yaw = 0.0;
         self.player.pitch = if what == "pyramid" || what == "tower" { -0.12 } else { -0.28 };
@@ -972,8 +1393,7 @@ impl Renderer {
             match code {
                 KeyCode::Escape => {
                     if self.inventory_open {
-                        self.inventory_open = false;
-                        self.capture_cursor_inner();
+                        self.close_inventory();
                     } else if self.playing {
                         self.pause();
                     } else {
@@ -982,19 +1402,24 @@ impl Renderer {
                 }
                 KeyCode::KeyE => {
                     if self.inventory_open {
-                        self.inventory_open = false;
-                        self.capture_cursor_inner();
+                        self.close_inventory();
                     } else if self.playing {
-                        self.inventory_open = true;
-                        self.release_cursor();
+                        let ui = match self.player.mode {
+                            GameMode::Creative => InvUi::Creative,
+                            GameMode::Survival => InvUi::Survival { table: false },
+                        };
+                        self.open_inventory(ui);
+                    }
+                }
+                KeyCode::KeyN => {
+                    if self.playing && !self.inventory_open {
+                        self.toggle_mode();
                     }
                 }
                 KeyCode::F3 => self.debug = !self.debug,
                 KeyCode::KeyF => {
                     if self.playing && !self.inventory_open {
-                        self.player.flying = !self.player.flying;
-                        self.player.vel.y = 0.0;
-                        self.toast = Some((if self.player.flying { "FLYING ON".into() } else { "FLYING OFF".into() }, 1.5));
+                        self.try_toggle_fly();
                     }
                 }
                 KeyCode::Space => {
@@ -1002,10 +1427,8 @@ impl Renderer {
                         let now = Instant::now();
                         if let Some(prev) = self.last_space_press {
                             if now.duration_since(prev).as_millis() < 320 {
-                                self.player.flying = !self.player.flying;
-                                self.player.vel.y = 0.0;
+                                self.try_toggle_fly();
                                 self.last_space_press = None;
-                                self.toast = Some((if self.player.flying { "FLYING ON".into() } else { "FLYING OFF".into() }, 1.5));
                             } else {
                                 self.last_space_press = Some(now);
                             }
@@ -1054,9 +1477,15 @@ impl Renderer {
         }
         if self.inventory_open {
             if pressed && button == MouseButton::Left {
-                if let Some(id) = self.hover_slot {
-                    let sel = self.player.selected;
-                    self.player.hotbar[sel] = id;
+                let (mx, my) = self.cursor_pos;
+                let hit = self
+                    .ui_slots
+                    .iter()
+                    .rev()
+                    .find(|(x, y, w, h, _)| mx >= *x && mx <= *x + *w && my >= *y && my <= *y + *h)
+                    .map(|s| s.4);
+                if let Some(slot) = hit {
+                    self.click_ui_slot(slot);
                 }
             }
             return;
@@ -1072,14 +1501,18 @@ impl Renderer {
         }
         match button {
             MouseButton::Left => self.mouse_left = pressed,
-            MouseButton::Right => self.mouse_right = pressed,
-            MouseButton::Middle => {
+            MouseButton::Right => {
+                self.mouse_right = pressed;
                 if pressed {
-                    let hit = self.world.raycast(self.player.eye(), self.player.forward(), 6.0);
+                    self.right_click_pressed = true;
+                }
+            }
+            MouseButton::Middle => {
+                if pressed && self.player.mode == GameMode::Creative {
+                    let hit = self.world.raycast(self.player.eye(), self.player.forward(), PLAYER_REACH);
                     if let Some(hit) = hit {
-                        if hit.id != AIR && !is_liquid(hit.id) {
-                            let sel = self.player.selected;
-                            self.player.hotbar[sel] = hit.id;
+                        if items::block_of_item(hit.id as u16).is_some() {
+                            self.player.set_held(Some(ItemStack::new(hit.id as u16, 64)));
                             self.toast = Some((format!("PICKED {}", def(hit.id).name), 1.2));
                         }
                     }
@@ -1090,7 +1523,14 @@ impl Renderer {
     }
 
     pub fn on_scroll(&mut self, dy: f32) {
-        if !self.playing || self.inventory_open || dy == 0.0 {
+        if self.inventory_open {
+            if matches!(self.inv_ui, InvUi::Survival { .. }) && dy != 0.0 {
+                let d = if dy < 0.0 { 1isize } else { -1 };
+                self.recipe_scroll = ((self.recipe_scroll as isize) + d).max(0) as usize;
+            }
+            return;
+        }
+        if !self.playing || dy == 0.0 {
             return;
         }
         let sel = self.player.selected as i32;
@@ -1164,10 +1604,25 @@ impl Renderer {
             let Renderer { world, player, .. } = self;
             player.update(dt, world, input);
             self.jump_pressed = false;
+            // survival death: drop the whole inventory where the player died, then respawn
+            if self.player.health <= 0.0 && self.player.mode == GameMode::Survival {
+                self.drop_inventory_on_death();
+                self.player.respawn();
+                self.toast = Some(("YOU DIED - ITEMS DROPPED".into(), 3.0));
+            }
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
             self.update_interaction(dt);
-            let Renderer { world, player, mobs, mob_rng, .. } = self;
-            mobs::update_mobs(world, mobs, player, dt, mob_rng);
+            let killed = {
+                let Renderer { world, player, mobs, mob_rng, .. } = self;
+                mobs::update_mobs(world, mobs, player, dt, mob_rng)
+            };
+            for (kind, pos) in killed {
+                let loot = items::mob_loot(kind, &mut self.mob_rng);
+                let drop_pos = pos + Vec3::new(0.0, 0.7, 0.0);
+                for st in loot {
+                    self.scatter_item(drop_pos, st);
+                }
+            }
             self.spawn_timer += dt;
             if self.spawn_timer > 2.5 && self.mobs.len() < 14 {
                 self.spawn_timer = 0.0;
@@ -1175,6 +1630,8 @@ impl Renderer {
                 mobs::try_spawn(world, mobs, player.pos, mob_rng, false);
             }
             self.world.tick_water(dt);
+            self.world.tick_furnaces(dt);
+            self.update_item_entities(dt);
             self.update_particles(dt);
             self.save_timer += dt;
             if self.save_timer > 20.0 {
@@ -1215,13 +1672,17 @@ impl Renderer {
         self.prev_jump = self.keys.contains(&KeyCode::Space);
         let eye = self.player.eye();
         let dir = self.player.forward();
-        let hit = self.world.raycast(eye, dir, 6.0);
+        let hit = self.world.raycast(eye, dir, PLAYER_REACH);
         self.debug_target = hit.map(|h| (def(h.id).name.to_string(), h.block));
+        let rclick = std::mem::take(&mut self.right_click_pressed);
+        let held = self.player.held();
+        let creative = self.player.mode == GameMode::Creative;
+        self.break_need_hint = None;
 
         // nearest mob under the crosshair
         let mut mob_hit: Option<(usize, f32)> = None;
         for (i, m) in self.mobs.iter().enumerate() {
-            if let Some(t) = mobs::ray_mob(m, eye, dir, 6.0) {
+            if let Some(t) = mobs::ray_mob(m, eye, dir, PLAYER_REACH) {
                 if mob_hit.map_or(true, |(_, bd)| t < bd) {
                     mob_hit = Some((i, t));
                 }
@@ -1235,13 +1696,48 @@ impl Renderer {
             None
         };
 
-        // attack the mob under the crosshair
+        // ---- right-click edge: stations and eating ----
+        let mut rclick_used = false;
+        if rclick {
+            if let Some(h) = hit {
+                if h.id == CRAFTING_TABLE {
+                    self.open_inventory(InvUi::Survival { table: true });
+                    rclick_used = true;
+                } else if h.id == FURNACE {
+                    self.open_inventory(InvUi::Furnace((h.block.x, h.block.y, h.block.z)));
+                    rclick_used = true;
+                }
+            }
+            if !rclick_used && !creative && self.place_cooldown <= 0.0 {
+                if let Some(h_item) = held {
+                    if let Some((gain, rotten)) = items::item_props(h_item.id).food {
+                        if self.player.hunger < 20.0 {
+                            self.player.hunger = (self.player.hunger + gain).min(20.0);
+                            self.consume_held(1);
+                            let name = items::item_props(h_item.id).name;
+                            if rotten && self.mob_rng.f32() < 0.3 {
+                                self.player.damage(1.5);
+                                self.toast = Some(("ROTTEN FLESH MADE YOU SICK".into(), 1.6));
+                            } else {
+                                self.toast = Some((format!("ATE {}", name), 1.2));
+                            }
+                            self.place_cooldown = 0.5;
+                        } else {
+                            self.toast = Some(("NOT HUNGRY".into(), 1.0));
+                        }
+                        rclick_used = true;
+                    }
+                }
+            }
+        }
+
+        // ---- attack the mob under the crosshair ----
         if self.mouse_left && mob_is_target && self.attack_cooldown <= 0.0 {
             if let Some((idx, t)) = mob_hit {
                 self.attack_cooldown = 0.42;
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
-                let dmg = 3.0 + self.mob_rng.f32() * 2.0;
+                let dmg = items::attack_damage(held) + self.mob_rng.f32() * 0.5;
                 let tile;
                 {
                     let mob = &mut self.mobs[idx];
@@ -1254,6 +1750,9 @@ impl Renderer {
                     tile = mob.kind.body_color_tile();
                 }
                 self.spawn_particles_at(point, tile, 9);
+                if held.and_then(|s| items::tool_info(s.id)).is_some() && !creative {
+                    self.damage_held_tool(1);
+                }
             }
         }
 
@@ -1261,28 +1760,34 @@ impl Renderer {
         if self.mouse_left && !mob_is_target {
             if let Some(h) = hit {
                 let hardness = def(h.id).hardness;
-                if hardness > 0.0 && self.breaking == Some(h.block) {
-                    let time = (hardness * 0.8).max(0.06);
-                    self.break_progress += dt / time;
-                    if self.break_progress >= 1.0 {
-                        let above = self.world.get_block(h.block.x, h.block.y + 1, h.block.z);
-                        self.world.set_block(h.block.x, h.block.y, h.block.z, AIR);
-                        self.world.notify_fluid(h.block.x, h.block.y, h.block.z);
-                        self.spawn_break_particles(h.block, h.id);
-                        if is_plant(above) {
-                            self.world.set_block(h.block.x, h.block.y + 1, h.block.z, AIR);
-                            self.world.notify_fluid(h.block.x, h.block.y + 1, h.block.z);
-                        }
-                        self.breaking = None;
-                        self.break_progress = 0.0;
-                    }
-                } else if hardness > 0.0 {
+                if hardness < 0.0 {
                     self.breaking = Some(h.block);
                     self.break_progress = 0.0;
                 } else {
-                    // unbreakable: small shake of progress bar
-                    self.breaking = Some(h.block);
-                    self.break_progress = 0.0;
+                    let bt = if creative { Some((hardness * 0.08).max(0.05)) } else { items::break_time(h.id, held) };
+                    match bt {
+                        None => {
+                            let (_, min_tier) = items::block_mining(h.id);
+                            if let Some(t) = min_tier {
+                                self.break_need_hint = Some(items::required_pickaxe(t));
+                            }
+                            self.breaking = Some(h.block);
+                            self.break_progress = 0.0;
+                        }
+                        Some(time) => {
+                            if self.breaking == Some(h.block) {
+                                self.break_progress += dt / time.max(0.05);
+                            } else {
+                                self.breaking = Some(h.block);
+                                self.break_progress = 0.0;
+                            }
+                            if self.break_progress >= 1.0 {
+                                self.break_block(h.block, h.id, held);
+                                self.breaking = None;
+                                self.break_progress = 0.0;
+                            }
+                        }
+                    }
                 }
             } else {
                 self.breaking = None;
@@ -1293,29 +1798,65 @@ impl Renderer {
             self.break_progress = 0.0;
         }
 
-        // ---- placing ----
-        if self.mouse_right && self.place_cooldown <= 0.0 {
+        // ---- placing blocks ----
+        if self.mouse_right && self.place_cooldown <= 0.0 && !rclick_used {
             if let Some(h) = hit {
                 let target = h.block + h.normal;
                 let existing = self.world.get_block(target.x, target.y, target.z);
-                let sel = self.player.hotbar[self.player.selected];
-                if sel != AIR && (existing == AIR || is_plant(existing) || is_liquid(existing)) {
-                    let mut allowed = target.y >= 1 && target.y < crate::world::WORLD_HEIGHT as i32;
-                    if is_plant(sel) {
-                        let below = self.world.get_block(target.x, target.y - 1, target.z);
-                        if !is_solid(below) || is_liquid(below) || is_plant(below) {
+                let sel_block = held.and_then(|s| items::block_of_item(s.id));
+                if let Some(sel) = sel_block {
+                    if existing == AIR || is_plant(existing) || is_liquid(existing) {
+                        let mut allowed = target.y >= 1 && target.y < crate::world::WORLD_HEIGHT as i32;
+                        if is_plant(sel) {
+                            let below = self.world.get_block(target.x, target.y - 1, target.z);
+                            if !is_solid(below) || is_liquid(below) || is_plant(below) {
+                                allowed = false;
+                            }
+                        }
+                        if allowed && is_solid(sel) && self.block_intersects_player(target) {
                             allowed = false;
                         }
-                    }
-                    if allowed && is_solid(sel) && self.block_intersects_player(target) {
-                        allowed = false;
-                    }
-                    if allowed {
-                        if self.world.set_block(target.x, target.y, target.z, sel) {
+                        if allowed && self.world.set_block(target.x, target.y, target.z, sel) {
                             self.world.notify_fluid(target.x, target.y, target.z);
+                            if !creative {
+                                self.consume_held(1);
+                            }
                             self.place_cooldown = 0.18;
-                            self.mouse_left = false;
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    fn break_block(&mut self, pos: IVec3, id: u8, held: Option<ItemStack>) {
+        let creative = self.player.mode == GameMode::Creative;
+        let above = self.world.get_block(pos.x, pos.y + 1, pos.z);
+        if id == FURNACE {
+            if let Some(f) = self.world.furnaces.remove(&(pos.x, pos.y, pos.z)) {
+                let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.6, pos.z as f32 + 0.5);
+                for st in [f.input, f.fuel, f.output].into_iter().flatten() {
+                    self.scatter_item(c, st);
+                }
+            }
+        }
+        self.world.set_block(pos.x, pos.y, pos.z, AIR);
+        self.world.notify_fluid(pos.x, pos.y, pos.z);
+        self.spawn_break_particles(pos, id);
+        if is_plant(above) {
+            self.world.set_block(pos.x, pos.y + 1, pos.z, AIR);
+            self.world.notify_fluid(pos.x, pos.y + 1, pos.z);
+        }
+        if !creative {
+            if let Some(drop) = items::block_drop(id) {
+                let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.4, pos.z as f32 + 0.5);
+                self.scatter_item(c, drop);
+            }
+            if let Some(h) = held {
+                if let Some((kind, _)) = items::tool_info(h.id) {
+                    let (want, _) = items::block_mining(id);
+                    if kind != ToolKind::Sword && want == Some(kind) {
+                        self.damage_held_tool(1);
                     }
                 }
             }
@@ -1655,8 +2196,9 @@ impl Renderer {
             self.queue.write_buffer(&self.hud_buf, 0, bytemuck::cast_slice(&self.hud.verts[..hud_verts]));
         }
 
-        // ---- mobs ----
+        // ---- mobs + dropped item cubes (same vertex format, drawn with the opaque pipeline) ----
         mobs::build_mob_mesh(&self.mobs, &mut self.mob_v, &mut self.mob_i);
+        append_item_entities(&self.item_entities, &mut self.mob_v, &mut self.mob_i);
         let mob_v_n = self.mob_v.len().min(MOB_V_CAP);
         let mob_i_n = self.mob_i.len().min(MOB_I_CAP);
         if mob_i_n > 0 {
@@ -1901,6 +2443,236 @@ impl Renderer {
         self.hud.text_centered(w * 0.5, h - 30.0 * u, "V0.2  -  RUST + WGPU", 1.1 * u, rgba(0.6, 0.62, 0.68, 0.8));
     }
 
+    /// Item icon + stack count + durability bar inside a square slot.
+    fn draw_stack_icon(&mut self, x: f32, y: f32, slot: f32, u: f32, st: ItemStack, show_count: bool) {
+        let p = items::item_props(st.id);
+        let inset = 5.0 * u;
+        self.hud.tile(x + inset, y + inset, slot - inset * 2.0, slot - inset * 2.0, p.tile, rgba(1.0, 1.0, 1.0, 1.0));
+        if !show_count {
+            return;
+        }
+        if st.count > 1 {
+            let txt = format!("{}", st.count);
+            let sc = 1.25 * u;
+            let tw = Hud::text_width(&txt, sc) - sc;
+            self.hud.text_shadow(x + slot - tw - 3.0 * u, y + slot - 10.5 * u, &txt, sc, rgba(1.0, 1.0, 1.0, 1.0));
+        }
+        if p.max_stack == 1 && st.dur > 0 {
+            if let Some((_, tier)) = p.tool {
+                let max = items::TIER_DURABILITY[tier as usize] as f32;
+                let frac = (st.dur as f32 / max).clamp(0.0, 1.0);
+                let bw = slot - 12.0 * u;
+                let bx = x + 6.0 * u;
+                let by = y + slot - 7.5 * u;
+                self.hud.rect(bx, by, bw, 4.0 * u, rgba(0.0, 0.0, 0.0, 0.75));
+                let col = if frac > 0.5 {
+                    rgba(0.35, 0.85, 0.30, 1.0)
+                } else if frac > 0.2 {
+                    rgba(0.95, 0.80, 0.25, 1.0)
+                } else {
+                    rgba(0.95, 0.30, 0.25, 1.0)
+                };
+                self.hud.rect(bx, by, bw * frac, 4.0 * u, col);
+            }
+        }
+    }
+
+    fn stack_label(&self, st: ItemStack) -> String {
+        let p = items::item_props(st.id);
+        let mut s = p.name.to_string();
+        if st.count > 1 {
+            s.push_str(&format!(" x{}", st.count));
+        }
+        if let Some((_, tier)) = p.tool {
+            let max = items::TIER_DURABILITY[tier as usize];
+            s.push_str(&format!(" - DURABILITY {}/{}", st.dur, max));
+        }
+        s
+    }
+
+    /// A clickable inventory slot with hover highlight and tooltip tracking.
+    fn ui_slot(&mut self, x: f32, y: f32, w: f32, h: f32, u: f32, slot: UiSlot, stack: Option<ItemStack>, show_count: bool) {
+        let (mx, my) = self.cursor_pos;
+        let hovered = mx >= x && mx <= x + w && my >= y && my <= y + h;
+        self.hud.rect(x, y, w, h, rgba(0.21, 0.19, 0.17, 0.92));
+        self.hud.frame(x, y, w, h, 1.5 * u, rgba(0.0, 0.0, 0.0, 0.5));
+        if let Some(st) = stack {
+            self.draw_stack_icon(x, y, w, u, st, show_count);
+            if hovered {
+                self.ui_hover_label = Some(self.stack_label(st));
+            }
+        }
+        if hovered {
+            self.hud.frame(x - 1.5 * u, y - 1.5 * u, w + 3.0 * u, h + 3.0 * u, 2.5 * u, rgba(1.0, 1.0, 1.0, 0.95));
+        }
+        self.ui_slots.push((x, y, w, h, slot));
+    }
+
+    fn build_creative_ui(&mut self, w: f32, h: f32, u: f32) {
+        let blocks = placeable();
+        let cols = 10usize;
+        let rows = (blocks.len() + cols - 1) / cols;
+        let islot = 48.0 * u;
+        let ipad = 5.0 * u;
+        let pw = cols as f32 * (islot + ipad) + ipad;
+        let ph = rows as f32 * (islot + ipad) + ipad + 52.0 * u;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.hud.rect(px0, py0, pw, ph, rgba(0.13, 0.11, 0.09, 0.94));
+        self.hud.frame(px0, py0, pw, ph, 2.0 * u, rgba(0.62, 0.50, 0.32, 1.0));
+        self.hud.text(px0 + ipad + 4.0 * u, py0 + 13.0 * u, "CREATIVE INVENTORY", 2.0 * u, rgba(1.0, 0.92, 0.75, 1.0));
+        for (idx, &id) in blocks.iter().enumerate() {
+            let sx = px0 + ipad + (idx % cols) as f32 * (islot + ipad);
+            let sy = py0 + 52.0 * u + (idx / cols) as f32 * (islot + ipad);
+            self.ui_slot(sx, sy, islot, islot, u, UiSlot::CreativeBlock(id), Some(ItemStack::new(id as u16, 64)), true);
+        }
+        let hint = format!(
+            "CLICK A BLOCK TO PUT 64 INTO HOTBAR SLOT {}   -   N: SWITCH TO SURVIVAL   -   E / ESC: CLOSE",
+            self.player.selected + 1
+        );
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, &hint, 1.2 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
+    fn build_survival_ui(&mut self, w: f32, h: f32, u: f32, table: bool) {
+        let pw = 720.0 * u;
+        let ph = 438.0 * u;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.hud.rect(px0, py0, pw, ph, rgba(0.13, 0.11, 0.09, 0.95));
+        self.hud.frame(px0, py0, pw, ph, 2.0 * u, rgba(0.62, 0.50, 0.32, 1.0));
+        self.hud.text(px0 + 16.0 * u, py0 + 12.0 * u, if table { "CRAFTING TABLE" } else { "INVENTORY" }, 2.0 * u, rgba(1.0, 0.92, 0.75, 1.0));
+        let slot = 40.0 * u;
+        let gap = 4.0 * u;
+        let sx0 = px0 + 18.0 * u;
+        let sy0 = py0 + 46.0 * u;
+        // main storage: 3 rows x 9 (slots 9..36)
+        for r in 0..3 {
+            for c in 0..9 {
+                let i = 9 + r * 9 + c;
+                let x = sx0 + c as f32 * (slot + gap);
+                let y = sy0 + r as f32 * (slot + gap);
+                let st = self.player.inv.slots[i];
+                self.ui_slot(x, y, slot, slot, u, UiSlot::InvSlot(i), st, true);
+            }
+        }
+        // hotbar row (slots 0..9)
+        let yh = sy0 + 3.0 * (slot + gap) + 14.0 * u;
+        for c in 0..9 {
+            let x = sx0 + c as f32 * (slot + gap);
+            let st = self.player.inv.slots[c];
+            self.ui_slot(x, yh, slot, slot, u, UiSlot::InvSlot(c), st, true);
+        }
+        // recipe list
+        let rx = sx0 + 9.0 * (slot + gap) + 18.0 * u;
+        let rw = px0 + pw - 16.0 * u - rx;
+        let ry0 = sy0;
+        let ry1 = py0 + ph - 44.0 * u;
+        self.hud.rect(rx - 6.0 * u, ry0 - 8.0 * u, rw + 12.0 * u, ry1 - ry0 + 14.0 * u, rgba(0.09, 0.08, 0.07, 0.7));
+        self.hud.text(rx + 4.0 * u, ry0 - 2.0 * u, if table { "CRAFT 3X3" } else { "CRAFT 2X2" }, 1.4 * u, rgba(0.95, 0.85, 0.6, 0.95));
+        let list: Vec<usize> = items::recipes()
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| (!r.table || table) && items::can_craft(&self.player.inv, r))
+            .map(|(i, _)| i)
+            .collect();
+        let list_y0 = ry0 + 16.0 * u;
+        let row_h = 38.0 * u;
+        let rows_visible = (((ry1 - list_y0) / row_h).floor() as usize).max(1);
+        let max_scroll = list.len().saturating_sub(rows_visible);
+        if self.recipe_scroll > max_scroll {
+            self.recipe_scroll = max_scroll;
+        }
+        if list.is_empty() {
+            self.hud.text(rx + 4.0 * u, list_y0 + 6.0 * u, "NOTHING TO CRAFT YET", 1.05 * u, rgba(0.82, 0.82, 0.82, 0.85));
+            self.hud.text(rx + 4.0 * u, list_y0 + 22.0 * u, "PUNCH A TREE FOR LOGS", 1.0 * u, rgba(0.75, 0.78, 0.82, 0.8));
+        } else {
+            let (mx, my) = self.cursor_pos;
+            for (vis, &idx) in list.iter().enumerate().skip(self.recipe_scroll).take(rows_visible) {
+                let rec = &items::recipes()[idx];
+                let y = list_y0 + (vis - self.recipe_scroll) as f32 * row_h;
+                let rh = row_h - 3.0 * u;
+                let hovered = mx >= rx && mx <= rx + rw && my >= y && my <= y + rh;
+                self.hud.rect(rx, y, rw, rh, if hovered { rgba(0.28, 0.40, 0.22, 0.95) } else { rgba(0.17, 0.16, 0.15, 0.85) });
+                self.hud.frame(rx, y, rw, rh, 1.0 * u, if hovered { rgba(1.0, 1.0, 1.0, 0.85) } else { rgba(1.0, 1.0, 1.0, 0.14) });
+                let icon = 28.0 * u;
+                let p = items::item_props(rec.result.id);
+                self.hud.tile(rx + 5.0 * u, y + (rh - icon) * 0.5, icon, icon, p.tile, rgba(1.0, 1.0, 1.0, 1.0));
+                let title = if rec.result.count > 1 { format!("{} x{}", p.name, rec.result.count) } else { p.name.to_string() };
+                self.hud.text(rx + icon + 11.0 * u, y + 5.0 * u, &title, 1.1 * u, rgba(1.0, 1.0, 1.0, 0.95));
+                let mut need = String::from("NEED: ");
+                for (k, &(ing, n)) in rec.inputs.iter().enumerate() {
+                    if k > 0 {
+                        need.push_str(" + ");
+                    }
+                    need.push_str(&format!("{} {}", n, items::ingredient_label(ing)));
+                }
+                self.hud.text(rx + icon + 11.0 * u, y + 19.0 * u, &need, 0.9 * u, rgba(0.80, 0.82, 0.86, 0.88));
+                if hovered {
+                    self.ui_slots.push((rx, y, rw, rh, UiSlot::Recipe(idx)));
+                    self.ui_hover_label = Some(format!("CRAFT {}", p.name));
+                }
+            }
+        }
+        if max_scroll > 0 {
+            let hint = format!("SCROLL FOR MORE  {}/{}", self.recipe_scroll + 1, max_scroll + 1);
+            self.hud.text(rx + rw - 132.0 * u, ry1 - 10.0 * u, &hint, 0.85 * u, rgba(0.85, 0.85, 0.85, 0.8));
+        }
+        let hint = if table {
+            "CLICK: MOVE STACK   -   CLICK RECIPE: CRAFT   -   WHEEL: SCROLL   -   E / ESC: CLOSE"
+        } else {
+            "CLICK: MOVE STACK   -   CLICK RECIPE: CRAFT   -   E / ESC: CLOSE"
+        };
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
+    fn build_furnace_ui(&mut self, w: f32, h: f32, u: f32, pos: (i32, i32, i32)) {
+        let f = self.world.furnaces.get(&pos).copied().unwrap_or_default();
+        let pw = 430.0 * u;
+        let ph = 312.0 * u;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.hud.rect(px0, py0, pw, ph, rgba(0.13, 0.11, 0.09, 0.95));
+        self.hud.frame(px0, py0, pw, ph, 2.0 * u, rgba(0.62, 0.50, 0.32, 1.0));
+        self.hud.text(px0 + 16.0 * u, py0 + 12.0 * u, "FURNACE", 2.0 * u, rgba(1.0, 0.92, 0.75, 1.0));
+        let slot = 52.0 * u;
+        let in_x = px0 + 42.0 * u;
+        let in_y = py0 + 104.0 * u;
+        let out_x = px0 + pw - 42.0 * u - slot;
+        let out_y = in_y;
+        let fu_x = in_x;
+        let fu_y = in_y + slot + 28.0 * u;
+        self.ui_slot(in_x, in_y, slot, slot, u, UiSlot::FurnaceSlot(0), f.input, true);
+        self.hud.text_centered(in_x + slot * 0.5, in_y + slot + 5.0 * u, "INPUT", 0.95 * u, rgba(0.85, 0.85, 0.85, 0.9));
+        self.ui_slot(fu_x, fu_y, slot, slot, u, UiSlot::FurnaceSlot(1), f.fuel, true);
+        self.hud.text_centered(fu_x + slot * 0.5, fu_y + slot + 5.0 * u, "FUEL", 0.95 * u, rgba(0.85, 0.85, 0.85, 0.9));
+        self.ui_slot(out_x, out_y, slot, slot, u, UiSlot::FurnaceSlot(2), f.output, true);
+        self.hud.text_centered(out_x + slot * 0.5, out_y + slot + 5.0 * u, "OUTPUT", 0.95 * u, rgba(0.85, 0.85, 0.85, 0.9));
+        // burning indicator (vertical) between input and output columns
+        let bx = in_x + slot + 16.0 * u;
+        let by = in_y + 4.0 * u;
+        let bw = 10.0 * u;
+        let bh = fu_y + slot - 10.0 * u - by;
+        self.hud.rect(bx, by, bw, bh, rgba(0.05, 0.05, 0.05, 0.8));
+        let burn = if f.burn_total > 0.0 { (f.burn_time / f.burn_total).clamp(0.0, 1.0) } else { 0.0 };
+        if burn > 0.0 {
+            let hgt = bh * burn;
+            self.hud.rect(bx, by + bh - hgt, bw, hgt, rgba(1.0, 0.55, 0.15, 0.95));
+            self.hud.rect(bx + 2.0 * u, by + bh - hgt, bw * 0.35, hgt, rgba(1.0, 0.85, 0.4, 0.75));
+        }
+        // smelting progress bar between input and output
+        let pbx = in_x + slot + 40.0 * u;
+        let pby = in_y + slot * 0.5 - 8.0 * u;
+        let pbw = (out_x - 14.0 * u - pbx).max(30.0 * u);
+        let pbh = 16.0 * u;
+        self.hud.rect(pbx, pby, pbw, pbh, rgba(0.05, 0.05, 0.05, 0.8));
+        self.hud.frame(pbx, pby, pbw, pbh, 1.0 * u, rgba(1.0, 1.0, 1.0, 0.25));
+        let prog = (f.cook_progress / items::SMELT_TIME).clamp(0.0, 1.0);
+        self.hud.rect(pbx + 2.0 * u, pby + 2.0 * u, (pbw - 4.0 * u) * prog, pbh - 4.0 * u, rgba(0.55, 0.82, 0.40, 0.95));
+        let status = format!("{}%", (prog * 100.0).round() as i32);
+        self.hud.text_centered(pbx + pbw * 0.5, pby - 15.0 * u, &status, 1.05 * u, rgba(0.9, 0.95, 1.0, 0.9));
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, "CLICK SLOTS TO LOAD ORE + FUEL   -   E / ESC: CLOSE", 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
     fn build_hud(&mut self, w: f32, h: f32) {
         let u = (h / 720.0).clamp(0.55, 3.0);
         self.hud.begin(w, h);
@@ -1938,20 +2710,24 @@ impl Renderer {
             self.hud.rect(bx, by, bw * self.break_progress.clamp(0.0, 1.0), bh, rgba(1.0, 1.0, 1.0, 0.92));
         }
 
+        // "need a better pickaxe" hint under the crosshair
+        if let Some(req) = self.break_need_hint {
+            self.hud.text_centered(cx, cy + 44.0 * u, &format!("NEED {} OR BETTER", req), 1.5 * u, rgba(1.0, 0.86, 0.40, 0.95));
+        }
+
         // hotbar
         let slot = 46.0 * u;
         let gap = 4.0 * u;
         let total = 9.0 * slot + 8.0 * gap;
         let x0 = (w - total) * 0.5;
         let y0 = h - slot - 14.0 * u;
+        let survival = self.player.mode == GameMode::Survival;
         self.hud.rect(x0 - 6.0 * u, y0 - 6.0 * u, total + 12.0 * u, slot + 12.0 * u, rgba(0.0, 0.0, 0.0, 0.42));
         for i in 0..9 {
             let sx = x0 + i as f32 * (slot + gap);
             self.hud.rect(sx, y0, slot, slot, rgba(0.10, 0.10, 0.12, 0.62));
-            let id = self.player.hotbar[i];
-            if id != AIR {
-                let inset = 5.0 * u;
-                self.hud.tile(sx + inset, y0 + inset, slot - inset * 2.0, slot - inset * 2.0, def(id).top, white);
+            if let Some(st) = self.player.inv.slots[i] {
+                self.draw_stack_icon(sx, y0, slot, u, st, survival);
             }
             if i == self.player.selected {
                 self.hud.frame(sx - 2.0 * u, y0 - 2.0 * u, slot + 4.0 * u, slot + 4.0 * u, 2.5 * u, rgba(1.0, 1.0, 1.0, 0.95));
@@ -1959,18 +2735,33 @@ impl Renderer {
                 self.hud.frame(sx, y0, slot, slot, 1.5 * u, rgba(0.0, 0.0, 0.0, 0.55));
             }
         }
-        // selected block name
-        let sel_id = self.player.hotbar[self.player.selected];
-        self.hud.text_centered(w * 0.5, y0 - 56.0 * u, def(sel_id).name, 1.5 * u, rgba(1.0, 1.0, 1.0, 0.92));
+        // selected item name
+        let sel_name = match self.player.held() {
+            Some(st) => {
+                if survival && st.count > 1 { format!("{} x{}", items::item_props(st.id).name, st.count) } else { items::item_props(st.id).name.to_string() }
+            }
+            None => String::new(),
+        };
+        if !sel_name.is_empty() {
+            self.hud.text_centered(w * 0.5, y0 - 56.0 * u, &sel_name, 1.5 * u, rgba(1.0, 1.0, 1.0, 0.92));
+        }
 
-        // hearts
-        let hp = self.player.health;
+        // hearts + hunger (survival only)
         let heart_px = 2.1 * u;
         let heart_w = 9.0 * heart_px + 3.0 * u;
         let hy = y0 - 34.0 * u;
-        for i in 0..10 {
-            let fill = ((hp - i as f32 * 2.0) / 2.0).clamp(0.0, 1.0);
-            self.hud.heart(x0 + i as f32 * heart_w, hy, heart_px, fill);
+        if survival {
+            let hp = self.player.health;
+            for i in 0..10 {
+                let fill = ((hp - i as f32 * 2.0) / 2.0).clamp(0.0, 1.0);
+                self.hud.heart(x0 + i as f32 * heart_w, hy, heart_px, fill);
+            }
+            let hunger = self.player.hunger;
+            let fx0 = x0 + total - 10.0 * heart_w + 3.0 * u;
+            for i in 0..10 {
+                let fill = ((hunger - i as f32 * 2.0) / 2.0).clamp(0.0, 1.0);
+                self.hud.food(fx0 + i as f32 * heart_w, hy, heart_px, fill);
+            }
         }
 
         // toast
@@ -1980,46 +2771,33 @@ impl Renderer {
             self.hud.text_centered(w * 0.5, ty, msg, 1.6 * u, rgba(1.0, 0.95, 0.7, a));
         }
 
-        // inventory overlay
-        self.hover_slot = None;
+        // inventory / crafting / furnace / creative screens
+        self.ui_slots.clear();
+        self.ui_hover_label = None;
         if self.inventory_open {
             self.hud.rect(0.0, 0.0, w, h, rgba(0.0, 0.0, 0.0, 0.55));
-            let blocks = placeable();
-            let cols = 10usize;
-            let rows = (blocks.len() + cols - 1) / cols;
-            let islot = 48.0 * u;
-            let ipad = 5.0 * u;
-            let panel_w = cols as f32 * (islot + ipad) + ipad;
-            let panel_h = rows as f32 * (islot + ipad) + ipad + 52.0 * u;
-            let px0 = (w - panel_w) * 0.5;
-            let py0 = (h - panel_h) * 0.5;
-            self.hud.rect(px0, py0, panel_w, panel_h, rgba(0.13, 0.11, 0.09, 0.94));
-            self.hud.frame(px0, py0, panel_w, panel_h, 2.0 * u, rgba(0.62, 0.50, 0.32, 1.0));
-            self.hud.text(px0 + ipad + 4.0 * u, py0 + 13.0 * u, "INVENTORY", 2.2 * u, rgba(1.0, 0.92, 0.75, 1.0));
-            self.inv_slots.clear();
-            let (mx, my) = self.cursor_pos;
-            for (idx, &id) in blocks.iter().enumerate() {
-                let sx = px0 + ipad + (idx % cols) as f32 * (islot + ipad);
-                let sy = py0 + 52.0 * u + (idx / cols) as f32 * (islot + ipad);
-                self.hud.rect(sx, sy, islot, islot, rgba(0.22, 0.20, 0.18, 0.9));
-                self.hud.frame(sx, sy, islot, islot, 1.0 * u, rgba(0.0, 0.0, 0.0, 0.45));
-                let inset = 5.0 * u;
-                self.hud.tile(sx + inset, sy + inset, islot - inset * 2.0, islot - inset * 2.0, def(id).top, white);
-                let hovered = mx >= sx && mx <= sx + islot && my >= sy && my <= sy + islot;
-                if hovered {
-                    self.hover_slot = Some(id);
-                    self.hud.frame(sx - 1.5 * u, sy - 1.5 * u, islot + 3.0 * u, islot + 3.0 * u, 2.5 * u, rgba(1.0, 1.0, 1.0, 0.95));
-                }
-                self.inv_slots.push((sx, sy, islot, islot, id));
+            match self.inv_ui {
+                InvUi::Creative => self.build_creative_ui(w, h, u),
+                InvUi::Survival { table } => self.build_survival_ui(w, h, u, table),
+                InvUi::Furnace(pos) => self.build_furnace_ui(w, h, u, pos),
+                InvUi::None => {}
             }
-            let hint_y = py0 + panel_h + 10.0 * u;
-            let hovered_name = self.hover_slot.map(|id| def(id).name).unwrap_or("");
-            let line = if hovered_name.is_empty() {
-                format!("HOTBAR SLOT {}: {}   -   CLICK A BLOCK TO ASSIGN   -   E / ESC: CLOSE", self.player.selected + 1, def(sel_id).name)
-            } else {
-                format!("{}   -   CLICK TO PUT IN HOTBAR SLOT {}", hovered_name, self.player.selected + 1)
-            };
-            self.hud.text_centered(w * 0.5, hint_y, &line, 1.25 * u, rgba(1.0, 1.0, 1.0, 0.9));
+            // the stack currently held at the cursor
+            if let Some(hs) = self.held_stack {
+                let (mx, my) = self.cursor_pos;
+                let size = 32.0 * u;
+                let p = items::item_props(hs.id);
+                self.hud.tile(mx - size * 0.5, my - size * 0.5, size, size, p.tile, white);
+                if hs.count > 1 {
+                    let txt = format!("{}", hs.count);
+                    let sc = 1.3 * u;
+                    let tw = Hud::text_width(&txt, sc) - sc;
+                    self.hud.text_shadow(mx + size * 0.5 - tw - 2.0 * u, my + size * 0.5 - 10.0 * u, &txt, sc, white);
+                }
+            }
+            if let Some(label) = self.ui_hover_label.clone() {
+                self.hud.text_centered(w * 0.5, h - 28.0 * u, &label, 1.25 * u, rgba(1.0, 0.95, 0.7, 0.95));
+            }
         }
 
         // debug overlay
@@ -2038,7 +2816,8 @@ impl Renderer {
             let hours = day * 24.0;
             let daylight = self.world.daylight();
             lines.push(format!("TIME {:02}:{:02}   DAYLIGHT {:.2}   FLYING {}   GROUND {}", hours as i32, (hours.fract() * 60.0) as i32, daylight, self.player.flying, self.player.on_ground));
-            lines.push(format!("HEALTH {:.0}/20   WATER {}   PARTICLES {}", self.player.health, self.player.in_water, self.particles.len()));
+            lines.push(format!("HEALTH {:.0}/20   HUNGER {:.0}/20   MODE {:?}", self.player.health, self.player.hunger, self.player.mode));
+            lines.push(format!("WATER {}   PARTICLES {}   ITEMS {}   MOBS {}", self.player.in_water, self.particles.len(), self.item_entities.len(), self.mobs.len()));
             if let Some((name, pos)) = &self.debug_target {
                 lines.push(format!("TARGET {} @ {} {} {}", name, pos.x, pos.y, pos.z));
             } else {
@@ -2173,6 +2952,42 @@ fn make_scene_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, 
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
         ],
     })
+}
+
+/// Append small rotating cubes for dropped item entities to the shared dynamic mesh buffers.
+fn append_item_entities(entities: &[ItemEntity], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    for e in entities {
+        let tile = items::item_props(e.item.id).tile;
+        let s = 0.125f32;
+        let ang = e.age * 1.9 + (e.pos.x + e.pos.z) as f32;
+        let (sa, ca) = ang.sin_cos();
+        let bob = (e.age * 2.4 + e.pos.x as f32).sin() * 0.045;
+        let base = e.pos + Vec3::new(0.0, bob, 0.0);
+        for d in 0..6 {
+            let corners = CORNERS[d];
+            let uv_set = if d == 2 || d == 3 { FLAT_UV } else { SIDE_UV };
+            let start = verts.len() as u32;
+            if start + 4 > 65000 {
+                return;
+            }
+            for k in 0..4 {
+                let c = corners[k];
+                let lx = (c[0] as f32 - 0.5) * 2.0 * s;
+                let ly = (c[1] as f32 - 0.5) * 2.0 * s;
+                let lz = (c[2] as f32 - 0.5) * 2.0 * s;
+                let wx = lx * ca + lz * sa;
+                let wz = -lx * sa + lz * ca;
+                verts.push(Vertex {
+                    pos: [base.x + wx, base.y + ly, base.z + wz],
+                    uv: mesh::tile_uv(tile, uv_set[k][0], uv_set[k][1]),
+                    light: FACE_SHADE[d] * 1.05,
+                    wave: 0.0,
+                });
+            }
+            indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+        }
+    }
+    let _ = DIRS;
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {

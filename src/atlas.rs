@@ -81,6 +81,18 @@ pub mod t {
     pub const GOLD_BLOCK: u8 = 81;
     pub const SAVANNA_TOP: u8 = 82;
     pub const SAVANNA_SIDE: u8 = 83;
+    // items (not blocks)
+    pub const STICK: u8 = 84;
+    pub const COAL: u8 = 85;
+    pub const IRON_INGOT: u8 = 86;
+    pub const GOLD_INGOT: u8 = 87;
+    pub const DIAMOND: u8 = 88;
+    pub const RAW_IRON: u8 = 89;
+    pub const RAW_GOLD: u8 = 90;
+    /// 16 tool tiles: TOOL_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
+    pub const TOOL_BASE: u8 = 96;
+    /// 7 food tiles: raw/cooked pork, raw/cooked beef, raw/cooked mutton, rotten flesh
+    pub const FOOD_BASE: u8 = 112;
 }
 
 pub type Rgba = [u8; 4];
@@ -1018,6 +1030,170 @@ pub fn build_atlas() -> Vec<u8> {
                 }
             }
         }
+    }
+
+    // ---- item icons (84..118) ----
+    // stick
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::STICK };
+        p.clear();
+        for i in 0..8 {
+            let x = 4 + i;
+            let y = 12 - i;
+            p.put(x, y, [128, 90, 48, 255]);
+            if i < 7 { p.put(x, y - 1, [156, 114, 64, 255]); }
+        }
+    }
+    // generic lump helper for coal / raw ores / foods
+    let draw_lump = |buf: &mut [u8], tile: u8, base: [u8; 3], dark: [u8; 3], light: [u8; 3], rx: f32, ry: f32| {
+        let mut p = Painter { buf, tile };
+        p.clear();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let dx = (x as f32 + 0.5 - 8.0) / rx;
+                let dy = (y as f32 + 0.5 - 8.5) / ry;
+                let d = dx * dx + dy * dy;
+                let n = frand(hash2(x as i32, y as i32, tile as u32 * 31 + 5));
+                if d <= 1.0 - n * 0.18 {
+                    let c = if d > 0.72 { dark } else if dx + dy < -0.55 { light } else { base };
+                    p.put(x, y, shade(c, (n - 0.5) * 16.0));
+                }
+            }
+        }
+    };
+    draw_lump(&mut buf, t::COAL, [38, 38, 42], [22, 22, 26], [74, 74, 82], 5.6, 4.8);
+    draw_lump(&mut buf, t::RAW_IRON, [198, 150, 118], [150, 104, 78], [228, 190, 156], 5.6, 4.4);
+    draw_lump(&mut buf, t::RAW_GOLD, [240, 204, 84], [196, 152, 48], [255, 236, 140], 5.6, 4.4);
+    // ingots
+    for (tile, base, dark, light) in [
+        (t::IRON_INGOT, [208u8, 212, 220], [132u8, 136, 146], [244u8, 246, 250]),
+        (t::GOLD_INGOT, [250u8, 212, 70], [184u8, 140, 36], [255u8, 238, 150]),
+    ] {
+        let mut p = Painter { buf: &mut buf, tile };
+        p.clear();
+        for y in 5..=11usize {
+            let (x0, x1) = if y == 5 { (5, 11) } else if y == 6 { (4, 12) } else if y <= 9 { (3, 13) } else if y == 10 { (3, 13) } else { (4, 12) };
+            for x in x0..=x1 {
+                let c = if y == 5 || (y == 6 && x > 5) { light } else if y == 11 || x == x1 { dark } else { base };
+                p.put(x, y, shade(c, (frand(hash2(x as i32, y as i32, tile as u32)) - 0.5) * 10.0));
+            }
+        }
+    }
+    // diamond gem
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::DIAMOND };
+        p.clear();
+        for y in 2..14usize {
+            for x in 2..14usize {
+                let dx = (x as f32 - 7.5).abs();
+                let dy = (y as f32 - 7.5).abs();
+                if dx + dy <= 6.2 {
+                    let c = if dx + dy > 5.0 { [36, 148, 152] } else if (x + y) % 5 < 2 || (x < 7 && y < 7) { [170, 244, 240] } else { [92, 226, 222] };
+                    p.put(x, y, shade(c, (frand(hash2(x as i32, y as i32, 812)) - 0.5) * 10.0));
+                }
+            }
+        }
+    }
+    // tools: 4 tiers x 4 kinds
+    let tier_cols: [([u8; 3], [u8; 3], [u8; 3]); 4] = [
+        ([166, 132, 80], [110, 84, 48], [200, 168, 112]),   // wood
+        ([142, 142, 146], [90, 90, 96], [182, 182, 188]),   // stone
+        ([208, 212, 220], [130, 134, 144], [244, 246, 250]), // iron
+        ([92, 222, 218], [40, 142, 148], [176, 246, 242]),  // diamond
+    ];
+    for (tier, (main, dark, light)) in tier_cols.iter().enumerate() {
+        for kind in 0..4u8 {
+            let tile = t::TOOL_BASE + tier as u8 * 4 + kind;
+            let mut p = Painter { buf: &mut buf, tile };
+            p.clear();
+            let handle = [124u8, 88, 46];
+            let handle_d = [82u8, 56, 28];
+            let mut plot = |x: i32, y: i32, c: [u8; 3]| {
+                if (0..TILE as i32).contains(&x) && (0..TILE as i32).contains(&y) {
+                    p.put(x as usize, y as usize, [c[0], c[1], c[2], 255]);
+                }
+            };
+            match kind {
+                0 => {
+                    // pickaxe: diagonal handle + curved head
+                    for i in 0..10 {
+                        plot(3 + i, 13 - i, if i % 3 == 0 { handle_d } else { handle });
+                    }
+                    for x in 4..=12i32 {
+                        let dy = (((x - 8) * (x - 8)) as f32 / 13.0).round() as i32;
+                        let y = 2 + dy;
+                        plot(x, y, *main);
+                        plot(x, y + 1, if x < 8 { *light } else { *dark });
+                    }
+                    plot(4, 5, *dark);
+                    plot(12, 5, *dark);
+                    plot(13, 4, *light);
+                }
+                1 => {
+                    // axe: diagonal handle + blade on the upper right
+                    for i in 0..10 {
+                        plot(3 + i, 13 - i, if i % 3 == 0 { handle_d } else { handle });
+                    }
+                    for y in 1..=8i32 {
+                        for x in 5..=12i32 {
+                            let dx = (x as f32 - 8.0) / 3.6;
+                            let dy = (y as f32 - 4.5) / 3.8;
+                            if dx * dx + dy * dy <= 1.0 {
+                                let c = if x >= 11 { *light } else if x <= 6 && y >= 6 { *dark } else { *main };
+                                plot(x, y, c);
+                            }
+                        }
+                    }
+                }
+                2 => {
+                    // shovel: handle + rounded blade at the top right
+                    for i in 0..10 {
+                        plot(3 + i, 13 - i, if i % 3 == 0 { handle_d } else { handle });
+                    }
+                    for y in 1..=7i32 {
+                        for x in 7..=14i32 {
+                            let dx = (x as f32 - 10.5) / 3.2;
+                            let dy = (y as f32 - 4.0) / 3.4;
+                            if dx * dx + dy * dy <= 1.0 {
+                                let c = if dx + dy < -0.5 { *light } else if dx + dy > 0.6 { *dark } else { *main };
+                                plot(x, y, c);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    // sword: two-pixel blade, crossguard, short handle
+                    for i in 0..6i32 {
+                        plot(8 + i, 8 - i, *light);
+                        plot(9 + i, 8 - i, *main);
+                    }
+                    plot(13, 2, *light);
+                    plot(14, 2, *main);
+                    plot(13, 3, *main);
+                    plot(3, 8, *dark);
+                    plot(4, 9, *dark);
+                    plot(6, 11, *dark);
+                    plot(7, 12, *dark);
+                    for i in 0..4i32 {
+                        plot(6 - i, 10 + i, if i == 0 { handle_d } else { handle });
+                    }
+                    plot(2, 14, handle_d);
+                }
+            }
+        }
+    }
+    // foods
+    let foods: [(u8, [u8; 3], [u8; 3], [u8; 3]); 7] = [
+        (t::FOOD_BASE, [238, 152, 152], [190, 104, 108], [252, 196, 196]),
+        (t::FOOD_BASE + 1, [172, 112, 66], [118, 72, 40], [208, 150, 96]),
+        (t::FOOD_BASE + 2, [198, 76, 72], [140, 44, 46], [232, 118, 110]),
+        (t::FOOD_BASE + 3, [126, 74, 46], [84, 46, 28], [164, 104, 66]),
+        (t::FOOD_BASE + 4, [214, 126, 126], [160, 82, 86], [240, 172, 168]),
+        (t::FOOD_BASE + 5, [142, 94, 54], [94, 58, 34], [178, 126, 80]),
+        (t::FOOD_BASE + 6, [118, 124, 58], [78, 86, 40], [154, 156, 82]),
+    ];
+    for (tile, base, dark, light) in foods {
+        draw_lump(&mut buf, tile, base, dark, light, 6.0, 4.2);
     }
 
     buf

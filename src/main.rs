@@ -1,6 +1,7 @@
 mod atlas;
 mod block;
 mod hud;
+mod items;
 mod mesh;
 mod mobs;
 mod noise;

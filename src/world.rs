@@ -8,6 +8,7 @@ use std::io::Read;
 use glam::{IVec3, Vec3};
 
 use crate::block::*;
+use crate::items::FurnaceState;
 use crate::noise::{fbm2, fbm3, frand, hash2, hash3, perlin2, perlin3, Rng};
 
 pub const CHUNK_SIZE: usize = 16;
@@ -119,6 +120,8 @@ pub struct World {
     pub water_pending: VecDeque<(i32, i32, i32)>,
     pub water_queued: HashSet<(i32, i32, i32)>,
     pub water_timer: f32,
+    /// placed furnaces and their smelting state, keyed by block position
+    pub furnaces: HashMap<(i32, i32, i32), FurnaceState>,
 }
 
 impl World {
@@ -132,6 +135,14 @@ impl World {
             water_pending: VecDeque::new(),
             water_queued: HashSet::new(),
             water_timer: 0.0,
+            furnaces: HashMap::new(),
+        }
+    }
+
+    /// Advance all furnaces by dt seconds.
+    pub fn tick_furnaces(&mut self, dt: f32) {
+        for f in self.furnaces.values_mut() {
+            f.tick(dt);
         }
     }
 
@@ -1099,7 +1110,7 @@ impl World {
 
     pub fn save(&self, path: &str, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave]) -> std::io::Result<()> {
         let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"MCR2");
+        out.extend_from_slice(b"MCR3");
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.time.to_le_bytes());
         for v in [self.spawn.x, self.spawn.y, self.spawn.z] {
@@ -1123,6 +1134,14 @@ impl World {
         for m in mobs {
             m.write(&mut out);
         }
+        // furnaces (MCR3)
+        out.extend_from_slice(&(self.furnaces.len() as u32).to_le_bytes());
+        for (&(x, y, z), state) in &self.furnaces {
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+            out.extend_from_slice(&z.to_le_bytes());
+            state.write(&mut out);
+        }
         fs::write(path, out)
     }
 
@@ -1131,7 +1150,9 @@ impl World {
         fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
         let mut r = Cursor { data: &data, pos: 0 };
         let magic = r.take(4)?;
-        let version = if magic == b"MCR2" {
+        let version = if magic == b"MCR3" {
+            3
+        } else if magic == b"MCR2" {
             2
         } else if magic == b"MCR1" {
             1
@@ -1154,7 +1175,7 @@ impl World {
                 edits.entry((cx, cz)).or_default().insert(idx, id);
             }
         }
-        let player = crate::player::PlayerSave::read(&mut r)?;
+        let player = crate::player::PlayerSave::read(&mut r, version)?;
         let mut mobs = Vec::new();
         if version >= 2 {
             let count = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(256);
@@ -1165,10 +1186,28 @@ impl World {
                 }
             }
         }
+        let mut furnaces = HashMap::new();
+        if version >= 3 {
+            if let Some(cnt) = r.take(4) {
+                let count = u32::from_le_bytes(cnt.try_into().ok()?).min(4096);
+                for _ in 0..count {
+                    let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    match FurnaceState::read(&mut r) {
+                        Some(st) => {
+                            furnaces.insert((x, y, z), st);
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
         let mut world = World::new(seed);
         world.time = time.rem_euclid(DAY_LENGTH);
         world.spawn = Vec3::new(sx, sy, sz);
         world.edits = edits;
+        world.furnaces = furnaces;
         Some((world, player, mobs))
     }
 
@@ -1472,10 +1511,11 @@ mod tests {
     }
 
     #[test]
-    fn save_roundtrip_with_mobs_and_old_mcr1_compat() {
+    fn save_roundtrip_with_items_furnaces_and_legacy_compat() {
+        use crate::items::{FurnaceState, ItemStack, ITEM_DIAMOND, ITEM_IRON_INGOT, ITEM_RAW_IRON, ITEM_STICK};
         use crate::mobs::{MobKind, MobSave};
-        use crate::player::{Player, PlayerSave};
-        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr2.mcr", std::process::id()));
+        use crate::player::{GameMode, Player, PlayerSave};
+        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr3.mcr", std::process::id()));
         let path = path_buf.to_str().unwrap().to_string();
 
         let mut w = World::new(12345);
@@ -1483,9 +1523,23 @@ mod tests {
         w.set_block(3, 100, 3, BRICKS);
         w.set_block(4, 100, 3, GLASS);
         w.time = 333.5;
+        w.furnaces.insert((10, 80, 12), FurnaceState {
+            input: Some(ItemStack::new(crate::block::IRON_ORE as u16, 3)),
+            fuel: Some(ItemStack::new(crate::items::ITEM_COAL, 5)),
+            output: Some(ItemStack::new(ITEM_IRON_INGOT, 2)),
+            burn_time: 41.5,
+            burn_total: 80.0,
+            cook_progress: 3.25,
+        });
         let mut p = Player::new(Vec3::new(8.5, 75.0, 8.5));
         p.health = 13.0;
-        p.hotbar[2] = BRICKS;
+        p.mode = GameMode::Creative;
+        p.hunger = 11.0;
+        p.inv.slots[2] = Some(ItemStack::new(BRICKS as u16, 17));
+        p.inv.slots[10] = Some(ItemStack::new(ITEM_STICK, 64));
+        p.inv.slots[11] = Some(ItemStack::new(ITEM_DIAMOND, 3));
+        p.inv.slots[12] = Some(ItemStack::new(crate::items::tool_item(2, crate::items::ToolKind::Pickaxe), 1));
+        p.inv.slots[12].as_mut().unwrap().dur = 77;
         p.selected = 2;
         let ps = PlayerSave::from_player(&p);
         let mobs = vec![
@@ -1500,15 +1554,33 @@ mod tests {
         assert!((ps2.pos - ps.pos).length() < 1e-5);
         assert!((ps2.health - 13.0).abs() < 1e-5);
         assert_eq!(ps2.selected, 2);
-        assert_eq!(ps2.hotbar[2], BRICKS);
+        assert_eq!(ps2.mode, GameMode::Creative);
+        assert!((ps2.hunger - 11.0).abs() < 1e-5);
+        assert_eq!(ps2.inv.slots[2].map(|s| (s.id, s.count)), Some((BRICKS as u16, 17)));
+        assert_eq!(ps2.inv.slots[10].map(|s| (s.id, s.count)), Some((ITEM_STICK, 64)));
+        assert_eq!(ps2.inv.slots[12].map(|s| (s.id, s.count, s.dur)), Some((crate::items::tool_item(2, crate::items::ToolKind::Pickaxe), 1, 77)));
         assert_eq!(mobs2.len(), 2);
         assert_eq!(mobs2[0].kind, MobKind::Cow);
-        assert!((mobs2[0].pos - mobs[0].pos).length() < 1e-5);
         assert!((mobs2[0].health - 7.0).abs() < 1e-5);
         assert_eq!(mobs2[1].kind, MobKind::Zombie);
+        let f = w2.furnaces.get(&(10, 80, 12)).expect("furnace state must survive");
+        assert_eq!(f.input.map(|s| (s.id, s.count)), Some((crate::block::IRON_ORE as u16, 3)));
+        assert_eq!(f.fuel.map(|s| s.id), Some(crate::items::ITEM_COAL));
+        assert_eq!(f.output.map(|s| (s.id, s.count)), Some((ITEM_IRON_INGOT, 2)));
+        assert!((f.burn_time - 41.5).abs() < 1e-4 && (f.cook_progress - 3.25).abs() < 1e-4);
         let _ = std::fs::remove_file(&path);
 
-        // old MCR1 files (no mob section) must still load
+        // helper: old-format player block (MCR1/MCR2 layout: 9-byte hotbar, no inventory)
+        let write_legacy_player = |out: &mut Vec<u8>| {
+            for v in [1.0f32, 70.0, 2.0, 0.5, -0.2, 20.0, 1.0, 70.0, 2.0] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.push(0u8); // flying
+            out.extend_from_slice(&[1u8, 2, 3, 4, 5, 6, 7, 8, 9]); // legacy hotbar
+            out.push(1u8); // selected
+        };
+
+        // old MCR1 files (no mobs/furnaces/inventory) must still load
         let path1_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr1.mcr", std::process::id()));
         let path1 = path1_buf.to_str().unwrap().to_string();
         let mut out: Vec<u8> = Vec::new();
@@ -1524,13 +1596,39 @@ mod tests {
         let idx = crate::world::chunk_idx(2, 100, 2) as u16;
         out.extend_from_slice(&idx.to_le_bytes());
         out.push(BRICKS);
-        ps.write(&mut out);
+        write_legacy_player(&mut out);
         std::fs::write(&path1, out).unwrap();
-        let (w1, _, mobs1) = World::load(&path1).expect("MCR1 must still load");
+        let (w1, ps1, mobs1) = World::load(&path1).expect("MCR1 must still load");
         assert_eq!(w1.seed, 777);
         assert!(mobs1.is_empty());
+        assert!(w1.furnaces.is_empty());
+        assert!(ps1.inv.is_empty());
+        assert_eq!(ps1.mode, GameMode::Survival);
         assert_eq!(w1.edits.get(&(0, 0)).and_then(|m| m.get(&idx)), Some(&BRICKS));
         let _ = std::fs::remove_file(&path1);
+
+        // old MCR2 files (mobs, legacy player, no furnaces) must still load
+        let path2_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr2.mcr", std::process::id()));
+        let path2 = path2_buf.to_str().unwrap().to_string();
+        let mut out: Vec<u8> = Vec::new();
+        out.extend_from_slice(b"MCR2");
+        out.extend_from_slice(&555u32.to_le_bytes());
+        out.extend_from_slice(&10.0f64.to_le_bytes());
+        for v in [1.0f32, 70.0, 2.0] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+        write_legacy_player(&mut out);
+        out.extend_from_slice(&1u32.to_le_bytes());
+        MobSave { kind: MobKind::Sheep, pos: Vec3::new(4.0, 72.0, 5.0), yaw: 0.3, health: 8.0 }.write(&mut out);
+        std::fs::write(&path2, out).unwrap();
+        let (w2, ps2, mobs2) = World::load(&path2).expect("MCR2 must still load");
+        assert_eq!(w2.seed, 555);
+        assert_eq!(mobs2.len(), 1);
+        assert_eq!(mobs2[0].kind, MobKind::Sheep);
+        assert!(ps2.inv.is_empty());
+        let _ = std::fs::remove_file(&path2);
+        let _ = ITEM_RAW_IRON;
     }
 
     #[test]

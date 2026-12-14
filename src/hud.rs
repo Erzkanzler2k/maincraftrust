@@ -206,6 +206,39 @@ impl Hud {
         }
     }
 
+    /// Hunger shank icon: 9x8 pixel art, `fill` 0..1 fills it from the left.
+    pub fn food(&mut self, x: f32, y: f32, px: f32, fill: f32) {
+        const SHANK: [&str; 8] = [
+            "..XXXXXX.",
+            ".XXXXXXXX",
+            ".XXXXXXXX",
+            ".XXXXXXX.",
+            "..XXXXX..",
+            "...XX....",
+            "..XX.....",
+            ".XX......",
+        ];
+        let filled_cols = (fill.clamp(0.0, 1.0) * 9.0).round() as i32;
+        let dark = rgba(0.12, 0.08, 0.08, 0.85);
+        let meat = rgba(0.74, 0.42, 0.20, 1.0);
+        let bone = rgba(0.93, 0.89, 0.80, 1.0);
+        for (row, line) in SHANK.iter().enumerate() {
+            for (col, ch) in line.chars().enumerate() {
+                if ch != 'X' {
+                    continue;
+                }
+                let is_bone = row >= 5 && col <= 3;
+                let is_filled = (col as i32) < filled_cols;
+                let c = if is_filled {
+                    if is_bone { bone } else { meat }
+                } else {
+                    dark
+                };
+                self.rect(x + col as f32 * px, y + row as f32 * px, px, px, c);
+            }
+        }
+    }
+
     #[allow(dead_code)]
     pub fn white() -> [f32; 4] {
         rgba(1.0, 1.0, 1.0, 1.0)
