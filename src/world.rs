@@ -1109,6 +1109,12 @@ impl World {
     }
 
     pub fn save(&self, path: &str, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave]) -> std::io::Result<()> {
+        let out = self.encode_save(player, mobs);
+        fs::write(path, out)
+    }
+
+    /// Serialize the whole save file into memory (writing to disk can then happen on a worker).
+    pub fn encode_save(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave]) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
         out.extend_from_slice(b"MCR3");
         out.extend_from_slice(&self.seed.to_le_bytes());
@@ -1142,7 +1148,7 @@ impl World {
             out.extend_from_slice(&z.to_le_bytes());
             state.write(&mut out);
         }
-        fs::write(path, out)
+        out
     }
 
     pub fn load(path: &str) -> Option<(World, crate::player::PlayerSave, Vec<crate::mobs::MobSave>)> {

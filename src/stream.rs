@@ -27,7 +27,8 @@ pub struct MeshJob {
     pub world: u64,
     pub cx: i32,
     pub cz: i32,
-    pub local: Vec<u8>,
+    /// block arrays of the 3x3 chunk neighbourhood (dx fastest), None = missing chunk
+    pub neighbors: [Option<Vec<u8>>; 9],
 }
 
 pub struct MeshResult {
@@ -68,7 +69,8 @@ impl WorkerPool {
             .name("chunk-mesh".into())
             .spawn(move || {
                 while let Ok(job) = mesh_job_rx.recv() {
-                    let m = mesh::build_chunk_mesh_from_padded(job.cx, job.cz, &job.local);
+                    // the padded snapshot is assembled here, off the main thread
+                    let m = mesh::build_chunk_mesh_from_neighbors(job.cx, job.cz, &job.neighbors);
                     if mesh_res_tx.send(MeshResult { world: job.world, cx: job.cx, cz: job.cz, mesh: m }).is_err() {
                         break;
                     }
@@ -98,8 +100,18 @@ impl WorkerPool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mesh::build_chunk_mesh_from_padded;
+    use crate::mesh::{build_chunk_mesh_from_neighbors, build_chunk_mesh_from_padded};
     use std::time::Duration;
+
+    fn neighbours_of(w: &World, cx: i32, cz: i32) -> [Option<Vec<u8>>; 9] {
+        let mut n: [Option<Vec<u8>>; 9] = Default::default();
+        for dz in -1..=1i32 {
+            for dx in -1..=1i32 {
+                n[((dz + 1) * 3 + (dx + 1)) as usize] = w.chunks.get(&(cx + dx, cz + dz)).map(|c| c.blocks.clone());
+            }
+        }
+        n
+    }
 
     #[test]
     fn worker_pool_matches_synchronous_pipeline() {
@@ -116,7 +128,11 @@ mod tests {
 
         let snapshot = w.padded_snapshot(2, -1);
         let sync_mesh = build_chunk_mesh_from_padded(2, -1, &snapshot);
-        pool.submit_mesh(MeshJob { world: 0, cx: 2, cz: -1, local: snapshot });
+        let nb = neighbours_of(&w, 2, -1);
+        let nb_mesh = build_chunk_mesh_from_neighbors(2, -1, &nb);
+        assert_eq!(nb_mesh.opaque_i, sync_mesh.opaque_i, "neighbour assembly must match padded snapshot");
+        assert_eq!(nb_mesh.water_i, sync_mesh.water_i);
+        pool.submit_mesh(MeshJob { world: 0, cx: 2, cz: -1, neighbors: nb });
         let mr = pool.mesh_rx.recv_timeout(Duration::from_secs(30)).expect("mesh result");
         assert_eq!((mr.cx, mr.cz), (2, -1));
         assert_eq!(mr.mesh.opaque_v.len(), sync_mesh.opaque_v.len());

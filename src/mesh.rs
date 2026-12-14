@@ -104,6 +104,39 @@ pub fn build_chunk_mesh(world: &World, cx: i32, cz: i32) -> MeshData {
     build_chunk_mesh_from_padded(cx, cz, &local)
 }
 
+/// Build a mesh from the 3x3 block arrays around (cx, cz). `neighbors` is row-major by
+/// (dz, dx) with dx, dz in -1..=1; missing chunks are `None` (treated as air).
+/// Pure function: safe to run on worker threads (no world access).
+pub fn build_chunk_mesh_from_neighbors(cx: i32, cz: i32, neighbors: &[Option<Vec<u8>>; 9]) -> MeshData {
+    let mut local = vec![0u8; PAD * PAD * WORLD_HEIGHT];
+    let cs = CHUNK_SIZE as i32;
+    for nz in 0..3i32 {
+        for nx in 0..3i32 {
+            let Some(blocks) = &neighbors[(nz * 3 + nx) as usize] else { continue };
+            if blocks.len() < cs as usize * cs as usize * WORLD_HEIGHT {
+                continue;
+            }
+            for y in 0..WORLD_HEIGHT {
+                for lz in 0..cs {
+                    let pz = (nz - 1) * cs + lz + 1;
+                    if pz < 0 || pz >= PAD as i32 {
+                        continue;
+                    }
+                    for lx in 0..cs {
+                        let px = (nx - 1) * cs + lx + 1;
+                        if px < 0 || px >= PAD as i32 {
+                            continue;
+                        }
+                        local[(y * PAD + pz as usize) * PAD + px as usize] =
+                            blocks[(y * cs as usize + lz as usize) * cs as usize + lx as usize];
+                    }
+                }
+            }
+        }
+    }
+    build_chunk_mesh_from_padded(cx, cz, &local)
+}
+
 /// Mesh a chunk from a padded block snapshot (PAD x PAD x WORLD_HEIGHT).
 /// Pure function: safe to run on worker threads.
 pub fn build_chunk_mesh_from_padded(cx: i32, cz: i32, local: &[u8]) -> MeshData {

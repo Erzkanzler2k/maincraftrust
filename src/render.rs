@@ -189,6 +189,25 @@ pub struct Renderer {
     menu_hover: Option<UiAction>,
     /// MCR_SMOKE_SECS: run unattended for N seconds, save and exit (smoke test hook)
     smoke_remaining: Option<f32>,
+    smoke_hop: bool,
+    smoke_hop_t: f32,
+    smoke_frames: u32,
+    smoke_total_ms: f32,
+    smoke_max_ms: f32,
+    smoke_slow_frames: u32,
+    smoke_wait_ms: f32,
+    smoke_work_max_ms: f32,
+    smoke_buckets: [u32; 6],
+    last_wait_ms: f32,
+    frame_ms_hist: std::collections::VecDeque<f32>,
+    frame_ms_avg: f32,
+    frame_ms_max: f32,
+    /// display refresh period (seconds) and the smoothed simulation step
+    frame_period: f32,
+    sim_hist: std::collections::VecDeque<f32>,
+    last_sim_dt: f32,
+    smoke_sim_dev_sum: f32,
+    smoke_sim_dev_max: f32,
     keys: HashSet<KeyCode>,
     mouse_left: bool,
     mouse_right: bool,
@@ -235,7 +254,14 @@ impl Renderer {
             .await
             .ok_or_else(|| "no suitable GPU adapter".to_string())?;
         let info = adapter.get_info();
-        log::info!("GPU: {} ({:?})", info.name, info.backend);
+        let refresh_hz = window
+            .current_monitor()
+            .and_then(|m| m.refresh_rate_millihertz())
+            .map(|m| m as f32 / 1000.0)
+            .filter(|hz| *hz >= 24.0 && *hz <= 500.0)
+            .unwrap_or(60.0);
+        let frame_period = 1.0 / refresh_hz;
+        log::info!("GPU: {} ({:?}) display {:.2} Hz", info.name, info.backend, refresh_hz);
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
@@ -262,7 +288,7 @@ impl Renderer {
             width,
             height,
             present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
         };
@@ -615,6 +641,24 @@ impl Renderer {
             menu_buttons: Vec::new(),
             menu_hover: None,
             smoke_remaining: std::env::var("MCR_SMOKE_SECS").ok().and_then(|s| s.parse::<f32>().ok()),
+            smoke_hop: std::env::var("MCR_SMOKE_HOP").is_ok(),
+            smoke_hop_t: 0.0,
+            smoke_frames: 0,
+            smoke_total_ms: 0.0,
+            smoke_max_ms: 0.0,
+            smoke_slow_frames: 0,
+            smoke_wait_ms: 0.0,
+            smoke_work_max_ms: 0.0,
+            smoke_buckets: [0; 6],
+            last_wait_ms: 0.0,
+            frame_ms_hist: std::collections::VecDeque::with_capacity(128),
+            frame_ms_avg: 0.0,
+            frame_ms_max: 0.0,
+            frame_period,
+            sim_hist: std::collections::VecDeque::from(vec![frame_period; 30]),
+            last_sim_dt: frame_period,
+            smoke_sim_dev_sum: 0.0,
+            smoke_sim_dev_max: 0.0,
             keys: HashSet::new(),
             mouse_left: false,
             mouse_right: false,
@@ -1360,17 +1404,39 @@ impl Renderer {
         self.visit_lock = 3.0;
     }
 
+    /// Save synchronously (used on exit paths where the process may terminate right after).
     fn save_game(&mut self) {
+        self.save_game_impl(true);
+    }
+
+    /// Periodic autosave: serialize on the main thread, write to disk on a helper thread
+    /// so a slow disk never blocks a rendered frame.
+    fn save_game_async(&mut self) {
+        self.save_game_impl(false);
+    }
+
+    fn save_game_impl(&mut self, sync: bool) {
         let save = PlayerSave::from_player(&self.player);
         let mob_saves: Vec<MobSave> = self.mobs.iter().filter(|m| m.health > 0.0).take(64).map(MobSave::from_mob).collect();
-        match self.world.save(SAVE_FILE, &save, &mob_saves) {
-            Ok(_) => log::info!(
-                "world saved: chunks={} meshed={} mobs={}",
-                self.world.chunks.len(),
-                self.gpu_chunks.len(),
-                mob_saves.len()
-            ),
-            Err(e) => log::warn!("save failed: {e}"),
+        let data = self.world.encode_save(&save, &mob_saves);
+        log::info!(
+            "world saved: chunks={} meshed={} mobs={} bytes={} sync={}",
+            self.world.chunks.len(),
+            self.gpu_chunks.len(),
+            mob_saves.len(),
+            data.len(),
+            sync
+        );
+        if sync {
+            if let Err(e) = std::fs::write(SAVE_FILE, data) {
+                log::warn!("save failed: {e}");
+            }
+        } else {
+            std::thread::spawn(move || {
+                if let Err(e) = std::fs::write(SAVE_FILE, data) {
+                    log::warn!("async save failed: {e}");
+                }
+            });
         }
     }
 
@@ -1555,15 +1621,94 @@ impl Renderer {
     // ---------------- per-frame update ----------------
 
     pub fn frame(&mut self, dt: f32) {
+        // frame-time statistics (last ~2 s at 60 Hz) for the F3 overlay and smoke tests
+        let cur_ms = dt * 1000.0;
+        self.frame_ms_hist.push_back(cur_ms);
+        if self.frame_ms_hist.len() > 120 {
+            self.frame_ms_hist.pop_front();
+        }
+        let mut sum = 0.0f32;
+        let mut mx = 0.0f32;
+        for &v in &self.frame_ms_hist {
+            sum += v;
+            if v > mx {
+                mx = v;
+            }
+        }
+        self.frame_ms_avg = sum / self.frame_ms_hist.len().max(1) as f32;
+        self.frame_ms_max = mx;
+        if self.smoke_remaining.is_some() {
+            self.smoke_frames += 1;
+            self.smoke_total_ms += cur_ms;
+            if cur_ms > self.smoke_max_ms {
+                self.smoke_max_ms = cur_ms;
+            }
+            if cur_ms > 20.0 {
+                self.smoke_slow_frames += 1;
+            }
+            let b = if cur_ms < 14.0 { 0 } else if cur_ms < 18.0 { 1 } else if cur_ms < 22.0 { 2 } else if cur_ms < 30.0 { 3 } else if cur_ms < 50.0 { 4 } else { 5 };
+            self.smoke_buckets[b] += 1;
+            self.smoke_wait_ms += self.last_wait_ms;
+            let work = (cur_ms - self.last_wait_ms).max(0.0);
+            if work > self.smoke_work_max_ms {
+                self.smoke_work_max_ms = work;
+            }
+        }
         if let Some(rem) = &mut self.smoke_remaining {
             self.playing = true;
             *rem -= dt;
+            // MCR_SMOKE_HOP: teleport 96 blocks every 0.8 s to stress chunk streaming
+            if self.smoke_hop {
+                self.smoke_hop_t += dt;
+                if self.smoke_hop_t >= 0.8 {
+                    self.smoke_hop_t = 0.0;
+                    self.player.mode = GameMode::Creative;
+                    self.player.flying = true;
+                    self.player.pos.x += 96.0;
+                    self.player.vel = Vec3::ZERO;
+                    self.fade = 0.0;
+                }
+            }
             if *rem <= 0.0 {
                 self.save_game();
-                log::info!("smoke test finished");
+                let n = self.smoke_frames.max(1) as f32;
+                let avg = self.smoke_total_ms / n;
+                log::info!(
+                    "smoke test finished: frames={} avg={:.2}ms max={:.2}ms slow(>20ms)={} wait_avg={:.2}ms work_avg={:.2}ms work_max={:.2}ms buckets[<14,<18,<22,<30,<50,>=50]={:?} sim_step_jitter_avg={:.3}ms max={:.3}ms",
+                    self.smoke_frames,
+                    avg,
+                    self.smoke_max_ms,
+                    self.smoke_slow_frames,
+                    self.smoke_wait_ms / n,
+                    avg - self.smoke_wait_ms / n,
+                    self.smoke_work_max_ms,
+                    self.smoke_buckets,
+                    self.smoke_sim_dev_sum / n,
+                    self.smoke_sim_dev_max
+                );
                 std::process::exit(0);
             }
         }
+        // Simulation step: the vsync/present cadence on the CPU side is bursty (e.g. 6/6/36 ms
+        // frames that the display still shows evenly), so gameplay advances by the mean frame
+        // time over the last ~30 frames instead of the raw delta. Clamped so stalls never teleport.
+        let raw_dt = dt.clamp(0.001, 0.1);
+        self.sim_hist.push_back(raw_dt);
+        if self.sim_hist.len() > 30 {
+            self.sim_hist.pop_front();
+        }
+        let mean_dt = self.sim_hist.iter().sum::<f32>() / self.sim_hist.len() as f32;
+        let sim_dt = mean_dt.clamp(self.frame_period * 0.5, self.frame_period * 2.5).min(0.05);
+        if self.smoke_remaining.is_some() {
+            let dev = (sim_dt - self.last_sim_dt).abs() * 1000.0;
+            self.smoke_sim_dev_sum += dev;
+            if dev > self.smoke_sim_dev_max {
+                self.smoke_sim_dev_max = dev;
+            }
+        }
+        self.last_sim_dt = sim_dt;
+        let _ = mean_dt;
+        let dt = sim_dt;
         self.tick += dt;
         self.visit_lock = (self.visit_lock - dt).max(0.0);
         self.fps_timer += dt;
@@ -1636,7 +1781,7 @@ impl Renderer {
             self.save_timer += dt;
             if self.save_timer > 20.0 {
                 self.save_timer = 0.0;
-                self.save_game();
+                self.save_game_async();
             }
         } else {
             self.jump_pressed = false;
@@ -2005,12 +2150,19 @@ impl Renderer {
             if self.mesh_inflight.len() >= MAX_MESH_INFLIGHT {
                 break;
             }
-            let local = self.world.padded_snapshot(cx, cz);
+            // hand over the 3x3 block arrays; the worker assembles the padded snapshot itself
+            let mut neighbors: [Option<Vec<u8>>; 9] = Default::default();
+            for dz in -1..=1i32 {
+                for dx in -1..=1i32 {
+                    neighbors[((dz + 1) * 3 + (dx + 1)) as usize] =
+                        self.world.chunks.get(&(cx + dx, cz + dz)).map(|c| c.blocks.clone());
+                }
+            }
             if let Some(ch) = self.world.chunks.get_mut(&(cx, cz)) {
                 ch.dirty = false;
             }
             self.mesh_inflight.insert((cx, cz));
-            self.pool.submit_mesh(stream::MeshJob { world: self.world_id, cx, cz, local });
+            self.pool.submit_mesh(stream::MeshJob { world: self.world_id, cx, cz, neighbors });
         }
 
         // 4) collect finished meshes and upload them to the GPU
@@ -2070,6 +2222,8 @@ impl Renderer {
         if self.size.0 == 0 || self.size.1 == 0 {
             return;
         }
+        self.last_wait_ms = 0.0;
+        let wait_start = Instant::now();
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
             Err(wgpu::SurfaceError::Lost) | Err(wgpu::SurfaceError::Outdated) => {
@@ -2302,6 +2456,7 @@ impl Renderer {
         }
         self.queue.submit(Some(encoder.finish()));
         frame.present();
+        self.last_wait_ms = wait_start.elapsed().as_secs_f32() * 1000.0;
     }
 
     fn ui_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, action: UiAction, u: f32, primary: bool) {
@@ -2803,7 +2958,7 @@ impl Renderer {
         // debug overlay
         if self.debug {
             let mut lines: Vec<String> = Vec::new();
-            lines.push(format!("MAINCRAFTRUST 0.1   FPS {}", self.fps.round() as i32));
+            lines.push(format!("MAINCRAFTRUST 0.2   FPS {}   FRAME {:.1}MS AVG / {:.1}MS MAX", self.fps.round() as i32, self.frame_ms_avg, self.frame_ms_max));
             let p = self.player.pos;
             lines.push(format!("XYZ {:.1} / {:.1} / {:.1}", p.x, p.y, p.z));
             let cx = p.x.floor() as i32 >> 4;
