@@ -122,7 +122,8 @@ impl World {
         }
     }
 
-    pub fn column_info(&self, x: i32, z: i32) -> ColumnInfo {
+    /// Unclamped terrain height before biome-specific shaping (used for coast checks).
+    fn base_height(&self, x: i32, z: i32) -> f32 {
         let s = self.seed;
         let fx = x as f32;
         let fz = z as f32;
@@ -131,7 +132,26 @@ impl World {
         let mask = smoothstep(0.08, 0.5, cont);
         let ridge_n = perlin2(fx * 0.008, fz * 0.008, s.wrapping_add(23));
         let ridge = (1.0 - ridge_n.abs()).clamp(0.0, 1.0);
-        let raw = 64.0 + cont * 22.0 + hills * (4.0 + 10.0 * mask) + mask * ridge * 30.0;
+        64.0 + cont * 22.0 + hills * (4.0 + 10.0 * mask) + mask * ridge * 30.0
+    }
+
+    /// True if any column within ~18 blocks has terrain below sea level.
+    fn near_water(&self, x: i32, z: i32) -> bool {
+        for (dx, dz) in [(18, 0), (-18, 0), (0, 18), (0, -18), (13, 13), (-13, 13), (13, -13), (-13, -13)] {
+            if self.base_height(x + dx, z + dz) < SEA_LEVEL as f32 {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn column_info(&self, x: i32, z: i32) -> ColumnInfo {
+        let s = self.seed;
+        let fx = x as f32;
+        let fz = z as f32;
+        let cont = fbm2(fx * 0.0022, fz * 0.0022, 3, s);
+        let mask = smoothstep(0.08, 0.5, cont);
+        let raw = self.base_height(x, z);
         let mut temp = fbm2(fx * 0.0014, fz * 0.0014, 2, s.wrapping_add(101));
         let humid = fbm2(fx * 0.0017, fz * 0.0017, 2, s.wrapping_add(202));
         let weird = fbm2(fx * 0.0031, fz * 0.0031, 2, s.wrapping_add(303));
@@ -170,7 +190,10 @@ impl World {
         // coast, beach and mountains are decided after the height is known
         if biome == Biome::Ocean && height >= SEA_LEVEL - 3 {
             biome = Biome::Beach;
-        } else if biome != Biome::Badlands && biome != Biome::Ocean && cont < -0.17 && height <= SEA_LEVEL + 2 {
+        } else if biome != Biome::Badlands && biome != Biome::Ocean
+            && cont < -0.2 && height <= SEA_LEVEL + 2 && self.near_water(x, z)
+        {
+            // sandy coast only where water is actually nearby (no inland sand flats)
             biome = Biome::Beach;
         }
         if height > 86 && mask > 0.35 && !matches!(biome, Biome::Ocean | Biome::Beach | Biome::Badlands) {
@@ -232,10 +255,14 @@ impl World {
                     } else if y <= 2 && hash3(wx, y, wz, s.wrapping_add(5)) % 5 < (3 - y as u32) {
                         BEDROCK
                     } else if col.biome == Biome::Badlands && y >= 26 {
-                        if y >= h - 1 {
-                            RED_SAND
-                        } else {
-                            badlands_block(y, wx, wz, s)
+                        // colourful cap sequence makes every mesa cliff read clearly
+                        match h - y {
+                            0 => RED_SAND,
+                            1 => TERRA_ORANGE,
+                            2 => TERRA_WHITE,
+                            3 => TERRA_YELLOW,
+                            4 => TERRA_RED,
+                            _ => badlands_block(y, wx, wz, s),
                         }
                     } else if y == h {
                         top_id
@@ -1052,6 +1079,24 @@ mod tests {
             }
         }
         assert!(terracotta >= 5, "expected layered terracotta at {x},{z}, got {terracotta}");
+    }
+
+    #[test]
+    fn beach_is_only_near_water() {
+        for seed in [1u32, 42, 987654321] {
+            let w = World::new(seed);
+            let mut beaches = 0;
+            for z in (-2500..=2500).step_by(32) {
+                for x in (-2500..=2500).step_by(32) {
+                    let c = w.column_info(x, z);
+                    if c.biome == Biome::Beach {
+                        beaches += 1;
+                        assert!(w.near_water(x, z), "seed {seed}: inland beach at {x},{z}");
+                    }
+                }
+            }
+            assert!(beaches > 0, "seed {seed}: no beaches at all");
+        }
     }
 
     #[test]
