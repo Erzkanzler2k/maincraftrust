@@ -113,42 +113,44 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
 fn fs_water(i: VOut) -> @location(0) vec4<f32> {
     let t = g.params.x;
     let daylight = g.params.w;
-    // animated ripple distortion of the atlas lookup
-    let w1 = sin(i.world.x * 2.6 + t * 1.9) * 0.0018 + sin(i.world.z * 3.4 - t * 1.5) * 0.0018;
-    let w2 = cos(i.world.z * 2.9 + t * 2.1) * 0.0018 + cos(i.world.x * 3.8 - t * 1.3) * 0.0018;
-    // distort uv but stay inside this atlas tile (never bleed into neighbouring tiles)
-    let tiles = i.uv * 16.0;
-    let tile_id = floor(tiles);
-    let local = clamp(fract(tiles) + vec2<f32>(w1, w2) * 16.0, vec2<f32>(0.03), vec2<f32>(0.97));
-    let c = textureSample(atlas, atlas_sampler, (tile_id + local) / 16.0);
+    let p = i.world.xz;
 
+    // procedural ripple field in world space: continuous across blocks, no texture tiling
+    let a = p.x * 1.35 + p.y * 0.45 + t * 1.5;
+    let b = p.y * 1.75 - p.x * 0.35 - t * 1.1;
+    let r1 = sin(a + sin(b * 0.8) * 1.3);
+    let r2 = sin(b * 1.3 + sin(a * 0.7 + t * 0.6) * 1.5);
+    let ripple = r1 * r2; // -1..1
+    let wave = ripple * 0.5 + 0.5;
+
+    // deep / lit crest colour
+    let deep = vec3<f32>(0.035, 0.17, 0.46);
+    let lit = vec3<f32>(0.13, 0.42, 0.72);
+    var col = mix(deep, lit, smoothstep(0.15, 0.95, wave * 0.75 + 0.2 * daylight));
+    col *= 0.25 + 0.85 * daylight;
+
+    // view dependent sky reflection
     let view = normalize(g.cam_pos.xyz - i.world);
     let fres = pow(1.0 - clamp(view.y, 0.0, 1.0), 3.0);
-    // sky reflection at grazing angles
     let sky_day = vec3<f32>(0.62, 0.78, 0.95);
-    let sky_night = vec3<f32>(0.03, 0.04, 0.09);
+    let sky_night = vec3<f32>(0.035, 0.05, 0.11);
     let sky_col = mix(sky_night, sky_day, daylight);
     let sun_y = g.sun_dir.y;
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
     let refl = mix(sky_col, vec3<f32>(0.95, 0.55, 0.36), sunset * 0.5);
-
-    // sun specular highlight on perturbed normal
-    let n = normalize(vec3<f32>(w1 * 48.0, 1.0, w2 * 48.0));
-    let h = normalize(normalize(g.sun_dir.xyz) + view);
-    let spec = pow(max(dot(n, h), 0.0), 80.0) * 1.3 * daylight;
-
-    let amb = 0.24 + 0.76 * daylight;
-    var col = c.rgb * (i.light * amb + 0.07);
     col = mix(col, refl, fres * 0.55);
-    col += vec3<f32>(1.0, 0.95, 0.82) * spec;
-    // soft moving glints on the ripples
-    let g1 = sin(i.world.x * 1.9 + t * 1.2) * sin(i.world.z * 2.3 - t * 1.0);
-    let glint = smoothstep(0.82, 1.0, g1);
-    col += vec3<f32>(0.75, 0.88, 1.0) * glint * (0.04 + 0.08 * daylight);
+
+    // perturbed normal for sun glints
+    let n = normalize(vec3<f32>(r1 * 0.3 + r2 * 0.12, 1.0, r2 * 0.3 - r1 * 0.12));
+    let h = normalize(normalize(g.sun_dir.xyz) + view);
+    let spec = pow(max(dot(n, h), 0.0), 90.0) * 1.4 * daylight;
+    col += vec3<f32>(1.0, 0.94, 0.82) * spec;
+    let glint = smoothstep(0.74, 1.0, ripple) * (0.04 + 0.08 * daylight);
+    col += vec3<f32>(0.72, 0.86, 1.0) * glint;
 
     let d = distance(i.world, g.cam_pos.xyz);
     col = mix(col, g.fog_color.rgb, fog_amount(d));
-    let alpha = mix(c.a, 0.94, fres * 0.8);
+    let alpha = mix(0.72, 0.95, fres);
     return vec4<f32>(col, alpha);
 }
 "#;

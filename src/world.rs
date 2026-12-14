@@ -62,6 +62,8 @@ pub struct ColumnInfo {
     pub height: i32,
     pub biome: Biome,
     pub temp: f32,
+    /// 0 outside the badlands, 1 deep inside; drives height blending and surface dithering
+    pub blend: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -92,15 +94,17 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Layered terracotta colours for the badlands (varies with height and a soft noise).
+/// Layered terracotta colours for the badlands. Band offset drifts with a soft 2D noise
+/// so the strata undulate instead of forming straight stripes.
 fn badlands_block(y: i32, wx: i32, wz: i32, seed: u32) -> u8 {
-    const PALETTE: [u8; 9] = [
-        TERRA_WHITE, TERRA_ORANGE, TERRA_RED, TERRA_YELLOW, TERRA_BROWN,
-        TERRA_ORANGE, TERRA_RED, TERRA_WHITE, TERRA_BROWN,
+    const PALETTE: [u8; 11] = [
+        TERRA_ORANGE, TERRA_RED, TERRA_WHITE, TERRA_YELLOW, TERRA_ORANGE, TERRA_BROWN,
+        TERRA_WHITE, TERRA_RED, TERRA_YELLOW, TERRA_ORANGE, TERRA_BROWN,
     ];
-    let wobble = (perlin2(wx as f32 * 0.04, wz as f32 * 0.04, seed.wrapping_add(707)) * 2.0).round() as i32;
-    let k = (y.div_euclid(2) + wobble + 900) as usize;
-    PALETTE[k % PALETTE.len()]
+    let wobble = (perlin2(wx as f32 * 0.05, wz as f32 * 0.05, seed.wrapping_add(707)) * 2.5).round() as i32
+        + (perlin2(wx as f32 * 0.019, wz as f32 * 0.019, seed.wrapping_add(708)) * 4.0).round() as i32;
+    let k = y.div_euclid(2) + wobble + 900;
+    PALETTE[k.rem_euclid(PALETTE.len() as i32) as usize]
 }
 
 pub struct World {
@@ -152,10 +156,20 @@ impl World {
         let cont = fbm2(fx * 0.0022, fz * 0.0022, 3, s);
         let mask = smoothstep(0.08, 0.5, cont);
         let raw = self.base_height(x, z);
-        let mut temp = fbm2(fx * 0.0014, fz * 0.0014, 2, s.wrapping_add(101));
-        let humid = fbm2(fx * 0.0017, fz * 0.0017, 2, s.wrapping_add(202));
-        let weird = fbm2(fx * 0.0031, fz * 0.0031, 2, s.wrapping_add(303));
+        // domain warp makes biome borders ragged and natural instead of smooth contours
+        let wfx = fx + perlin2(fx * 0.013, fz * 0.013, s.wrapping_add(555)) * 28.0
+            + perlin2(fx * 0.047, fz * 0.047, s.wrapping_add(556)) * 7.0;
+        let wfz = fz + perlin2(fx * 0.013, fz * 0.013, s.wrapping_add(557)) * 28.0
+            + perlin2(fx * 0.047, fz * 0.047, s.wrapping_add(558)) * 7.0;
+        let mut temp = fbm2(wfx * 0.0014, wfz * 0.0014, 2, s.wrapping_add(101))
+            + fbm2(wfx * 0.008, wfz * 0.008, 2, s.wrapping_add(151)) * 0.025;
+        let humid = fbm2(wfx * 0.0017, wfz * 0.0017, 2, s.wrapping_add(202))
+            + fbm2(wfx * 0.009, wfz * 0.009, 2, s.wrapping_add(252)) * 0.025;
+        let weird = fbm2(wfx * 0.0031, wfz * 0.0031, 2, s.wrapping_add(303));
         temp -= ((raw - 70.0) * 0.006).max(-0.22).min(0.22);
+
+        // 0 exactly on the badlands climate boundary, 1 well inside
+        let bad_w = smoothstep(0.2, 0.34, temp) * (1.0 - smoothstep(-0.26, -0.12, humid));
 
         let mut biome = if cont < -0.27 {
             Biome::Ocean
@@ -177,13 +191,14 @@ impl World {
             Biome::Plains
         };
 
+        // mesa terraces blend smoothly into the surrounding terrain (no cliff at the border)
         let mut hf = raw;
         if biome == Biome::Badlands {
-            // mesa terraces: quantised plateaus with steep steps
             let t = ((raw - 64.0) / 5.0).max(0.0);
             let q = t.floor();
             let f = t - q;
-            hf = 64.0 + (q + smoothstep(0.6, 0.95, f)) * 5.0;
+            let terraced = 64.0 + (q + smoothstep(0.6, 0.95, f)) * 5.0;
+            hf = raw + (terraced - raw) * bad_w;
         }
         let height = (hf.round() as i32).clamp(4, WORLD_HEIGHT as i32 - 6);
 
@@ -202,7 +217,7 @@ impl World {
         if biome == Biome::Ocean && height < SEA_LEVEL - 2 && cont > -0.36 {
             biome = Biome::Ocean;
         }
-        ColumnInfo { height, biome, temp }
+        ColumnInfo { height, biome, temp, blend: if biome == Biome::Badlands { bad_w } else { 0.0 } }
     }
 
     pub fn ensure_chunk(&mut self, cx: i32, cz: i32) {
@@ -232,12 +247,17 @@ impl World {
                 let wx = x0 + lx as i32;
                 let wz = z0 + lz as i32;
                 let col = self.column_info(wx, wz);
-                cols[lz * CHUNK_SIZE + lx] = (col.height, col.biome, col.temp);
+                // near the badlands edge the surface dithers into grass in clumps instead of switching abruptly
+                let dither_n = perlin2(wx as f32 * 0.12, wz as f32 * 0.12, s.wrapping_add(939)) * 0.5 + 0.5;
+                let dither = dither_n * 0.65 + frand(hash2(wx, wz, s.wrapping_add(940))) * 0.35;
+                let surf_bad = col.biome == Biome::Badlands && dither < (col.blend / 0.6).min(1.0);
+                let surf_biome = if col.biome == Biome::Badlands && !surf_bad { Biome::Plains } else { col.biome };
+                cols[lz * CHUNK_SIZE + lx] = (col.height, surf_biome, col.temp);
                 let h = col.height.min(WORLD_HEIGHT as i32 - 1);
                 let snowy = matches!(col.biome, Biome::Snowy | Biome::Taiga);
 
-                let (top_id, sub_id) = match col.biome {
-                    Biome::Beach | Biome::Desert => (SAND, if col.biome == Biome::Desert { SANDSTONE } else { SAND }),
+                let (top_id, sub_id) = match surf_biome {
+                    Biome::Beach | Biome::Desert => (SAND, if surf_biome == Biome::Desert { SANDSTONE } else { SAND }),
                     Biome::Badlands => (RED_SAND, TERRA_RED),
                     Biome::Savanna => (SAVANNA_GRASS, DIRT),
                     Biome::Taiga => (PODZOL, DIRT),
@@ -254,15 +274,11 @@ impl World {
                         BEDROCK
                     } else if y <= 2 && hash3(wx, y, wz, s.wrapping_add(5)) % 5 < (3 - y as u32) {
                         BEDROCK
-                    } else if col.biome == Biome::Badlands && y >= 26 {
-                        // colourful cap sequence makes every mesa cliff read clearly
-                        match h - y {
-                            0 => RED_SAND,
-                            1 => TERRA_ORANGE,
-                            2 => TERRA_WHITE,
-                            3 => TERRA_YELLOW,
-                            4 => TERRA_RED,
-                            _ => badlands_block(y, wx, wz, s),
+                    } else if surf_biome == Biome::Badlands && y >= 26 {
+                        if y == h {
+                            RED_SAND
+                        } else {
+                            badlands_block(y, wx, wz, s)
                         }
                     } else if y == h {
                         top_id
@@ -1062,7 +1078,7 @@ mod tests {
         'outer: for z in (-2500..=2500).step_by(24) {
             for x in (-2500..=2500).step_by(24) {
                 let c = w.column_info(x, z);
-                if c.biome == Biome::Badlands && c.height > 68 {
+                if c.biome == Biome::Badlands && c.blend > 0.7 && c.height > 68 {
                     found = Some((x, z));
                     break 'outer;
                 }
@@ -1079,6 +1095,45 @@ mod tests {
             }
         }
         assert!(terracotta >= 5, "expected layered terracotta at {x},{z}, got {terracotta}");
+    }
+
+    #[test]
+    fn badlands_edge_has_no_cliff() {
+        let w = World::new(42);
+        // locate a badlands region
+        let mut centre = None;
+        'find: for z in (-2500..=2500).step_by(24) {
+            for x in (-2500..=2500).step_by(24) {
+                if w.column_info(x, z).biome == Biome::Badlands {
+                    centre = Some((x, z));
+                    break 'find;
+                }
+            }
+        }
+        let (cx, cz) = centre.expect("no badlands");
+        let mut checked = 0;
+        let mut worst = 0;
+        for z in (cz - 80)..=(cz + 80) {
+            for x in (cx - 80)..=(cx + 80) {
+                let a = w.column_info(x, z);
+                for (dx, dz) in [(1, 0), (0, 1)] {
+                    let b = w.column_info(x + dx, z + dz);
+                    if a.biome == b.biome {
+                        continue;
+                    }
+                    // only mesa <-> normal land borders; ignore coast/steep mountains there
+                    let pair_ok = (a.biome == Biome::Badlands && matches!(b.biome, Biome::Plains | Biome::Forest | Biome::Savanna | Biome::Desert | Biome::Jungle | Biome::CherryGrove | Biome::Taiga))
+                        || (b.biome == Biome::Badlands && matches!(a.biome, Biome::Plains | Biome::Forest | Biome::Savanna | Biome::Desert | Biome::Jungle | Biome::CherryGrove | Biome::Taiga));
+                    if !pair_ok {
+                        continue;
+                    }
+                    checked += 1;
+                    worst = worst.max((a.height - b.height).abs());
+                }
+            }
+        }
+        assert!(checked > 0, "no mesa border found to check");
+        assert!(worst <= 3, "mesa border cliff too steep: {worst} blocks ({checked} border pairs)");
     }
 
     #[test]
