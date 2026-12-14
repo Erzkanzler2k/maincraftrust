@@ -81,6 +81,15 @@ pub const FERN: u8 = 53;
 pub const PODZOL: u8 = 54;
 pub const GOLD_BLOCK: u8 = 55;
 pub const SAVANNA_GRASS: u8 = 56;
+// flowing water: levels 1..7 plus full-height falling water
+pub const FLOW1: u8 = 57;
+pub const FLOW2: u8 = 58;
+pub const FLOW3: u8 = 59;
+pub const FLOW4: u8 = 60;
+pub const FLOW5: u8 = 61;
+pub const FLOW6: u8 = 62;
+pub const FLOW7: u8 = 63;
+pub const FALLING_WATER: u8 = 64;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -107,7 +116,14 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 57;
+pub const BLOCK_COUNT: usize = 65;
+
+const fn flow_water() -> BlockDef {
+    BlockDef {
+        name: "Water", kind: BlockKind::Liquid, top: t::WATER, bottom: t::WATER, side: t::WATER,
+        solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: true,
+    }
+}
 
 pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     air(),                                                                              // 0
@@ -167,6 +183,14 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: PODZOL, ..cube("Podzol", t::PODZOL_TOP, t::DIRT, t::PODZOL_SIDE, true, 0.5) }, // 54
     cube("Block of Gold", t::GOLD_BLOCK, t::GOLD_BLOCK, t::GOLD_BLOCK, true, 2.0),      // 55
     BlockDef { drop: SAVANNA_GRASS, ..cube("Savanna Grass", t::SAVANNA_TOP, t::DIRT, t::SAVANNA_SIDE, true, 0.6) }, // 56
+    flow_water(), // 57 FLOW1
+    flow_water(), // 58 FLOW2
+    flow_water(), // 59 FLOW3
+    flow_water(), // 60 FLOW4
+    flow_water(), // 61 FLOW5
+    flow_water(), // 62 FLOW6
+    flow_water(), // 63 FLOW7
+    flow_water(), // 64 FALLING_WATER
 ];
 
 #[inline]
@@ -194,9 +218,31 @@ pub fn is_liquid(id: u8) -> bool {
     def(id).kind == BlockKind::Liquid
 }
 
+#[inline]
+pub fn is_water(id: u8) -> bool {
+    id == WATER || (FLOW1..=FALLING_WATER).contains(&id)
+}
+
+/// 0 for a water source, 1..=7 for horizontal flow (7 also used for falling water).
+#[inline]
+pub fn water_level(id: u8) -> Option<u8> {
+    match id {
+        WATER => Some(0),
+        FLOW1..=FLOW7 => Some(id - FLOW1 + 1),
+        FALLING_WATER => Some(7),
+        _ => None,
+    }
+}
+
+/// Flowing water block for a level 1..=7.
+#[inline]
+pub fn flow_block(level: u8) -> u8 {
+    FLOW1 + (level.clamp(1, 7) - 1)
+}
+
 /// Blocks the player can select in the inventory.
 pub fn placeable() -> Vec<u8> {
-    (1..BLOCK_COUNT as u8).filter(|&id| id != WATER && id != BEDROCK).collect()
+    (1..BLOCK_COUNT as u8).filter(|&id| id != BEDROCK && def(id).kind != BlockKind::Liquid).collect()
 }
 
 /// Front face tile override (furnace has a distinct front on +Z / -Z).

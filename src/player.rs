@@ -210,7 +210,8 @@ impl Player {
             self.vel.y = (self.vel.y - GRAVITY * dt).max(-55.0);
         }
 
-        let collided_ground = self.move_and_collide(world, dt);
+        let edge_guard = input.sneak && self.on_ground && !self.flying && !self.in_water;
+        let collided_ground = self.move_and_collide(world, dt, edge_guard);
 
         // fall damage
         if !self.flying && !self.in_water {
@@ -244,7 +245,7 @@ impl Player {
     }
 
     /// Moves the player with axis-separated AABB collision. Returns whether standing on ground.
-    fn move_and_collide(&mut self, world: &World, dt: f32) -> bool {
+    fn move_and_collide(&mut self, world: &World, dt: f32, edge_guard: bool) -> bool {
         let dx = self.vel.x * dt;
         let dz = self.vel.z * dt;
         let dy = self.vel.y * dt;
@@ -254,19 +255,28 @@ impl Player {
         // X
         if dx != 0.0 {
             let dir = if dx > 0.0 { 1 } else { -1 };
-            self.pos.x += dx;
-            if let Some(hit) = collide_axis(world, self.pos, hw, h, 0, dir) {
-                self.pos.x = if dir > 0 { hit - hw - EPS } else { hit + hw + EPS };
+            if edge_guard && !has_ground_support(world, self.pos.x + dx, self.pos.y, self.pos.z, hw) {
+                // sneaking: refuse to step off a ledge
                 self.vel.x = 0.0;
+            } else {
+                self.pos.x += dx;
+                if let Some(hit) = collide_axis(world, self.pos, hw, h, 0, dir) {
+                    self.pos.x = if dir > 0 { hit - hw - EPS } else { hit + hw + EPS };
+                    self.vel.x = 0.0;
+                }
             }
         }
         // Z
         if dz != 0.0 {
             let dir = if dz > 0.0 { 1 } else { -1 };
-            self.pos.z += dz;
-            if let Some(hit) = collide_axis(world, self.pos, hw, h, 2, dir) {
-                self.pos.z = if dir > 0 { hit - hw - EPS } else { hit + hw + EPS };
+            if edge_guard && !has_ground_support(world, self.pos.x, self.pos.y, self.pos.z + dz, hw) {
                 self.vel.z = 0.0;
+            } else {
+                self.pos.z += dz;
+                if let Some(hit) = collide_axis(world, self.pos, hw, h, 2, dir) {
+                    self.pos.z = if dir > 0 { hit - hw - EPS } else { hit + hw + EPS };
+                    self.vel.z = 0.0;
+                }
             }
         }
         // Y
@@ -294,6 +304,12 @@ impl Player {
         self.on_ground = grounded;
         grounded
     }
+}
+
+/// True if there is a solid block directly below the player's feet centre (Minecraft-style
+/// sneak protection: the hitbox may overhang the ledge, but the centre never leaves the block).
+fn has_ground_support(world: &World, x: f32, y: f32, z: f32, _hw: f32) -> bool {
+    is_solid(world.get_block(x.floor() as i32, (y - 0.08).floor() as i32, z.floor() as i32))
 }
 
 /// Returns the boundary coordinate along `axis` when moving in direction `dir`
@@ -382,5 +398,61 @@ impl PlayerSave {
         }
         let selected = r.u8()?;
         Some(Self { pos, yaw, pitch, health, flying, hotbar, selected, spawn })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block::STONE;
+    use crate::world::World;
+
+    fn ledge_world() -> (World, i32) {
+        let mut w = World::new(42);
+        w.ensure_chunk(0, 0);
+        let py = 112;
+        for y in py..=(py + 8) {
+            for z in 0..8 {
+                for x in 0..8 {
+                    w.set_block(x, y, z, block::AIR);
+                }
+            }
+        }
+        // 3 x 6 platform: x in 0..3, z in 0..6, walking surface at y = py + 1
+        for z in 0..6 {
+            for x in 0..3 {
+                w.set_block(x, py, z, STONE);
+            }
+        }
+        (w, py)
+    }
+
+    fn walk_input(sneak: bool) -> Input {
+        Input { forward: true, sneak, ..Default::default() }
+    }
+
+    #[test]
+    fn sneaking_stops_at_ledge() {
+        let (w, py) = ledge_world();
+        let mut p = Player::new(Vec3::new(1.5, py as f32 + 1.002, 3.0));
+        p.yaw = 0.0; // facing -Z, toward the z=0 edge
+        for _ in 0..240 {
+            p.update(1.0 / 60.0, &w, walk_input(true));
+        }
+        assert!(p.on_ground, "sneaking player should still be on the platform");
+        assert!((p.pos.y - (py as f32 + 1.002)).abs() < 0.05, "sneaking player fell: y={}", p.pos.y);
+        assert!(p.pos.z >= -0.02 && p.pos.z < 0.25, "sneaking player should stop at the edge, z={}", p.pos.z);
+    }
+
+    #[test]
+    fn walking_without_sneak_falls_off_ledge() {
+        let (w, py) = ledge_world();
+        let mut p = Player::new(Vec3::new(1.5, py as f32 + 1.002, 3.0));
+        p.yaw = 0.0;
+        for _ in 0..240 {
+            p.update(1.0 / 60.0, &w, walk_input(false));
+        }
+        assert!(p.pos.y < py as f32 - 3.0, "walking player should have fallen below the platform, y={}", p.pos.y);
+        assert!(p.pos.z < -1.0, "walking player should have left the platform, z={}", p.pos.z);
     }
 }

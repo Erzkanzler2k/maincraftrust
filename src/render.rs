@@ -14,8 +14,9 @@ use crate::atlas::{self, TILE};
 use crate::block::*;
 use crate::hud::{rgba, Hud, HudVertex};
 use crate::mesh::{self, MeshData, Vertex};
-use crate::mobs::{self, Mob};
+use crate::mobs::{self, Mob, MobSave};
 use crate::noise::Rng;
+use crate::stream::{self, WorkerPool};
 use crate::player::{Input, Player, PlayerSave, PLAYER_HALF_WIDTH, PLAYER_HEIGHT};
 use crate::shaders;
 use crate::world::{World, CHUNK_SIZE, DAY_LENGTH, SAVE_FILE};
@@ -108,11 +109,16 @@ pub struct Renderer {
     spawn_timer: f32,
     attack_cooldown: f32,
     visit_lock: f32,
+    pool: WorkerPool,
+    gen_inflight: HashSet<(i32, i32)>,
+    mesh_inflight: HashSet<(i32, i32)>,
     gpu_chunks: HashMap<(i32, i32), GpuChunk>,
 
     pub playing: bool,
     pub inventory_open: bool,
     pub debug: bool,
+    /// MCR_SMOKE_SECS: run unattended for N seconds, save and exit (smoke test hook)
+    smoke_remaining: Option<f32>,
     keys: HashSet<KeyCode>,
     mouse_left: bool,
     mouse_right: bool,
@@ -466,11 +472,11 @@ impl Renderer {
 
         // ---- world & player ----
         let loaded = World::load(SAVE_FILE);
-        let (world, player, loaded_from_save) = match loaded {
-            Some((world, save)) => {
+        let (world, player, loaded_from_save, saved_mobs) = match loaded {
+            Some((world, save, mobs)) => {
                 let mut p = Player::new(save.spawn);
                 save.apply(&mut p);
-                (world, p, true)
+                (world, p, true, mobs)
             }
             None => {
                 let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(12345);
@@ -493,9 +499,10 @@ impl Renderer {
                 }
                 world.spawn = Vec3::new(best.0, best.1, best.2);
                 let p = Player::new(world.spawn);
-                (world, p, false)
+                (world, p, false, Vec::new())
             }
         };
+        let pool = WorkerPool::new();
         let mut renderer = Self {
             window,
             surface,
@@ -535,10 +542,14 @@ impl Renderer {
             spawn_timer: 0.0,
             attack_cooldown: 0.0,
             visit_lock: 0.0,
+            pool,
+            gen_inflight: HashSet::new(),
+            mesh_inflight: HashSet::new(),
             gpu_chunks: HashMap::new(),
             playing: false,
             inventory_open: false,
             debug: false,
+            smoke_remaining: std::env::var("MCR_SMOKE_SECS").ok().and_then(|s| s.parse::<f32>().ok()),
             keys: HashSet::new(),
             mouse_left: false,
             mouse_right: false,
@@ -577,13 +588,20 @@ impl Renderer {
                 renderer.player.spawn = renderer.player.pos;
             }
         }
+        // restore saved mobs (MCR2); otherwise seed a few passive animals near spawn
+        if !saved_mobs.is_empty() {
+            log::info!("restored {} saved mobs", saved_mobs.len());
+            renderer.mobs = saved_mobs.into_iter().map(|m| m.into_mob()).collect();
+        }
         let seed_mix = renderer.world.seed.wrapping_mul(2654435761) ^ renderer.tick.to_bits();
         renderer.mob_rng = Rng::new(seed_mix as u64);
-        for _ in 0..3 {
-            let before = renderer.mobs.len();
-            mobs::try_spawn(&renderer.world, &mut renderer.mobs, renderer.player.pos, &mut renderer.mob_rng, true);
-            if renderer.mobs.len() == before && renderer.mobs.len() >= 3 {
-                break;
+        if renderer.mobs.is_empty() {
+            for _ in 0..3 {
+                let before = renderer.mobs.len();
+                mobs::try_spawn(&renderer.world, &mut renderer.mobs, renderer.player.pos, &mut renderer.mob_rng, true);
+                if renderer.mobs.len() == before && renderer.mobs.len() >= 3 {
+                    break;
+                }
             }
         }
         // MCR_SHOWCASE=1 spawns one of each mob in front of the spawn for a visual smoke test
@@ -659,6 +677,10 @@ impl Renderer {
     }
 
     pub fn on_focus(&mut self, focused: bool) {
+        if self.smoke_remaining.is_some() {
+            self.playing = true;
+            return;
+        }
         if focused {
             if self.playing && !self.inventory_open {
                 self.capture_cursor_inner();
@@ -775,8 +797,14 @@ impl Renderer {
 
     fn save_game(&mut self) {
         let save = PlayerSave::from_player(&self.player);
-        match self.world.save(SAVE_FILE, &save) {
-            Ok(_) => log::info!("world saved"),
+        let mob_saves: Vec<MobSave> = self.mobs.iter().filter(|m| m.health > 0.0).take(64).map(MobSave::from_mob).collect();
+        match self.world.save(SAVE_FILE, &save, &mob_saves) {
+            Ok(_) => log::info!(
+                "world saved: chunks={} meshed={} mobs={}",
+                self.world.chunks.len(),
+                self.gpu_chunks.len(),
+                mob_saves.len()
+            ),
             Err(e) => log::warn!("save failed: {e}"),
         }
     }
@@ -918,6 +946,15 @@ impl Renderer {
     // ---------------- per-frame update ----------------
 
     pub fn frame(&mut self, dt: f32) {
+        if let Some(rem) = &mut self.smoke_remaining {
+            self.playing = true;
+            *rem -= dt;
+            if *rem <= 0.0 {
+                self.save_game();
+                log::info!("smoke test finished");
+                std::process::exit(0);
+            }
+        }
         self.tick += dt;
         self.visit_lock = (self.visit_lock - dt).max(0.0);
         self.fps_timer += dt;
@@ -951,6 +988,7 @@ impl Renderer {
                 let Renderer { world, mobs, mob_rng, player, .. } = self;
                 mobs::try_spawn(world, mobs, player.pos, mob_rng, false);
             }
+            self.world.tick_water(dt);
             self.update_particles(dt);
             self.save_timer += dt;
             if self.save_timer > 20.0 {
@@ -1041,9 +1079,11 @@ impl Renderer {
                     if self.break_progress >= 1.0 {
                         let above = self.world.get_block(h.block.x, h.block.y + 1, h.block.z);
                         self.world.set_block(h.block.x, h.block.y, h.block.z, AIR);
+                        self.world.notify_fluid(h.block.x, h.block.y, h.block.z);
                         self.spawn_break_particles(h.block, h.id);
                         if is_plant(above) {
                             self.world.set_block(h.block.x, h.block.y + 1, h.block.z, AIR);
+                            self.world.notify_fluid(h.block.x, h.block.y + 1, h.block.z);
                         }
                         self.breaking = None;
                         self.break_progress = 0.0;
@@ -1084,6 +1124,7 @@ impl Renderer {
                     }
                     if allowed {
                         if self.world.set_block(target.x, target.y, target.z, sel) {
+                            self.world.notify_fluid(target.x, target.y, target.z);
                             self.place_cooldown = 0.18;
                             self.mouse_left = false;
                         }
@@ -1161,7 +1202,8 @@ impl Renderer {
             self.gpu_chunks.retain(|&(cx, cz), _| (cx - pcx).abs() <= keep && (cz - pcz).abs() <= keep);
         }
 
-        // generate missing chunks, nearest first
+        // 1) request generation of missing chunks (nearest first, bounded in-flight queue)
+        const MAX_GEN_INFLIGHT: usize = 10;
         let mut missing: Vec<(i32, i32, i32)> = Vec::new();
         for dz in -r..=r {
             for dx in -r..=r {
@@ -1169,21 +1211,55 @@ impl Renderer {
                     continue;
                 }
                 let (cx, cz) = (pcx + dx, pcz + dz);
-                if !self.world.chunks.contains_key(&(cx, cz)) {
+                if !self.world.chunks.contains_key(&(cx, cz)) && !self.gen_inflight.contains(&(cx, cz)) {
                     missing.push((dx * dx + dz * dz, cx, cz));
                 }
             }
         }
         missing.sort_unstable();
-        let gen_budget = if missing.len() > 120 { 3 } else { 2 };
-        for &(_, cx, cz) in missing.iter().take(gen_budget) {
-            self.world.ensure_chunk(cx, cz);
+        for &(_, cx, cz) in &missing {
+            if self.gen_inflight.len() >= MAX_GEN_INFLIGHT {
+                break;
+            }
+            self.gen_inflight.insert((cx, cz));
+            self.pool.submit_gen(stream::GenJob {
+                cx,
+                cz,
+                seed: self.world.seed,
+                edits: self.world.edits.get(&(cx, cz)).cloned(),
+            });
         }
 
-        // mesh dirty chunks within render distance, nearest first
+        // 2) collect generated chunks (bounded per frame so uploads never spike)
+        for _ in 0..10 {
+            match self.pool.gen_rx.try_recv() {
+                Ok(res) => {
+                    self.gen_inflight.remove(&(res.cx, res.cz));
+                    if self.world.chunks.contains_key(&(res.cx, res.cz)) {
+                        continue;
+                    }
+                    let dx = res.cx - pcx;
+                    let dz = res.cz - pcz;
+                    if dx * dx + dz * dz > (r + 3) * (r + 3) {
+                        continue;
+                    }
+                    self.world.chunks.insert((res.cx, res.cz), res.chunk);
+                    // neighbours may have been meshed without this chunk: remesh them
+                    for (nx, nz) in [(res.cx - 1, res.cz), (res.cx + 1, res.cz), (res.cx, res.cz - 1), (res.cx, res.cz + 1)] {
+                        if let Some(n) = self.world.chunks.get_mut(&(nx, nz)) {
+                            n.dirty = true;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        // 3) hand dirty chunks to the mesher thread (nearest first, bounded in-flight queue)
+        const MAX_MESH_INFLIGHT: usize = 8;
         let mut dirty: Vec<(i32, i32, i32)> = Vec::new();
         for (&(cx, cz), ch) in self.world.chunks.iter() {
-            if ch.dirty {
+            if ch.dirty && !self.mesh_inflight.contains(&(cx, cz)) {
                 let dx = cx - pcx;
                 let dz = cz - pcz;
                 if dx * dx + dz * dz <= r * r + 1 {
@@ -1192,20 +1268,30 @@ impl Renderer {
             }
         }
         dirty.sort_unstable();
-        let start = Instant::now();
-        let mut built = 0;
         for &(_, cx, cz) in &dirty {
-            if built >= 3 || (built >= 1 && start.elapsed().as_millis() > 6) {
+            if self.mesh_inflight.len() >= MAX_MESH_INFLIGHT {
                 break;
             }
-            let data = mesh::build_chunk_mesh(&self.world, cx, cz);
+            let local = self.world.padded_snapshot(cx, cz);
             if let Some(ch) = self.world.chunks.get_mut(&(cx, cz)) {
                 ch.dirty = false;
             }
-            self.upload_mesh(cx, cz, data);
-            built += 1;
+            self.mesh_inflight.insert((cx, cz));
+            self.pool.submit_mesh(stream::MeshJob { cx, cz, local });
         }
-        // chunks outside radius have their meshes dropped lazily (kept in keep zone)
+
+        // 4) collect finished meshes and upload them to the GPU
+        for _ in 0..6 {
+            match self.pool.mesh_rx.try_recv() {
+                Ok(res) => {
+                    self.mesh_inflight.remove(&(res.cx, res.cz));
+                    if self.world.chunks.contains_key(&(res.cx, res.cz)) {
+                        self.upload_mesh(res.cx, res.cz, res.mesh);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
     }
 
     fn upload_mesh(&mut self, cx: i32, cz: i32, data: MeshData) {

@@ -97,21 +97,17 @@ pub fn tile_uv(tile: u8, fu: f32, fv: f32) -> [f32; 2] {
     [(col + fu) / ATLAS_COLS, (row + fv) / ATLAS_COLS]
 }
 
+/// Convenience wrapper: snapshot the chunk + neighbours from the world and mesh it.
+#[allow(dead_code)]
 pub fn build_chunk_mesh(world: &World, cx: i32, cz: i32) -> MeshData {
-    let mut mesh = MeshData::default();
-    let mut local = vec![0u8; PAD * PAD * WORLD_HEIGHT];
-    let x0 = cx * CHUNK_SIZE as i32 - 1;
-    let z0 = cz * CHUNK_SIZE as i32 - 1;
-    for y in 0..WORLD_HEIGHT as i32 {
-        for pz in 0..PAD as i32 {
-            let wz = z0 + pz;
-            for px in 0..PAD as i32 {
-                let wx = x0 + px;
-                local[(y as usize * PAD + pz as usize) * PAD + px as usize] = world.get_block(wx, y, wz);
-            }
-        }
-    }
+    let local = world.padded_snapshot(cx, cz);
+    build_chunk_mesh_from_padded(cx, cz, &local)
+}
 
+/// Mesh a chunk from a padded block snapshot (PAD x PAD x WORLD_HEIGHT).
+/// Pure function: safe to run on worker threads.
+pub fn build_chunk_mesh_from_padded(cx: i32, cz: i32, local: &[u8]) -> MeshData {
+    let mut mesh = MeshData::default();
     for y in 0..WORLD_HEIGHT as i32 {
         for lz in 0..CHUNK_SIZE as i32 {
             for lx in 0..CHUNK_SIZE as i32 {
@@ -135,7 +131,21 @@ pub fn build_chunk_mesh(world: &World, cx: i32, cz: i32) -> MeshData {
                 let is_water = kind == BlockKind::Liquid;
                 let is_leaves = matches!(id, OAK_LEAVES | BIRCH_LEAVES | CHERRY_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES);
                 // wave attribute: 1.0 water, 2.0..3.0 wind sway (2.0 = fixed, 3.0 = full sway)
-                let wave_val = if is_water { 1.0 } else if is_leaves { 2.3 } else { 0.0 };
+                // water_top: surface height of the block (flowing levels 1..7 are progressively lower)
+                let (wave_val, water_top) = if is_water {
+                    match id {
+                        WATER => (1.0, 1.0f32),
+                        FALLING_WATER => (0.0, 1.0),
+                        _ => {
+                            let l = water_level(id).unwrap_or(7);
+                            (1.0, (8 - l) as f32 / 8.0)
+                        }
+                    }
+                } else if is_leaves {
+                    (2.3, 0.0)
+                } else {
+                    (0.0, 0.0)
+                };
 
                 for d in 0..6 {
                     let dv = DIRS[d];
@@ -182,10 +192,11 @@ pub fn build_chunk_mesh(world: &World, cx: i32, cz: i32) -> MeshData {
                             FACE_SHADE[d] * a
                         };
                         let uv0 = if d == 2 || d == 3 { FLAT_UV[k] } else { SIDE_UV[k] };
+                        let dy = if is_water && c[1] == 1 { water_top } else { c[1] as f32 };
                         verts[k] = Vertex {
                             pos: [
                                 base[0] + c[0] as f32,
-                                base[1] + c[1] as f32,
+                                base[1] + dy,
                                 base[2] + c[2] as f32,
                             ],
                             uv: tile_uv(tile, uv0[0], uv0[1]),

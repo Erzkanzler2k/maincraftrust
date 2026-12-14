@@ -18,6 +18,23 @@ pub enum MobKind {
 }
 
 impl MobKind {
+    pub fn index(self) -> u8 {
+        match self {
+            MobKind::Pig => 0,
+            MobKind::Sheep => 1,
+            MobKind::Cow => 2,
+            MobKind::Zombie => 3,
+        }
+    }
+    pub fn from_index(i: u8) -> Option<MobKind> {
+        match i {
+            0 => Some(MobKind::Pig),
+            1 => Some(MobKind::Sheep),
+            2 => Some(MobKind::Cow),
+            3 => Some(MobKind::Zombie),
+            _ => None,
+        }
+    }
     pub fn hostile(self) -> bool {
         matches!(self, MobKind::Zombie)
     }
@@ -172,6 +189,42 @@ impl Mob {
 
     pub fn forward(&self) -> Vec3 {
         Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos())
+    }
+}
+
+/// Serialized mob state (written into world.mcr).
+pub struct MobSave {
+    pub kind: MobKind,
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub health: f32,
+}
+
+impl MobSave {
+    pub fn from_mob(m: &Mob) -> Self {
+        Self { kind: m.kind, pos: m.pos, yaw: m.yaw, health: m.health }
+    }
+    pub fn into_mob(self) -> Mob {
+        let mut m = Mob::new(self.kind, self.pos);
+        m.yaw = self.yaw;
+        m.health = self.health.clamp(0.1, self.kind.max_health());
+        m
+    }
+    pub fn write(&self, out: &mut Vec<u8>) {
+        out.push(self.kind.index());
+        for v in [self.pos.x, self.pos.y, self.pos.z, self.yaw, self.health] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    pub fn read(r: &mut crate::world::Cursor) -> Option<Self> {
+        let kind = MobKind::from_index(r.u8()?)?;
+        let pos = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+        let yaw = r.f32()?;
+        let health = r.f32()?;
+        if !pos.is_finite() || (pos.x.abs() > 1.0e7) || (pos.z.abs() > 1.0e7) || !health.is_finite() {
+            return None;
+        }
+        Some(Self { kind, pos, yaw, health })
     }
 }
 

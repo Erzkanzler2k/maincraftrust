@@ -1,7 +1,7 @@
 // Voxel world: chunks, procedural generation, biome-specific features,
 // landmarks, block edits, raycasting and save/load.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Read;
 
@@ -107,12 +107,18 @@ fn badlands_block(y: i32, wx: i32, wz: i32, seed: u32) -> u8 {
     PALETTE[k.rem_euclid(PALETTE.len() as i32) as usize]
 }
 
+pub const WATER_TICK: f32 = 0.2;
+
 pub struct World {
     pub seed: u32,
     pub chunks: HashMap<(i32, i32), Chunk>,
     pub edits: HashMap<(i32, i32), HashMap<u16, u8>>,
     pub time: f64,
     pub spawn: Vec3,
+    /// active fluid cells waiting for the next water tick
+    pub water_pending: VecDeque<(i32, i32, i32)>,
+    pub water_queued: HashSet<(i32, i32, i32)>,
+    pub water_timer: f32,
 }
 
 impl World {
@@ -123,6 +129,9 @@ impl World {
             edits: HashMap::new(),
             time: 0.22 * DAY_LENGTH,
             spawn: Vec3::new(8.5, 80.0, 8.5),
+            water_pending: VecDeque::new(),
+            water_queued: HashSet::new(),
+            water_timer: 0.0,
         }
     }
 
@@ -233,7 +242,18 @@ impl World {
         }
     }
 
+    /// Generate a chunk on a standalone world (safe to call from worker threads).
+    pub fn generate_chunk_standalone(seed: u32, cx: i32, cz: i32, edits: Option<&HashMap<u16, u8>>) -> Chunk {
+        let w = World::new(seed);
+        w.generate_chunk_with(cx, cz, edits)
+    }
+
     fn generate_chunk(&self, cx: i32, cz: i32) -> Chunk {
+        let edits = self.edits.get(&(cx, cz));
+        self.generate_chunk_with(cx, cz, edits)
+    }
+
+    fn generate_chunk_with(&self, cx: i32, cz: i32, edits: Option<&HashMap<u16, u8>>) -> Chunk {
         let mut chunk = Chunk::new();
         let blocks = &mut chunk.blocks;
         let s = self.seed;
@@ -428,9 +448,11 @@ impl World {
         }
 
         // player edits win over generation
-        if let Some(map) = self.edits.get(&(cx, cz)) {
+        if let Some(map) = edits {
             for (&idx, &id) in map {
-                blocks[idx as usize] = id;
+                if (idx as usize) < blocks.len() {
+                    blocks[idx as usize] = id;
+                }
             }
         }
 
@@ -860,6 +882,168 @@ impl World {
         None
     }
 
+    /// Copy of the chunk plus a 1-block border from neighbours, for background meshing.
+    pub fn padded_snapshot(&self, cx: i32, cz: i32) -> Vec<u8> {
+        let pad = crate::mesh::PAD;
+        let mut local = vec![0u8; pad * pad * WORLD_HEIGHT];
+        let x0 = cx * CHUNK_SIZE as i32 - 1;
+        let z0 = cz * CHUNK_SIZE as i32 - 1;
+        for y in 0..WORLD_HEIGHT as i32 {
+            for pz in 0..pad as i32 {
+                let wz = z0 + pz;
+                for px in 0..pad as i32 {
+                    let wx = x0 + px;
+                    local[(y as usize * pad + pz as usize) * pad + px as usize] = self.get_block(wx, y, wz);
+                }
+            }
+        }
+        local
+    }
+
+    // ---------------- water simulation ----------------
+
+    pub fn enqueue_water(&mut self, x: i32, y: i32, z: i32) {
+        if !(0..WORLD_HEIGHT as i32).contains(&y) {
+            return;
+        }
+        if self.water_queued.insert((x, y, z)) {
+            self.water_pending.push_back((x, y, z));
+        }
+    }
+
+    /// Wake up water cells affected by a block change at (x, y, z).
+    pub fn notify_fluid(&mut self, x: i32, y: i32, z: i32) {
+        for (dx, dy, dz) in [(0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+            let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+            if is_water(self.get_block(nx, ny, nz)) {
+                self.enqueue_water(nx, ny, nz);
+            }
+        }
+    }
+
+    /// Advance the fluid simulation (5 ticks per second).
+    pub fn tick_water(&mut self, dt: f32) {
+        self.water_timer += dt;
+        let mut steps = 0;
+        while self.water_timer >= WATER_TICK && steps < 3 {
+            self.water_timer -= WATER_TICK;
+            self.water_step();
+            steps += 1;
+        }
+        if self.water_timer > WATER_TICK {
+            self.water_timer = 0.0;
+        }
+    }
+
+    /// Run water ticks immediately (used by tests and for deterministic catch-up).
+    pub fn water_ticks(&mut self, n: usize) {
+        for _ in 0..n {
+            self.water_step();
+        }
+    }
+
+    pub fn is_water_pending(&self) -> bool {
+        !self.water_pending.is_empty()
+    }
+
+    fn water_step(&mut self) {
+        let mut budget = 800usize;
+        while budget > 0 {
+            let Some((x, y, z)) = self.water_pending.pop_front() else { break };
+            if !self.water_queued.remove(&(x, y, z)) {
+                continue;
+            }
+            budget -= 1;
+            if !self.is_loaded(x, z) {
+                continue;
+            }
+            self.process_water(x, y, z);
+        }
+    }
+
+    fn set_fluid(&mut self, x: i32, y: i32, z: i32, id: u8) {
+        if self.set_block(x, y, z, id) {
+            self.enqueue_water(x, y, z);
+            for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                if is_water(self.get_block(nx, ny, nz)) {
+                    self.enqueue_water(nx, ny, nz);
+                }
+            }
+        }
+    }
+
+    fn process_water(&mut self, x: i32, y: i32, z: i32) {
+        let id = self.get_block(x, y, z);
+        if !is_water(id) {
+            return;
+        }
+        // 1) re-evaluate the level of flowing cells (sources are permanent)
+        if id != WATER {
+            let above = self.get_block(x, y + 1, z);
+            let new_id: u8;
+            if is_water(above) {
+                new_id = FALLING_WATER;
+            } else {
+                let cur: u8 = if id == FALLING_WATER { 8 } else { water_level(id).unwrap_or(8) };
+                let mut best: u8 = cur.saturating_add(1).min(8);
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let nid = self.get_block(x + dx, y, z + dz);
+                    if is_water(nid) {
+                        let cand = if nid == WATER || nid == FALLING_WATER { 1 } else { water_level(nid).unwrap_or(7) + 1 };
+                        if cand < best {
+                            best = cand;
+                        }
+                    }
+                }
+                new_id = if best <= 7 { flow_block(best) } else { AIR };
+            }
+            if new_id != id {
+                self.set_fluid(x, y, z, new_id);
+                if new_id == AIR {
+                    return;
+                }
+            }
+        }
+        let id = self.get_block(x, y, z);
+        if !is_water(id) {
+            return;
+        }
+        // 2) spread downwards first, then sideways
+        let below = self.get_block(x, y - 1, z);
+        let enterable = |b: u8| b == AIR || is_plant(b);
+        let mut supported = true;
+        if enterable(below) {
+            self.set_fluid(x, y - 1, z, FALLING_WATER);
+            supported = false;
+        } else if is_water(below) {
+            // only the bottom of a waterfall column spreads sideways
+            supported = false;
+        }
+        let (can_side, next_level) = match id {
+            WATER => (true, 1u8),
+            FALLING_WATER => (supported, 1u8),
+            _ => {
+                let l = water_level(id).unwrap_or(7);
+                (l < 7, l + 1)
+            }
+        };
+        if can_side && next_level <= 7 {
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, nz) = (x + dx, z + dz);
+                let nid = self.get_block(nx, y, nz);
+                if enterable(nid) {
+                    self.set_fluid(nx, y, nz, flow_block(next_level));
+                } else if nid != WATER && nid != FALLING_WATER && is_water(nid) {
+                    let l = water_level(nid).unwrap_or(7);
+                    if l > next_level {
+                        self.set_fluid(nx, y, nz, flow_block(next_level));
+                    }
+                }
+            }
+        }
+    }
+
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<RayHit> {
         let dir = dir.normalize_or_zero();
         if dir == Vec3::ZERO {
@@ -913,9 +1097,9 @@ impl World {
         None
     }
 
-    pub fn save(&self, path: &str, player: &crate::player::PlayerSave) -> std::io::Result<()> {
+    pub fn save(&self, path: &str, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave]) -> std::io::Result<()> {
         let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"MCR1");
+        out.extend_from_slice(b"MCR2");
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.time.to_le_bytes());
         for v in [self.spawn.x, self.spawn.y, self.spawn.z] {
@@ -935,16 +1119,25 @@ impl World {
             }
         }
         player.write(&mut out);
+        out.extend_from_slice(&(mobs.len() as u32).to_le_bytes());
+        for m in mobs {
+            m.write(&mut out);
+        }
         fs::write(path, out)
     }
 
-    pub fn load(path: &str) -> Option<(World, crate::player::PlayerSave)> {
+    pub fn load(path: &str) -> Option<(World, crate::player::PlayerSave, Vec<crate::mobs::MobSave>)> {
         let mut data = Vec::new();
         fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
         let mut r = Cursor { data: &data, pos: 0 };
-        if r.take(4)? != b"MCR1" {
+        let magic = r.take(4)?;
+        let version = if magic == b"MCR2" {
+            2
+        } else if magic == b"MCR1" {
+            1
+        } else {
             return None;
-        }
+        };
         let seed = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
         let time = f64::from_le_bytes(r.take(8)?.try_into().ok()?);
         let sx = f32::from_le_bytes(r.take(4)?.try_into().ok()?);
@@ -962,11 +1155,21 @@ impl World {
             }
         }
         let player = crate::player::PlayerSave::read(&mut r)?;
+        let mut mobs = Vec::new();
+        if version >= 2 {
+            let count = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(256);
+            for _ in 0..count {
+                match crate::mobs::MobSave::read(&mut r) {
+                    Some(m) => mobs.push(m),
+                    None => break,
+                }
+            }
+        }
         let mut world = World::new(seed);
         world.time = time.rem_euclid(DAY_LENGTH);
         world.spawn = Vec3::new(sx, sy, sz);
         world.edits = edits;
-        Some((world, player))
+        Some((world, player, mobs))
     }
 
     /// Sun direction for the current time of day (unit vector pointing to the sun).
@@ -1177,6 +1380,157 @@ mod tests {
         let below = w2.get_block(x, h - 1, z);
         assert!(matches!(top, SNOW | ICE), "top block at snowy {x},{z},{h} is id {top} ({})", def(top).name);
         let _ = below;
+    }
+
+    /// A 9x9 stone platform at y = 112 with clear air above it (x,z in 0..9).
+    fn water_arena() -> (World, i32) {
+        let mut w = World::new(42);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk(dx, dz);
+            }
+        }
+        let py = 112;
+        for y in py..=(py + 10) {
+            for z in 0..9 {
+                for x in 0..9 {
+                    w.set_block(x, y, z, AIR);
+                }
+            }
+        }
+        for z in 0..9 {
+            for x in 0..9 {
+                w.set_block(x, py, z, STONE);
+            }
+        }
+        (w, py)
+    }
+
+    #[test]
+    fn water_spreads_seven_blocks_and_recedes() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, WATER);
+        w.enqueue_water(4, y, 4);
+        w.water_ticks(12);
+        assert_eq!(w.get_block(5, y, 4), FLOW1, "adjacent cell must be level 1");
+        assert_eq!(w.get_block(6, y, 4), flow_block(2));
+        assert_eq!(w.get_block(7, y, 4), flow_block(3));
+        assert_eq!(w.get_block(8, y, 4), flow_block(4));
+        assert_eq!(w.get_block(2, y, 4), FLOW2);
+        assert_eq!(w.get_block(1, y, 4), flow_block(3));
+        assert_eq!(w.get_block(0, y, 4), flow_block(4));
+        assert_eq!(w.get_block(4, y, 0), flow_block(4));
+        assert_eq!(w.get_block(0, y, 0), AIR, "corner distance 8 is out of reach");
+        assert_eq!(w.get_block(4, y + 1, 4), AIR, "water must not climb upward");
+
+        // open the platform edge: water pours over the lip and becomes falling water below it
+        w.set_block(9, py, 4, AIR);
+        w.notify_fluid(9, py, 4);
+        w.water_ticks(10);
+        assert_eq!(w.get_block(9, y, 4), flow_block(5), "lip cell continues the flow level");
+        assert_eq!(w.get_block(9, py, 4), FALLING_WATER, "water falls over the edge");
+
+        // remove the source: everything must drain away
+        w.set_block(4, y, 4, AIR);
+        w.notify_fluid(4, y, 4);
+        w.water_ticks(120);
+        let mut remaining = 0;
+        for z in 0..10 {
+            for x in 0..10 {
+                for yy in y..=(py + 4) {
+                    if is_water(w.get_block(x, yy, z)) {
+                        remaining += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(remaining, 0, "water should recede completely after the source is removed");
+    }
+
+    #[test]
+    fn water_falls_and_spreads_at_the_bottom() {
+        let (mut w, py) = water_arena();
+        let sy = py + 5;
+        // collar around the source so it can only go down (no extra cascades from the sides)
+        w.set_block(3, sy, 4, STONE);
+        w.set_block(5, sy, 4, STONE);
+        w.set_block(4, sy, 3, STONE);
+        w.set_block(4, sy, 5, STONE);
+        w.set_block(4, sy, 4, WATER);
+        w.enqueue_water(4, sy, 4);
+        w.water_ticks(20);
+        for yy in (py + 1)..sy {
+            assert_eq!(w.get_block(4, yy, 4), FALLING_WATER, "falling column at y={yy}");
+        }
+        // bottom layer spreads sideways with level 1, then 2, ...
+        assert_eq!(w.get_block(5, py + 1, 4), FLOW1);
+        assert_eq!(w.get_block(6, py + 1, 4), flow_block(2));
+        assert_eq!(w.get_block(4, py + 1, 5), FLOW1);
+        // falling column must stay full when its own cell is above water
+        assert_eq!(w.get_block(4, py + 2, 4), FALLING_WATER);
+    }
+
+    #[test]
+    fn save_roundtrip_with_mobs_and_old_mcr1_compat() {
+        use crate::mobs::{MobKind, MobSave};
+        use crate::player::{Player, PlayerSave};
+        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr2.mcr", std::process::id()));
+        let path = path_buf.to_str().unwrap().to_string();
+
+        let mut w = World::new(12345);
+        w.ensure_chunk(0, 0);
+        w.set_block(3, 100, 3, BRICKS);
+        w.set_block(4, 100, 3, GLASS);
+        w.time = 333.5;
+        let mut p = Player::new(Vec3::new(8.5, 75.0, 8.5));
+        p.health = 13.0;
+        p.hotbar[2] = BRICKS;
+        p.selected = 2;
+        let ps = PlayerSave::from_player(&p);
+        let mobs = vec![
+            MobSave { kind: MobKind::Cow, pos: Vec3::new(1.5, 70.0, 2.5), yaw: 1.25, health: 7.0 },
+            MobSave { kind: MobKind::Zombie, pos: Vec3::new(-3.0, 66.0, 9.0), yaw: -0.5, health: 14.0 },
+        ];
+        w.save(&path, &ps, &mobs).expect("save");
+        let (w2, ps2, mobs2) = World::load(&path).expect("load");
+        assert_eq!(w2.seed, 12345);
+        assert_eq!(w2.edits, w.edits, "block edits must survive save/load");
+        assert!((w2.time - 333.5).abs() < 1e-9);
+        assert!((ps2.pos - ps.pos).length() < 1e-5);
+        assert!((ps2.health - 13.0).abs() < 1e-5);
+        assert_eq!(ps2.selected, 2);
+        assert_eq!(ps2.hotbar[2], BRICKS);
+        assert_eq!(mobs2.len(), 2);
+        assert_eq!(mobs2[0].kind, MobKind::Cow);
+        assert!((mobs2[0].pos - mobs[0].pos).length() < 1e-5);
+        assert!((mobs2[0].health - 7.0).abs() < 1e-5);
+        assert_eq!(mobs2[1].kind, MobKind::Zombie);
+        let _ = std::fs::remove_file(&path);
+
+        // old MCR1 files (no mob section) must still load
+        let path1_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr1.mcr", std::process::id()));
+        let path1 = path1_buf.to_str().unwrap().to_string();
+        let mut out: Vec<u8> = Vec::new();
+        out.extend_from_slice(b"MCR1");
+        out.extend_from_slice(&777u32.to_le_bytes());
+        out.extend_from_slice(&50.0f64.to_le_bytes());
+        for v in [1.0f32, 70.0, 2.0] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&1u32.to_le_bytes()); // one edit
+        out.extend_from_slice(&0i32.to_le_bytes());
+        out.extend_from_slice(&0i32.to_le_bytes());
+        let idx = crate::world::chunk_idx(2, 100, 2) as u16;
+        out.extend_from_slice(&idx.to_le_bytes());
+        out.push(BRICKS);
+        ps.write(&mut out);
+        std::fs::write(&path1, out).unwrap();
+        let (w1, _, mobs1) = World::load(&path1).expect("MCR1 must still load");
+        assert_eq!(w1.seed, 777);
+        assert!(mobs1.is_empty());
+        assert_eq!(w1.edits.get(&(0, 0)).and_then(|m| m.get(&idx)), Some(&BRICKS));
+        let _ = std::fs::remove_file(&path1);
     }
 
     #[test]

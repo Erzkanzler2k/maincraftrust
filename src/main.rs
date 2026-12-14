@@ -7,6 +7,7 @@ mod noise;
 mod player;
 mod render;
 mod shaders;
+mod stream;
 mod world;
 
 use std::sync::Arc;
