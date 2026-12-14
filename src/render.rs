@@ -68,6 +68,30 @@ struct Particle {
     color: [f32; 4],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UiAction {
+    Play,
+    NewWorld,
+    Quit,
+    Resume,
+    SaveToMenu,
+}
+
+struct LoadingState {
+    timer: f32,
+    /// true when the loading screen should drop straight into gameplay (New World)
+    to_game: bool,
+}
+
+const LOADING_TIPS: [&str; 6] = [
+    "TIP: HOLD SHIFT TO STOP AT LEDGES",
+    "TIP: DOUBLE-TAP SPACE OR PRESS F TO FLY",
+    "TIP: WATER FLOWS AND FILLS HOLES YOU DIG",
+    "TIP: PRESS F3 FOR THE DEBUG OVERLAY",
+    "TIP: THE WORLD IS SAVED AUTOMATICALLY EVERY 20 SECONDS",
+    "TIP: 12 BIOMES, WATCHTOWERS AND PYRAMIDS AWAIT",
+];
+
 pub struct Renderer {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -117,6 +141,12 @@ pub struct Renderer {
     pub playing: bool,
     pub inventory_open: bool,
     pub debug: bool,
+    in_menu: bool,
+    loading: Option<LoadingState>,
+    fade: f32,
+    world_id: u64,
+    menu_buttons: Vec<(f32, f32, f32, f32, UiAction)>,
+    menu_hover: Option<UiAction>,
     /// MCR_SMOKE_SECS: run unattended for N seconds, save and exit (smoke test hook)
     smoke_remaining: Option<f32>,
     keys: HashSet<KeyCode>,
@@ -481,24 +511,7 @@ impl Renderer {
             None => {
                 let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(12345);
                 let mut world = World::new(seed);
-                world.ensure_chunk(0, 0);
-                // find a dry spawn column in chunk (0,0)
-                let mut best = (8.5f32, 80.0f32, 8.5f32);
-                'outer: for lz in 0..16 {
-                    for lx in 0..16 {
-                        let col = world.column_info(lx, lz);
-                        if col.height > crate::world::SEA_LEVEL + 1 && col.height < 110 {
-                            let h = world.highest_solid(lx, lz).unwrap_or(col.height);
-                            // prefer a column with open air above (not inside a tree canopy)
-                            if world.get_block(lx, h + 1, lz) == AIR && world.get_block(lx, h + 2, lz) == AIR && world.get_block(lx + 1, h + 1, lz) == AIR {
-                                best = (lx as f32 + 0.5, h as f32 + 1.05, lz as f32 + 0.5);
-                                break 'outer;
-                            }
-                        }
-                    }
-                }
-                world.spawn = Vec3::new(best.0, best.1, best.2);
-                let p = Player::new(world.spawn);
+                let p = Self::fresh_player(&mut world);
                 (world, p, false, Vec::new())
             }
         };
@@ -549,6 +562,12 @@ impl Renderer {
             playing: false,
             inventory_open: false,
             debug: false,
+            in_menu: false,
+            loading: None,
+            fade: 0.0,
+            world_id: 1,
+            menu_buttons: Vec::new(),
+            menu_hover: None,
             smoke_remaining: std::env::var("MCR_SMOKE_SECS").ok().and_then(|s| s.parse::<f32>().ok()),
             keys: HashSet::new(),
             mouse_left: false,
@@ -574,18 +593,12 @@ impl Renderer {
             loaded_from_save,
             break_particles_pending: None,
         };
-        // make sure the area around the spawn has terrain immediately
+        // make sure the area around the player has terrain immediately
         let pcx = renderer.player.pos.x.div_euclid(16.0) as i32;
         let pcz = renderer.player.pos.z.div_euclid(16.0) as i32;
         for dz in -1..=1 {
             for dx in -1..=1 {
                 renderer.world.ensure_chunk(pcx + dx, pcz + dz);
-            }
-        }
-        if !renderer.loaded_from_save {
-            if let Some(h) = renderer.world.highest_solid(renderer.world.spawn.x.floor() as i32, renderer.world.spawn.z.floor() as i32) {
-                renderer.player.pos.y = h as f32 + 1.02;
-                renderer.player.spawn = renderer.player.pos;
             }
         }
         // restore saved mobs (MCR2); otherwise seed a few passive animals near spawn
@@ -617,13 +630,144 @@ impl Renderer {
             renderer.mobs.push(Mob::new(mobs::MobKind::Zombie, p + f * 4.5 + r * 2.1 + lift));
             renderer.debug = true;
         }
-        // MCR_VISIT=<biome|pyramid|tower> teleports the player above an example for visual checks
-        if let Ok(what) = std::env::var("MCR_VISIT") {
-            renderer.visit(&what);
-            renderer.debug = true;
+        // Normal launch: loading screen -> main menu. Debug/automation env vars skip the UI.
+        let auto_game = renderer.smoke_remaining.is_some()
+            || std::env::var("MCR_VISIT").is_ok()
+            || std::env::var("MCR_SHOWCASE").is_ok();
+        if auto_game {
+            if let Ok(what) = std::env::var("MCR_VISIT") {
+                renderer.visit(&what);
+                renderer.debug = true;
+            }
+            renderer.loading = None;
+            renderer.in_menu = false;
+            renderer.capture_cursor_inner();
+        } else {
+            renderer.release_cursor();
+            renderer.in_menu = false;
+            renderer.loading = Some(LoadingState { timer: 0.0, to_game: false });
         }
-        renderer.capture_cursor_inner();
         Ok(renderer)
+    }
+
+    /// Create a fresh world's player at a dry, open spawn column in chunk (0, 0).
+    fn fresh_player(world: &mut World) -> Player {
+        world.ensure_chunk(0, 0);
+        let mut best = (8.5f32, 80.0f32, 8.5f32);
+        'outer: for lz in 0..16 {
+            for lx in 0..16 {
+                let col = world.column_info(lx, lz);
+                if col.height > crate::world::SEA_LEVEL + 1 && col.height < 110 {
+                    let h = world.highest_solid(lx, lz).unwrap_or(col.height);
+                    // prefer a column with open air above (not inside a tree canopy)
+                    if world.get_block(lx, h + 1, lz) == AIR && world.get_block(lx, h + 2, lz) == AIR && world.get_block(lx + 1, h + 1, lz) == AIR {
+                        best = (lx as f32 + 0.5, h as f32 + 1.05, lz as f32 + 0.5);
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        world.spawn = Vec3::new(best.0, best.1, best.2);
+        let mut p = Player::new(world.spawn);
+        if let Some(h) = world.highest_solid(best.0 as i32, best.2 as i32) {
+            p.pos.y = h as f32 + 1.02;
+            p.spawn = p.pos;
+        }
+        p
+    }
+
+    // ---------------- menus & world lifecycle ----------------
+
+    fn enter_play(&mut self) {
+        self.loading = None;
+        self.in_menu = false;
+        self.inventory_open = false;
+        self.fade = 1.0;
+        self.capture_cursor_inner();
+    }
+
+    fn start_new_world(&mut self) {
+        self.world_id += 1;
+        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(777);
+        let mut world = World::new(seed);
+        let player = Self::fresh_player(&mut world);
+        self.world = world;
+        self.player = player;
+        self.mobs.clear();
+        self.gpu_chunks.clear();
+        self.gen_inflight.clear();
+        self.mesh_inflight.clear();
+        self.particles.clear();
+        self.breaking = None;
+        self.break_progress = 0.0;
+        self.inventory_open = false;
+        self.debug = false;
+        self.toast = None;
+        self.loaded_from_save = false;
+        let pcx = self.player.pos.x.div_euclid(16.0) as i32;
+        let pcz = self.player.pos.z.div_euclid(16.0) as i32;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                self.world.ensure_chunk(pcx + dx, pcz + dz);
+            }
+        }
+        let seed_mix = self.world.seed.wrapping_mul(2654435761) ^ 12345;
+        self.mob_rng = Rng::new(seed_mix as u64);
+        for _ in 0..3 {
+            mobs::try_spawn(&self.world, &mut self.mobs, self.player.pos, &mut self.mob_rng, true);
+        }
+        self.release_cursor();
+        self.in_menu = false;
+        self.loading = Some(LoadingState { timer: 0.0, to_game: true });
+        self.fade = 1.0;
+    }
+
+    fn save_and_to_menu(&mut self) {
+        self.save_game();
+        self.release_cursor();
+        self.inventory_open = false;
+        self.in_menu = true;
+        self.loading = None;
+        self.breaking = None;
+        self.break_progress = 0.0;
+        self.loaded_from_save = true;
+    }
+
+    fn activate_ui(&mut self, action: UiAction) {
+        match action {
+            UiAction::Play => self.enter_play(),
+            UiAction::NewWorld => self.start_new_world(),
+            UiAction::Quit => {
+                self.save_game();
+                std::process::exit(0);
+            }
+            UiAction::Resume => self.capture_cursor_inner(),
+            UiAction::SaveToMenu => self.save_and_to_menu(),
+        }
+    }
+
+    /// (target, loaded, meshed) chunk counts within the render distance around the player.
+    fn chunk_progress(&self) -> (usize, usize, usize) {
+        let pcx = self.player.pos.x.div_euclid(16.0) as i32;
+        let pcz = self.player.pos.z.div_euclid(16.0) as i32;
+        let r = RENDER_DISTANCE;
+        let (mut target, mut loaded, mut meshed) = (0usize, 0usize, 0usize);
+        for dz in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dz * dz > r * r + 1 {
+                    continue;
+                }
+                target += 1;
+                let key = (pcx + dx, pcz + dz);
+                if let Some(ch) = self.world.chunks.get(&key) {
+                    loaded += 1;
+                    if !ch.dirty && self.gpu_chunks.contains_key(&key) && !self.mesh_inflight.contains(&key) {
+                        meshed += 1;
+                    }
+                }
+            }
+        }
+        (target, loaded, meshed)
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -813,6 +957,17 @@ impl Renderer {
 
     pub fn on_key(&mut self, code: KeyCode, pressed: bool) {
         if pressed {
+            if self.loading.is_some() {
+                return;
+            }
+            if self.in_menu {
+                match code {
+                    KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => self.enter_play(),
+                    KeyCode::KeyN => self.start_new_world(),
+                    _ => {}
+                }
+                return;
+            }
             self.keys.insert(code);
             match code {
                 KeyCode::Escape => {
@@ -886,6 +1041,17 @@ impl Renderer {
     }
 
     pub fn on_mouse_button(&mut self, button: MouseButton, pressed: bool) {
+        if self.loading.is_some() {
+            return;
+        }
+        if self.in_menu {
+            if pressed && button == MouseButton::Left {
+                if let Some(action) = self.menu_hover {
+                    self.activate_ui(action);
+                }
+            }
+            return;
+        }
         if self.inventory_open {
             if pressed && button == MouseButton::Left {
                 if let Some(id) = self.hover_slot {
@@ -896,8 +1062,11 @@ impl Renderer {
             return;
         }
         if !self.playing {
-            if pressed {
-                self.capture_cursor_inner();
+            // pause menu: only buttons are clickable
+            if pressed && button == MouseButton::Left {
+                if let Some(action) = self.menu_hover {
+                    self.activate_ui(action);
+                }
             }
             return;
         }
@@ -939,8 +1108,8 @@ impl Renderer {
     }
 
     pub fn on_cursor_moved(&mut self, x: f32, y: f32) {
-        let scale = self.window.scale_factor() as f32;
-        self.cursor_pos = (x * scale, y * scale);
+        // winit reports cursor positions in physical pixels, same units as our UI layout
+        self.cursor_pos = (x, y);
     }
 
     // ---------------- per-frame update ----------------
@@ -972,7 +1141,24 @@ impl Renderer {
             }
         }
 
-        if self.playing && !self.inventory_open {
+        self.fade = (self.fade - dt * 1.8).max(0.0);
+        if self.loading.is_some() {
+            self.loading.as_mut().unwrap().timer += dt;
+            self.update_chunks();
+            let (target, loaded, meshed) = self.chunk_progress();
+            let ready = loaded >= target && meshed >= target;
+            let timer = self.loading.as_ref().unwrap().timer;
+            let to_game = self.loading.as_ref().unwrap().to_game;
+            if ready && timer >= 0.9 {
+                self.loading = None;
+                if to_game {
+                    self.enter_play();
+                } else {
+                    self.release_cursor();
+                    self.in_menu = true;
+                }
+            }
+        } else if self.playing && !self.inventory_open {
             self.world.time = (self.world.time + dt as f64).rem_euclid(DAY_LENGTH);
             let input = self.build_input();
             let Renderer { world, player, .. } = self;
@@ -1002,7 +1188,9 @@ impl Renderer {
             self.breaking = None;
             self.break_progress = 0.0;
         }
-        self.update_chunks();
+        if self.loading.is_none() {
+            self.update_chunks();
+        }
         self.render();
     }
 
@@ -1223,6 +1411,7 @@ impl Renderer {
             }
             self.gen_inflight.insert((cx, cz));
             self.pool.submit_gen(stream::GenJob {
+                world: self.world_id,
                 cx,
                 cz,
                 seed: self.world.seed,
@@ -1234,6 +1423,9 @@ impl Renderer {
         for _ in 0..10 {
             match self.pool.gen_rx.try_recv() {
                 Ok(res) => {
+                    if res.world != self.world_id {
+                        continue; // stale result from a previous world
+                    }
                     self.gen_inflight.remove(&(res.cx, res.cz));
                     if self.world.chunks.contains_key(&(res.cx, res.cz)) {
                         continue;
@@ -1277,13 +1469,16 @@ impl Renderer {
                 ch.dirty = false;
             }
             self.mesh_inflight.insert((cx, cz));
-            self.pool.submit_mesh(stream::MeshJob { cx, cz, local });
+            self.pool.submit_mesh(stream::MeshJob { world: self.world_id, cx, cz, local });
         }
 
         // 4) collect finished meshes and upload them to the GPU
         for _ in 0..6 {
             match self.pool.mesh_rx.try_recv() {
                 Ok(res) => {
+                    if res.world != self.world_id {
+                        continue; // stale result from a previous world
+                    }
                     self.mesh_inflight.remove(&(res.cx, res.cz));
                     if self.world.chunks.contains_key(&(res.cx, res.cz)) {
                         self.upload_mesh(res.cx, res.cz, res.mesh);
@@ -1350,13 +1545,26 @@ impl Renderer {
 
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
 
-        // camera
-        let right = self.player.right();
-        let bob_x = (self.player.walk_phase).sin() * 0.03 * self.player.view_bob;
-        let bob_y = (self.player.walk_phase * 2.0).sin().abs() * 0.035 * self.player.view_bob;
-        let eye = self.player.eye() + right * bob_x + Vec3::new(0.0, bob_y, 0.0);
-        let forward = self.player.forward();
-        let fov = 72.0f32.to_radians();
+        // camera: first-person while playing, slow cinematic orbit over the world in menus/loading
+        let cinematic = self.in_menu || self.loading.is_some();
+        let (eye, forward, fov) = if cinematic {
+            let center = self.player.pos;
+            let ang = self.tick * 0.045 + 0.6;
+            let radius = 36.0f32;
+            let eye = Vec3::new(
+                center.x + ang.cos() * radius,
+                center.y + 24.0 + (self.tick * 0.11).sin() * 2.0,
+                center.z + ang.sin() * radius,
+            );
+            let dir = (center + Vec3::new(0.0, 3.0, 0.0) - eye).normalize_or_zero();
+            (eye, dir, 64.0f32.to_radians())
+        } else {
+            let right = self.player.right();
+            let bob_x = (self.player.walk_phase).sin() * 0.03 * self.player.view_bob;
+            let bob_y = (self.player.walk_phase * 2.0).sin().abs() * 0.035 * self.player.view_bob;
+            let eye = self.player.eye() + right * bob_x + Vec3::new(0.0, bob_y, 0.0);
+            (eye, self.player.forward(), 72.0f32.to_radians())
+        };
         let proj = Mat4::perspective_rh(fov, self.aspect, 0.06, 800.0);
         let view_m = Mat4::look_to_rh(eye, forward, Vec3::Y);
         let view_proj = proj * view_m;
@@ -1367,7 +1575,8 @@ impl Renderer {
         let mut fog_color = fog_color_for(&sun_dir, daylight);
         let mut fog_start = (RENDER_DISTANCE as f32 * 16.0) * 0.62;
         let mut fog_end = (RENDER_DISTANCE as f32 * 16.0) as f32 - 2.0;
-        if self.player.head_in_water {
+        let underwater = !cinematic && self.player.head_in_water;
+        if underwater {
             fog_color = [0.06, 0.20, 0.42];
             fog_start = 0.0;
             fog_end = 24.0;
@@ -1382,9 +1591,9 @@ impl Renderer {
             params: [self.tick, fog_start, fog_end, daylight],
             screen: [w, h, 0.0, 0.0],
             fx: [
-                if self.player.head_in_water { 1.0 } else { 0.0 },
-                (self.player.damage_flash / 0.5).clamp(0.0, 1.0),
-                0.0,
+                if underwater { 1.0 } else { 0.0 },
+                if cinematic { 0.0 } else { (self.player.damage_flash / 0.5).clamp(0.0, 1.0) },
+                self.fade,
                 0.0,
             ],
         };
@@ -1392,7 +1601,7 @@ impl Renderer {
 
         // ---- lines: block outline + particles ----
         self.line_scratch.clear();
-        if self.playing && !self.inventory_open {
+        if self.playing && !self.inventory_open && !cinematic {
             let hit = self.world.raycast(self.player.eye(), self.player.forward(), 6.0);
             if let Some(h) = hit {
                 let e = 0.004f32;
@@ -1553,9 +1762,162 @@ impl Renderer {
         frame.present();
     }
 
+    fn ui_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, action: UiAction, u: f32, primary: bool) {
+        let (mx, my) = self.cursor_pos;
+        let hovered = mx >= x && mx <= x + w && my >= y && my <= y + h;
+        if hovered {
+            self.menu_hover = Some(action);
+        }
+        self.menu_buttons.push((x, y, w, h, action));
+        // drop shadow
+        self.hud.rect(x + 2.0 * u, y + 4.0 * u, w, h, rgba(0.0, 0.0, 0.0, 0.45));
+        let (fill, border) = if hovered {
+            (rgba(0.30, 0.50, 0.24, 0.96), rgba(1.0, 1.0, 1.0, 0.95))
+        } else if primary {
+            (rgba(0.15, 0.25, 0.14, 0.92), rgba(0.76, 0.90, 0.64, 0.70))
+        } else {
+            (rgba(0.09, 0.10, 0.12, 0.88), rgba(1.0, 1.0, 1.0, 0.30))
+        };
+        self.hud.rect(x, y, w, h, fill);
+        self.hud.frame(x, y, w, h, 2.0 * u, border);
+        // left accent bar
+        let accent = if hovered || primary { rgba(0.62, 0.85, 0.42, 0.95) } else { rgba(1.0, 1.0, 1.0, 0.22) };
+        self.hud.rect(x + 6.0 * u, y + 8.0 * u, 4.0 * u, h - 16.0 * u, accent);
+        let scale = 1.9 * u;
+        let ty = y + (h - 7.0 * scale) * 0.5;
+        self.hud.text_centered(x + w * 0.5 + 4.0 * u, ty, label, scale, rgba(1.0, 1.0, 1.0, 0.97));
+    }
+
+    /// Blocky extruded logo text (offset shadows + warm fill).
+    fn draw_logo(&mut self, cx: f32, y: f32, text: &str, scale: f32) {
+        let w = Hud::text_width(text, scale) - scale;
+        let x = cx - w * 0.5;
+        self.hud.text(x + scale * 0.55, y + scale * 0.60, text, scale, rgba(0.0, 0.0, 0.0, 0.50));
+        self.hud.text(x + scale * 0.28, y + scale * 0.30, text, scale, rgba(0.22, 0.13, 0.04, 0.92));
+        self.hud.text(x, y, text, scale, rgba(1.0, 0.94, 0.66, 1.0));
+    }
+
+    fn build_loading_hud(&mut self, w: f32, h: f32, u: f32) {
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.05, 0.62));
+        // dark gradient bands at the top and bottom edges
+        for i in 0..6 {
+            let a = 0.05 * (6 - i) as f32;
+            self.hud.rect(0.0, i as f32 * 16.0 * u, w, 16.0 * u, rgba(0.0, 0.0, 0.0, a));
+            self.hud.rect(0.0, h - (i as f32 + 1.0) * 16.0 * u, w, 16.0 * u, rgba(0.0, 0.0, 0.0, a));
+        }
+        let log_scale = 6.2 * u;
+        self.draw_logo(w * 0.5, h * 0.24, "MAINCRAFTRUST", log_scale);
+        self.hud.text_centered(w * 0.5, h * 0.24 + log_scale * 8.4, "RUST + WGPU VOXEL SANDBOX", 1.7 * u, rgba(0.88, 0.93, 1.0, 0.9));
+
+        let (target, loaded, meshed) = self.chunk_progress();
+        let progress = (((loaded + meshed) as f32) / ((target * 2).max(1)) as f32).clamp(0.0, 1.0);
+        let bw = 460.0 * u;
+        let bh = 16.0 * u;
+        let bx = w * 0.5 - bw * 0.5;
+        let by = h * 0.60;
+        self.hud.rect(bx - 4.0 * u, by - 4.0 * u, bw + 8.0 * u, bh + 8.0 * u, rgba(0.0, 0.0, 0.0, 0.55));
+        self.hud.frame(bx - 4.0 * u, by - 4.0 * u, bw + 8.0 * u, bh + 8.0 * u, 1.5 * u, rgba(1.0, 1.0, 1.0, 0.35));
+        self.hud.rect(bx, by, bw * progress, bh, rgba(0.48, 0.76, 0.33, 0.96));
+        self.hud.rect(bx, by, bw * progress, bh * 0.4, rgba(1.0, 1.0, 1.0, 0.16)); // gloss
+        let status = format!(
+            "GENERATING WORLD  {}%   CHUNKS {}/{}   MESHES {}/{}",
+            (progress * 100.0).round() as i32,
+            loaded,
+            target,
+            meshed,
+            target
+        );
+        self.hud.text_centered(w * 0.5, by - 30.0 * u, &status, 1.4 * u, rgba(1.0, 1.0, 1.0, 0.92));
+        let tip = LOADING_TIPS[((self.tick / 3.0) as usize) % LOADING_TIPS.len()];
+        self.hud.text_centered(w * 0.5, by + 38.0 * u, tip, 1.35 * u, rgba(1.0, 0.88, 0.45, 0.92));
+        self.hud.text_centered(w * 0.5, h - 30.0 * u, "V0.2  -  MAIN CRAFTRUST", 1.1 * u, rgba(0.62, 0.66, 0.72, 0.85));
+    }
+
+    fn build_menu_hud(&mut self, w: f32, h: f32, u: f32) {
+        // tint + darker bands for readability
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.06, 0.24));
+        for i in 0..8 {
+            let a = 0.042 * (8 - i) as f32;
+            self.hud.rect(0.0, i as f32 * 14.0 * u, w, 14.0 * u, rgba(0.0, 0.0, 0.0, a));
+        }
+        self.hud.rect(0.0, h * 0.58, w, h * 0.42, rgba(0.0, 0.0, 0.0, 0.26));
+
+        let log_scale = 6.8 * u;
+        self.draw_logo(w * 0.5, h * 0.10, "MAINCRAFTRUST", log_scale);
+        self.hud.text_centered(w * 0.5, h * 0.10 + log_scale * 8.4, "RUST + WGPU VOXEL SANDBOX", 1.7 * u, rgba(0.88, 0.93, 1.0, 0.9));
+        // splash text
+        let splashes = ["12 BIOMES!", "NOW WITH WATER FLOW!", "60 FPS VOXELS!", "MOBS INCLUDED!", "100% PROCEDURAL!"];
+        let sp = splashes[((self.tick * 0.6) as usize) % splashes.len()];
+        self.hud.text_centered(w * 0.5, h * 0.10 + log_scale * 10.4, sp, 1.45 * u, rgba(1.0, 0.86, 0.30, 0.95));
+
+        let bw = 320.0 * u;
+        let bh = 46.0 * u;
+        let gap = 12.0 * u;
+        let bx = w * 0.5 - bw * 0.5;
+        let mut by = h * 0.43;
+        let info = if self.loaded_from_save {
+            format!("SAVED WORLD  -  SEED {}  -  {} MOBS", self.world.seed, self.mobs.len())
+        } else {
+            format!("FRESH WORLD  -  SEED {}", self.world.seed)
+        };
+        self.hud.text_centered(w * 0.5, by - 22.0 * u, &info, 1.2 * u, rgba(0.86, 0.90, 0.96, 0.78));
+        self.ui_button(bx, by, bw, bh, "PLAY", UiAction::Play, u, true);
+        by += bh + gap;
+        self.ui_button(bx, by, bw, bh, "NEW WORLD", UiAction::NewWorld, u, false);
+        by += bh + gap;
+        self.ui_button(bx, by, bw, bh, "QUIT", UiAction::Quit, u, false);
+
+        self.hud.text_centered(
+            w * 0.5,
+            h - 50.0 * u,
+            "WASD MOVE  -  SPACE JUMP  -  SHIFT SNEAK  -  LMB BREAK  -  RMB PLACE  -  E INVENTORY  -  ESC PAUSE",
+            1.15 * u,
+            rgba(0.88, 0.92, 0.97, 0.85),
+        );
+        self.hud.text_centered(w * 0.5, h - 28.0 * u, "V0.2  -  ENTER: PLAY  -  N: NEW WORLD", 1.1 * u, rgba(0.70, 0.74, 0.80, 0.80));
+    }
+
+    fn build_pause_hud(&mut self, w: f32, h: f32, u: f32) {
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.05, 0.55));
+        self.draw_logo(w * 0.5, h * 0.14, "PAUSED", 4.6 * u);
+        let bw = 340.0 * u;
+        let bh = 46.0 * u;
+        let gap = 12.0 * u;
+        let bx = w * 0.5 - bw * 0.5;
+        let mut by = h * 0.36;
+        self.ui_button(bx, by, bw, bh, "RESUME", UiAction::Resume, u, true);
+        by += bh + gap;
+        self.ui_button(bx, by, bw, bh, "SAVE & QUIT TO MENU", UiAction::SaveToMenu, u, false);
+        by += bh + gap;
+        self.ui_button(bx, by, bw, bh, "QUIT GAME", UiAction::Quit, u, false);
+        let lines = [
+            "WASD MOVE   SPACE JUMP   DOUBLE SPACE / F FLY   SHIFT SNEAK   CTRL SPRINT   C FLY DOWN",
+            "LMB BREAK   RMB PLACE   MMB PICK BLOCK   E INVENTORY   1-9 / WHEEL HOTBAR   F3 DEBUG",
+            "ESC RESUME   WORLD IS SAVED AUTOMATICALLY",
+        ];
+        for (i, line) in lines.iter().enumerate() {
+            self.hud.text_centered(w * 0.5, by + bh + 26.0 * u + i as f32 * 20.0 * u, line, 1.2 * u, rgba(0.86, 0.88, 0.92, 0.95));
+        }
+        self.hud.text_centered(w * 0.5, h - 30.0 * u, "V0.2  -  RUST + WGPU", 1.1 * u, rgba(0.6, 0.62, 0.68, 0.8));
+    }
+
     fn build_hud(&mut self, w: f32, h: f32) {
         let u = (h / 720.0).clamp(0.55, 3.0);
         self.hud.begin(w, h);
+        self.menu_buttons.clear();
+        self.menu_hover = None;
+        if self.loading.is_some() {
+            self.build_loading_hud(w, h, u);
+            return;
+        }
+        if self.in_menu {
+            self.build_menu_hud(w, h, u);
+            return;
+        }
+        if !self.playing && !self.inventory_open {
+            self.build_pause_hud(w, h, u);
+            return;
+        }
         let white = rgba(1.0, 1.0, 1.0, 1.0);
 
         // (underwater tint and damage flash are now handled by the post-processing shader)
@@ -1658,22 +2020,6 @@ impl Renderer {
                 format!("{}   -   CLICK TO PUT IN HOTBAR SLOT {}", hovered_name, self.player.selected + 1)
             };
             self.hud.text_centered(w * 0.5, hint_y, &line, 1.25 * u, rgba(1.0, 1.0, 1.0, 0.9));
-        }
-
-        // pause overlay
-        if !self.playing && !self.inventory_open {
-            self.hud.rect(0.0, 0.0, w, h, rgba(0.0, 0.0, 0.0, 0.42));
-            self.hud.text_centered(w * 0.5, h * 0.34, "MAINCRAFTRUST", 4.2 * u, rgba(1.0, 0.95, 0.8, 1.0));
-            self.hud.text_centered(w * 0.5, h * 0.34 + 52.0 * u, "CLICK TO PLAY", 2.0 * u, rgba(0.85, 0.95, 1.0, 1.0));
-            let lines = [
-                "WASD MOVE   SPACE JUMP   DOUBLE SPACE / F FLY   SHIFT SNEAK   CTRL SPRINT   C FLY DOWN",
-                "LMB BREAK   RMB PLACE   MMB PICK BLOCK   E INVENTORY   1-9 / WHEEL HOTBAR   F3 DEBUG",
-                "ESC PAUSE   WORLD IS SAVED AUTOMATICALLY",
-            ];
-            for (i, line) in lines.iter().enumerate() {
-                self.hud.text_centered(w * 0.5, h * 0.34 + 104.0 * u + i as f32 * 20.0 * u, line, 1.25 * u, rgba(0.86, 0.88, 0.92, 1.0));
-            }
-            self.hud.text_centered(w * 0.5, h - 34.0 * u, "V0.1  -  RUST + WGPU", 1.1 * u, rgba(0.6, 0.62, 0.68, 0.8));
         }
 
         // debug overlay

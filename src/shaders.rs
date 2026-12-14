@@ -403,6 +403,8 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     // damage pulse from the edges
     let dmg = g.fx.y;
     col = mix(col, vec3<f32>(0.62, 0.04, 0.04), dmg * 0.45 * smoothstep(0.25, 0.9, length(d) * 1.35));
+    // fade-in from black (entering gameplay, new world)
+    col = mix(col, vec3<f32>(0.0), clamp(g.fx.z, 0.0, 1.0));
     // fine film grain
     let n = hash21(i.clip.xy + vec2<f32>(fract(t * 7.0) * 113.0, fract(t * 3.0) * 57.0));
     col += vec3<f32>((n - 0.5) * 0.018);

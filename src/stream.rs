@@ -9,6 +9,7 @@ use crate::mesh::{self, MeshData};
 use crate::world::{Chunk, World};
 
 pub struct GenJob {
+    pub world: u64,
     pub cx: i32,
     pub cz: i32,
     pub seed: u32,
@@ -16,18 +17,21 @@ pub struct GenJob {
 }
 
 pub struct GenResult {
+    pub world: u64,
     pub cx: i32,
     pub cz: i32,
     pub chunk: Chunk,
 }
 
 pub struct MeshJob {
+    pub world: u64,
     pub cx: i32,
     pub cz: i32,
     pub local: Vec<u8>,
 }
 
 pub struct MeshResult {
+    pub world: u64,
     pub cx: i32,
     pub cz: i32,
     pub mesh: MeshData,
@@ -51,7 +55,7 @@ impl WorkerPool {
             .spawn(move || {
                 while let Ok(job) = gen_job_rx.recv() {
                     let chunk = World::generate_chunk_standalone(job.seed, job.cx, job.cz, job.edits.as_ref());
-                    if gen_res_tx.send(GenResult { cx: job.cx, cz: job.cz, chunk }).is_err() {
+                    if gen_res_tx.send(GenResult { world: job.world, cx: job.cx, cz: job.cz, chunk }).is_err() {
                         break;
                     }
                 }
@@ -65,7 +69,7 @@ impl WorkerPool {
             .spawn(move || {
                 while let Ok(job) = mesh_job_rx.recv() {
                     let m = mesh::build_chunk_mesh_from_padded(job.cx, job.cz, &job.local);
-                    if mesh_res_tx.send(MeshResult { cx: job.cx, cz: job.cz, mesh: m }).is_err() {
+                    if mesh_res_tx.send(MeshResult { world: job.world, cx: job.cx, cz: job.cz, mesh: m }).is_err() {
                         break;
                     }
                 }
@@ -105,14 +109,14 @@ mod tests {
         let sync_blocks = w.chunks[&(2, -1)].blocks.clone();
 
         let pool = WorkerPool::new();
-        pool.submit_gen(GenJob { cx: 2, cz: -1, seed, edits: None });
+        pool.submit_gen(GenJob { world: 0, cx: 2, cz: -1, seed, edits: None });
         let gen = pool.gen_rx.recv_timeout(Duration::from_secs(30)).expect("gen result");
         assert_eq!((gen.cx, gen.cz), (2, -1));
         assert_eq!(gen.chunk.blocks, sync_blocks, "background generation must match synchronous generation");
 
         let snapshot = w.padded_snapshot(2, -1);
         let sync_mesh = build_chunk_mesh_from_padded(2, -1, &snapshot);
-        pool.submit_mesh(MeshJob { cx: 2, cz: -1, local: snapshot });
+        pool.submit_mesh(MeshJob { world: 0, cx: 2, cz: -1, local: snapshot });
         let mr = pool.mesh_rx.recv_timeout(Duration::from_secs(30)).expect("mesh result");
         assert_eq!((mr.cx, mr.cz), (2, -1));
         assert_eq!(mr.mesh.opaque_v.len(), sync_mesh.opaque_v.len());
@@ -125,7 +129,7 @@ mod tests {
         let seed = 99;
         let edits: HashMap<u16, u8> = HashMap::from([(crate::world::chunk_idx(3, 90, 4) as u16, crate::block::BRICKS)]);
         let pool = WorkerPool::new();
-        pool.submit_gen(GenJob { cx: 0, cz: 0, seed, edits: Some(edits) });
+        pool.submit_gen(GenJob { world: 0, cx: 0, cz: 0, seed, edits: Some(edits) });
         let gen = pool.gen_rx.recv_timeout(Duration::from_secs(30)).expect("gen result");
         assert_eq!(gen.chunk.blocks[crate::world::chunk_idx(3, 90, 4)], crate::block::BRICKS);
     }
