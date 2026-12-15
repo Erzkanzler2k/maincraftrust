@@ -40,6 +40,7 @@ struct Globals {
     params: [f32; 4],
     screen: [f32; 4],
     fx: [f32; 4],
+    shadow_vp: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -53,6 +54,8 @@ struct GpuMesh {
     vb: wgpu::Buffer,
     ib: wgpu::Buffer,
     count: u32,
+    /// number of leading indices that cast sun shadows (solid cubes only)
+    shadow_count: u32,
 }
 
 #[derive(Default)]
@@ -159,6 +162,12 @@ pub struct Renderer {
     model_ib: wgpu::Buffer,
     model_verts: Vec<Vertex>,
     model_indices: Vec<u32>,
+    /// sun shadow map resources
+    shadow_view: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
+    shadow_globals_buf: wgpu::Buffer,
+    shadow_bind_group: wgpu::BindGroup,
+    shadow_pipeline: wgpu::RenderPipeline,
     sample_count: u32,
 
     line_buf: wgpu::Buffer,
@@ -394,8 +403,38 @@ impl Renderer {
             ..Default::default()
         });
 
+        // ---- sun shadow map (2048x2048 depth, compared in the terrain shader with 3x3 PCF) ----
+        let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow_map"),
+            size: wgpu::Extent3d { width: 2048, height: 2048, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_tex.create_view(&Default::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+
         let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow_globals"),
             size: std::mem::size_of::<Globals>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -421,6 +460,18 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -430,7 +481,30 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 0, resource: globals_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&shadow_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&shadow_sampler) },
             ],
+        });
+        // the shadow pass only needs the shadow camera uniform: it must NOT bind the shadow map itself
+        // (a texture cannot be both a depth attachment and a bound resource in the same pass)
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow_layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            }],
+        });
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow_bind_group"),
+            layout: &shadow_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: shadow_globals_buf.as_entire_binding() }],
+        });
+        let shadow_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow_pipeline_layout"),
+            bind_group_layouts: &[&shadow_layout],
+            push_constant_ranges: &[],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pipeline_layout"),
@@ -539,6 +613,38 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
+        // depth-only pipeline for the sun shadow map pass (no fragment shader, slope-scaled bias)
+        let shadow_buffers = vec![vertex_layout.clone()];
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow"),
+            layout: Some(&shadow_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &terrain_mod,
+                entry_point: Some("vs_terrain"),
+                compilation_options: Default::default(),
+                buffers: &shadow_buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Back),
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+            }),
+            multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
+            fragment: None,
+            multiview: None,
+            cache: None,
+        });
         // single-sample copy of the terrain pipeline for the inventory character preview
         let model_pipeline = make_pipeline(
             &device, &pipeline_layout, &terrain_mod, "vs_terrain", "fs_opaque", Some(vertex_layout),
@@ -582,6 +688,8 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 0, resource: model_globals_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&shadow_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&shadow_sampler) },
             ],
         });
         let model_depth_view = create_model_depth(&device, &config);
@@ -667,6 +775,11 @@ impl Renderer {
             model_ib,
             model_verts: Vec::with_capacity(256),
             model_indices: Vec::with_capacity(384),
+            shadow_view,
+            shadow_sampler,
+            shadow_globals_buf,
+            shadow_bind_group,
+            shadow_pipeline,
             sample_count,
             line_buf,
             hud_buf,
@@ -2476,7 +2589,7 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&data.opaque_i),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            Some(GpuMesh { vb, ib, count: data.opaque_i.len() as u32 })
+            Some(GpuMesh { vb, ib, count: data.opaque_i.len() as u32, shadow_count: data.shadow_i.min(data.opaque_i.len() as u32) })
         };
         entry.water = if data.water_i.is_empty() {
             None
@@ -2491,7 +2604,7 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&data.water_i),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            Some(GpuMesh { vb, ib, count: data.water_i.len() as u32 })
+            Some(GpuMesh { vb, ib, count: data.water_i.len() as u32, shadow_count: 0 })
         };
     }
 
@@ -2546,6 +2659,19 @@ impl Renderer {
 
         let sun_dir = self.world.sun_dir();
         let daylight = self.world.daylight();
+        let shadow_vp = {
+            let ldir = sun_dir.normalize_or_zero();
+            if ldir.y > 0.03 {
+                let c = Vec3::new(self.player.pos.x.floor(), self.player.pos.y.floor(), self.player.pos.z.floor());
+                let up = if ldir.y.abs() > 0.98 { Vec3::Z } else { Vec3::Y };
+                let eye_l = c + ldir * 100.0;
+                let lv = Mat4::look_to_rh(eye_l, -ldir, up);
+                let lp = Mat4::orthographic_rh(-56.0, 56.0, -56.0, 56.0, 20.0, 220.0);
+                lp * lv
+            } else {
+                Mat4::IDENTITY
+            }
+        };
         let mut fog_color = fog_color_for(&sun_dir, daylight);
         let mut fog_start = (RENDER_DISTANCE as f32 * 16.0) * 0.62;
         let mut fog_end = (RENDER_DISTANCE as f32 * 16.0) as f32 - 2.0;
@@ -2568,10 +2694,24 @@ impl Renderer {
                 if underwater { 1.0 } else { 0.0 },
                 if cinematic { 0.0 } else { (self.player.damage_flash / 0.5).clamp(0.0, 1.0) },
                 self.fade,
-                0.0,
+                1.0, // shadow map enabled
             ],
+            shadow_vp: shadow_vp.to_cols_array_2d(),
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
+        // sun shadow camera: orthographic box around the player, snapped to whole blocks to avoid shimmer
+        let sg = Globals {
+            view_proj: shadow_vp.to_cols_array_2d(),
+            inv_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+            cam_pos: [0.0; 4],
+            sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
+            fog_color: [0.0; 4],
+            params: [self.tick, 0.0, 0.0, daylight],
+            screen: [w, h, 0.0, 0.0],
+            fx: [0.0; 4],
+            shadow_vp: shadow_vp.to_cols_array_2d(),
+        };
+        self.queue.write_buffer(&self.shadow_globals_buf, 0, bytemuck::bytes_of(&sg));
 
         // ---- lines: block outline + particles ----
         self.line_scratch.clear();
@@ -2641,6 +2781,38 @@ impl Renderer {
 
         // ---- render pass ----
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        // sun shadow map pass: solid cubes of chunks + mobs/item cubes (depth only)
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow_pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            if sun_dir.y > 0.03 {
+                pass.set_pipeline(&self.shadow_pipeline);
+                pass.set_bind_group(0, &self.shadow_bind_group, &[]);
+                for g in self.gpu_chunks.values() {
+                    if let Some(m) = &g.opaque {
+                        if m.shadow_count > 0 {
+                            pass.set_vertex_buffer(0, m.vb.slice(..));
+                            pass.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(0..m.shadow_count, 0, 0..1);
+                        }
+                    }
+                }
+                if mob_i_n > 0 {
+                    pass.set_vertex_buffer(0, self.mob_vb.slice(..));
+                    pass.set_index_buffer(self.mob_ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mob_i_n as u32, 0, 0..1);
+                }
+            }
+        }
         {
             // the scene renders into an offscreen texture; post-processing writes the swapchain
             let (color_view, resolve_target) = match &self.scene_msaa_view {
@@ -2742,6 +2914,7 @@ impl Renderer {
                         params: [self.tick, 1000.0, 2000.0, 1.0],
                         screen: [w, h, 0.0, 0.0],
                         fx: [0.0; 4],
+                        shadow_vp: [[0.0; 4]; 4],
                     };
                     self.queue.write_buffer(&self.model_globals_buf, 0, bytemuck::bytes_of(&mg));
                     {

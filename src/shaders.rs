@@ -9,11 +9,14 @@ struct Globals {
     fog_color: vec4<f32>,
     params: vec4<f32>, // time, fog_start, fog_end, daylight
     screen: vec4<f32>,
-    fx: vec4<f32>,     // underwater, damage flash, 0, 0
+    fx: vec4<f32>,     // underwater, damage flash, fade, shadow enabled
+    shadow_vp: mat4x4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var atlas_sampler: sampler;
+@group(0) @binding(3) var shadow_map: texture_depth_2d;
+@group(0) @binding(4) var shadow_sampler: sampler_comparison;
 "#;
 
 pub const TERRAIN_WGSL: &str = r#"
@@ -82,6 +85,30 @@ fn cloud_fbm(p: vec2<f32>) -> f32 {
     return s;
 }
 
+/// 3x3 PCF lookup in the sun shadow map. Returns 1.0 in sunlight, 0.0 in shadow.
+fn sun_shadow(world: vec3<f32>, bias_world: f32) -> f32 {
+    if (g.fx.w < 0.5 || g.sun_dir.y < 0.03) {
+        return 1.0;
+    }
+    let sp = g.shadow_vp * vec4<f32>(world + vec3<f32>(0.0, bias_world, 0.0), 1.0);
+    let ndc = sp.xyz / sp.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.004 || uv.x > 0.996 || uv.y < 0.004 || uv.y > 0.996 || ndc.z > 0.999) {
+        return 1.0;
+    }
+    let texel = 1.0 / 2048.0;
+    let depth = ndc.z - 0.0012;
+    var lit = 0.0;
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(f32(dx), f32(dy)) * texel, depth);
+        }
+    }
+    lit = lit / 9.0;
+    let fade = smoothstep(0.03, 0.18, g.sun_dir.y);
+    return mix(1.0, lit, fade);
+}
+
 @fragment
 fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     let c = textureSample(atlas, atlas_sampler, i.uv);
@@ -93,6 +120,10 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     let amb = 0.2 + 0.8 * daylight;
     var col = c.rgb * (i.light * amb + 0.035);
 
+    // sun shadow map: soft PCF shadows from terrain, trees, structures and mobs
+    let sh = sun_shadow(i.world, 0.055);
+    col *= mix(0.42, 1.0, sh);
+
     // warm sunrise / sunset light on lit faces
     let sun_y = g.sun_dir.y;
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
@@ -101,8 +132,8 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
 
     // drifting cloud shadows that follow the sky clouds
     let n = cloud_fbm((i.world.xz + vec2<f32>(t * 1.4, t * 0.5)) * 0.006);
-    let shadow = smoothstep(0.48, 0.68, n);
-    col *= mix(1.0, mix(1.0, 0.66, shadow), daylight);
+    let cloud_shadow = smoothstep(0.48, 0.68, n);
+    col *= mix(1.0, mix(1.0, 0.66, cloud_shadow), daylight * sh);
 
     let d = distance(i.world, g.cam_pos.xyz);
     col = mix(col, g.fog_color.rgb, fog_amount(d));
@@ -128,6 +159,9 @@ fn fs_water(i: VOut) -> @location(0) vec4<f32> {
     let lit = vec3<f32>(0.13, 0.42, 0.72);
     var col = mix(deep, lit, smoothstep(0.15, 0.95, wave * 0.75 + 0.2 * daylight));
     col *= 0.25 + 0.85 * daylight;
+    // sun shadows also fall on the water surface
+    let wsh = sun_shadow(i.world, 0.04);
+    col *= mix(0.55, 1.0, wsh);
 
     // view dependent sky reflection
     let view = normalize(g.cam_pos.xyz - i.world);
@@ -143,7 +177,7 @@ fn fs_water(i: VOut) -> @location(0) vec4<f32> {
     // perturbed normal for sun glints
     let n = normalize(vec3<f32>(r1 * 0.3 + r2 * 0.12, 1.0, r2 * 0.3 - r1 * 0.12));
     let h = normalize(normalize(g.sun_dir.xyz) + view);
-    let spec = pow(max(dot(n, h), 0.0), 90.0) * 1.4 * daylight;
+    let spec = pow(max(dot(n, h), 0.0), 90.0) * 1.4 * daylight * wsh;
     col += vec3<f32>(1.0, 0.94, 0.82) * spec;
     let glint = smoothstep(0.74, 1.0, ripple) * (0.04 + 0.08 * daylight);
     col += vec3<f32>(0.72, 0.86, 1.0) * glint;
@@ -391,19 +425,19 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     if (underwater > 0.5) {
         col = mix(col, col * vec3<f32>(0.55, 0.86, 1.15) + vec3<f32>(0.0, 0.02, 0.07), 0.7);
     }
-    // bloom: gather bright pixels (sky, sun, highlights) in two rings around the fragment
+    // bloom: gather bright pixels (sky, sun, highlights) in three rings around the fragment
     let texel = vec2<f32>(1.0 / max(g.screen.x, 1.0), 1.0 / max(g.screen.y, 1.0));
     var bloom = vec3<f32>(0.0);
-    for (var k = 0; k < 8; k = k + 1) {
-        let a = f32(k) * 0.785398 + 0.3;
-        let rad = select(3.0, 7.0, (k & 1) == 1);
+    for (var k = 0; k < 12; k = k + 1) {
+        let a = f32(k) * 0.523599 + 0.3;
+        let rad = 2.5 + f32(k % 3) * 3.5;
         let o = vec2<f32>(cos(a), sin(a)) * rad * texel * 1.6;
         let s = textureSample(scene_tex, scene_sampler, uv + o).rgb;
         let lum = max(s.r, max(s.g, s.b));
-        bloom += s * smoothstep(0.58, 0.95, lum);
+        bloom += s * smoothstep(0.56, 0.94, lum);
     }
-    bloom /= 8.0;
-    col = min(col + bloom * 0.42, vec3<f32>(1.0));
+    bloom /= 12.0;
+    col = min(col + bloom * 0.5, vec3<f32>(1.0));
     // unsharp mask for crisper pixels
     let blur = (textureSample(scene_tex, scene_sampler, uv + vec2<f32>(texel.x, 0.0)).rgb
         + textureSample(scene_tex, scene_sampler, uv - vec2<f32>(texel.x, 0.0)).rgb
@@ -416,6 +450,9 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     col = clamp((col - vec3<f32>(0.5)) * 1.05 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
     // warm days, cool nights
     col *= mix(vec3<f32>(0.93, 0.97, 1.07), vec3<f32>(1.03, 1.0, 0.96), g.params.w);
+    // gentle filmic tonemap (ACES fit) for richer highlights and contrast
+    let film = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+    col = mix(col, film, 0.52);
     // vignette
     let v = smoothstep(1.02, 0.38, length(d * vec2<f32>(1.08, 1.0)));
     col *= mix(0.70, 1.0, v);

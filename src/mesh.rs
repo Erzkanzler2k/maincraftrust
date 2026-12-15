@@ -21,6 +21,8 @@ pub struct Vertex {
 pub struct MeshData {
     pub opaque_v: Vec<Vertex>,
     pub opaque_i: Vec<u32>,
+    /// indices at the start of `opaque_i` that cast sun shadows (solid cubes; plants & glass come after)
+    pub shadow_i: u32,
     pub water_v: Vec<Vertex>,
     pub water_i: Vec<u32>,
 }
@@ -141,6 +143,11 @@ pub fn build_chunk_mesh_from_neighbors(cx: i32, cz: i32, neighbors: &[Option<Vec
 /// Pure function: safe to run on worker threads.
 pub fn build_chunk_mesh_from_padded(cx: i32, cz: i32, local: &[u8]) -> MeshData {
     let mut mesh = MeshData::default();
+    // plants and glass are collected separately so they can be appended after the shadow casters
+    let mut plant_v: Vec<Vertex> = Vec::new();
+    let mut plant_i: Vec<u32> = Vec::new();
+    let mut glass_v: Vec<Vertex> = Vec::new();
+    let mut glass_i: Vec<u32> = Vec::new();
     for y in 0..WORLD_HEIGHT as i32 {
         for lz in 0..CHUNK_SIZE as i32 {
             for lx in 0..CHUNK_SIZE as i32 {
@@ -155,7 +162,7 @@ pub fn build_chunk_mesh_from_padded(cx: i32, cz: i32, local: &[u8]) -> MeshData 
                 let kind = def(id).kind;
 
                 if kind == BlockKind::Plant {
-                    emit_plant(&mut mesh, id, wx, y, wz);
+                    emit_plant(&mut plant_v, &mut plant_i, id, wx, y, wz);
                     continue;
                 }
                 if kind != BlockKind::Cube && kind != BlockKind::Liquid {
@@ -239,6 +246,8 @@ pub fn build_chunk_mesh_from_padded(cx: i32, cz: i32, local: &[u8]) -> MeshData 
                     }
                     let (vl, il) = if is_water {
                         (&mut mesh.water_v, &mut mesh.water_i)
+                    } else if id == GLASS {
+                        (&mut glass_v, &mut glass_i)
                     } else {
                         (&mut mesh.opaque_v, &mut mesh.opaque_i)
                     };
@@ -254,6 +263,15 @@ pub fn build_chunk_mesh_from_padded(cx: i32, cz: i32, local: &[u8]) -> MeshData 
             }
         }
     }
+    // solid cubes first (shadow casters), then plants and glass
+    mesh.shadow_i = mesh.opaque_i.len() as u32;
+    let mut append = |src_v: &[Vertex], src_i: &[u32]| {
+        let base = mesh.opaque_v.len() as u32;
+        mesh.opaque_v.extend_from_slice(src_v);
+        mesh.opaque_i.extend(src_i.iter().map(|x| x + base));
+    };
+    append(&plant_v, &plant_i);
+    append(&glass_v, &glass_i);
     mesh
 }
 
@@ -262,7 +280,7 @@ fn dv_axis(axis: usize) -> usize {
     axis
 }
 
-fn emit_plant(mesh: &mut MeshData, id: u8, wx: i32, y: i32, wz: i32) {
+fn emit_plant(out_v: &mut Vec<Vertex>, out_i: &mut Vec<u32>, id: u8, wx: i32, y: i32, wz: i32) {
     let tile = def(id).side;
     let h = hash3(wx, y, wz, 555);
     let ox = (frand01(h & 0xffff) - 0.5) * 0.2;
@@ -280,9 +298,9 @@ fn emit_plant(mesh: &mut MeshData, id: u8, wx: i32, y: i32, wz: i32) {
     let uvs = SIDE_UV;
     for (pi, p) in planes.iter().enumerate() {
         let pts = [p.0, p.1, p.2, p.3];
-        let start = mesh.opaque_v.len() as u32;
+        let start = out_v.len() as u32;
         for k in 0..4 {
-            mesh.opaque_v.push(Vertex {
+            out_v.push(Vertex {
                 pos: pts[k],
                 uv: tile_uv(tile, uvs[k][0], uvs[k][1]),
                 light: if k == 0 || k == 3 { 0.72 } else { 0.92 },
@@ -291,11 +309,11 @@ fn emit_plant(mesh: &mut MeshData, id: u8, wx: i32, y: i32, wz: i32) {
             });
         }
         if pi == 0 {
-            mesh.opaque_i.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
-            mesh.opaque_i.extend_from_slice(&[start, start + 2, start + 1, start, start + 3, start + 2]);
+            out_i.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+            out_i.extend_from_slice(&[start, start + 2, start + 1, start, start + 3, start + 2]);
         } else {
-            mesh.opaque_i.extend_from_slice(&[start, start + 2, start + 1, start, start + 3, start + 2]);
-            mesh.opaque_i.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+            out_i.extend_from_slice(&[start, start + 2, start + 1, start, start + 3, start + 2]);
+            out_i.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
         }
     }
 }
