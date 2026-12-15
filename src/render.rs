@@ -1283,15 +1283,31 @@ impl Renderer {
 
     // ---------------- inventory, modes, items ----------------
 
+    /// Loot table of a generated chest depends on where it stands: ocean -> sunken-ship /
+    /// treasure, jungle surface -> temple treasure, forest/taiga surface -> outpost cache,
+    /// deep underground -> dungeon/mineshaft loot, everything else -> village pantry.
+    fn generated_chest_loot_at(&self, pos: (i32, i32, i32)) -> items::ChestState {
+        use crate::world::Biome::*;
+        let seed = self.world.seed;
+        let biome = self.world.column_info(pos.0, pos.2).biome;
+        match biome {
+            Ocean if pos.1 >= 48 => items::treasure_chest_loot(seed, pos.0, pos.1, pos.2),
+            Jungle if pos.1 >= 48 => items::treasure_chest_loot(seed, pos.0, pos.1, pos.2),
+            Forest | Taiga if pos.1 >= 48 => items::underground_chest_loot(seed, pos.0, pos.1, pos.2),
+            _ if pos.1 < 48 => items::underground_chest_loot(seed, pos.0, pos.1, pos.2),
+            _ => items::village_chest_loot(seed, pos.0, pos.1, pos.2),
+        }
+    }
+
     fn open_inventory(&mut self, ui: InvUi) {
         if let InvUi::Furnace(pos) = ui {
             self.world.furnaces.entry(pos).or_default();
         }
         if let InvUi::Chest(pos) = ui {
-            // generated village chests roll their loot once, on first open; from then on the
-            // contents live in world.chests and are saved with the world
+            // generated chests roll their loot once, on first open; from then on the contents
+            // live in world.chests and are saved with the world
             if !self.world.chests.contains_key(&pos) {
-                let loot = items::generated_chest_loot(self.world.seed, pos.0, pos.1, pos.2);
+                let loot = self.generated_chest_loot_at(pos);
                 self.world.chests.insert(pos, loot);
             }
         }
@@ -1939,6 +1955,42 @@ impl Renderer {
             }
         } else if what == "cave" {
             target = self.find_cave_view();
+        } else if what == "temple" {
+            't: for rz in -16..=16 {
+                for rx in -16..=16 {
+                    if let Some((vx, vz)) = self.world.temple_site(rx, rz) {
+                        target = Some((vx, self.world.column_info(vx, vz).height, vz));
+                        break 't;
+                    }
+                }
+            }
+        } else if what == "igloo" {
+            'i: for rz in -16..=16 {
+                for rx in -16..=16 {
+                    if let Some((vx, vz)) = self.world.igloo_site(rx, rz) {
+                        target = Some((vx, self.world.column_info(vx, vz).height, vz));
+                        break 'i;
+                    }
+                }
+            }
+        } else if what == "outpost" {
+            'o: for rz in -16..=16 {
+                for rx in -16..=16 {
+                    if let Some((vx, vz)) = self.world.outpost_site(rx, rz) {
+                        target = Some((vx, self.world.column_info(vx, vz).height, vz));
+                        break 'o;
+                    }
+                }
+            }
+        } else if what == "shipwreck" {
+            's: for rz in -16..=16 {
+                for rx in -16..=16 {
+                    if let Some((sx, sy, sz)) = self.world.shipwreck_site(rx, rz) {
+                        target = Some((sx, sy, sz));
+                        break 's;
+                    }
+                }
+            }
         } else if let Some(biome) = want {
             let mut fallback: Option<(i32, i32, i32)> = None;
             'scan: for z in (-4200..=4200).step_by(20) {
@@ -2026,6 +2078,23 @@ impl Renderer {
             self.player.pos = Vec3::new(tx as f32 + 1.5, ty as f32, tz as f32 + 1.5);
             self.player.yaw = -std::f32::consts::FRAC_PI_2;
             self.player.pitch = 0.0;
+        } else if what == "temple" {
+            self.player.pos = Vec3::new(tx as f32 + 0.5, ty as f32 + 6.0, tz as f32 + 10.5);
+            self.player.yaw = 0.0;
+            self.player.pitch = -0.3;
+        } else if what == "igloo" {
+            self.player.pos = Vec3::new(tx as f32 + 0.5, ty as f32 + 2.5, tz as f32 + 7.5);
+            self.player.yaw = 0.0;
+            self.player.pitch = -0.3;
+        } else if what == "outpost" {
+            self.player.pos = Vec3::new(tx as f32 + 0.5, ty as f32 + 10.5, tz as f32 + 14.5);
+            self.player.yaw = 0.0;
+            self.player.pitch = -0.1;
+        } else if what == "shipwreck" {
+            // hover just beside the wreck, looking down at the hull on the seabed
+            self.player.pos = Vec3::new(tx as f32 + 0.5, ty as f32 + 5.5, tz as f32 + 10.0);
+            self.player.yaw = 0.0;
+            self.player.pitch = -0.42;
         } else {
             self.player.pos = Vec3::new(px, py, pz);
             self.player.yaw = 0.0;
@@ -2724,7 +2793,7 @@ impl Renderer {
         if id == CHEST {
             // drop the stored contents; an unopened village chest still yields its rolled loot
             let state = self.world.chests.remove(&(pos.x, pos.y, pos.z))
-                .unwrap_or_else(|| items::generated_chest_loot(self.world.seed, pos.x, pos.y, pos.z));
+                .unwrap_or_else(|| self.generated_chest_loot_at((pos.x, pos.y, pos.z)));
             let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.6, pos.z as f32 + 0.5);
             for st in state.slots.into_iter().flatten() {
                 self.scatter_item(c, st);

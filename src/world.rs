@@ -811,8 +811,113 @@ impl World {
                         self.build_village(blocks, cx, cz, vx, vz, vhv);
                     }
                 }
+                // step C landmarks: jungle temples, igloos, outposts and sunken ships. They use
+                // the spare region kinds (2/3) in biomes where no other structure claims them.
+                let touches = |r: i32| {
+                    wx + r >= x0 && wx - r < x0 + CHUNK_SIZE as i32 && wz + r >= z0 && wz - r < z0 + CHUNK_SIZE as i32
+                };
+                match col.biome {
+                    Biome::Jungle if kind == 2 || kind == 3 => {
+                        if touches(8) && self.temple_site(rx, rz).is_some() {
+                            self.build_jungle_temple(blocks, cx, cz, wx, wz);
+                        }
+                    }
+                    Biome::Snowy if kind == 2 || kind == 3 => {
+                        if touches(5) && self.igloo_site(rx, rz).is_some() {
+                            self.build_igloo(blocks, cx, cz, wx, wz);
+                        }
+                    }
+                    Biome::Ocean if kind == 2 => {
+                        if touches(12) {
+                            if let Some((sx, sy, sz)) = self.shipwreck_site(rx, rz) {
+                                self.build_shipwreck(blocks, cx, cz, sx, sy, sz);
+                            }
+                        }
+                    }
+                    Biome::Forest | Biome::Taiga | Biome::Plains | Biome::Savanna if kind == 3 => {
+                        if touches(6) && self.outpost_site(rx, rz).is_some() {
+                            self.build_outpost(blocks, cx, cz, wx, wz);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
+    }
+
+    fn region_center(&self, rx: i32, rz: i32) -> (i32, i32, u32, u32) {
+        let hv = hash2(rx, rz, self.seed.wrapping_add(6000));
+        let wx = rx * REGION + 24 + (hv % 96) as i32;
+        let wz = rz * REGION + 24 + ((hv >> 8) % 96) as i32;
+        (wx, wz, hv, (hv >> 16) % 4)
+    }
+
+    /// Jungle temple site: region kind 2/3 in dry jungle. Returns (center x, center z).
+    pub fn temple_site(&self, rx: i32, rz: i32) -> Option<(i32, i32)> {
+        let (wx, wz, _, kind) = self.region_center(rx, rz);
+        if kind != 2 && kind != 3 {
+            return None;
+        }
+        for &(dx, dz) in &[(0, 0), (-7, -7), (7, -7), (-7, 7), (7, 7), (0, 7), (0, -7), (7, 0), (-7, 0)] {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::Jungle || c.height <= SEA_LEVEL + 2 || c.height > WORLD_HEIGHT as i32 - 24 {
+                return None;
+            }
+        }
+        Some((wx, wz))
+    }
+
+    /// Igloo site: region kind 2/3 in snowy plains. Returns (center x, center z).
+    pub fn igloo_site(&self, rx: i32, rz: i32) -> Option<(i32, i32)> {
+        let (wx, wz, _, kind) = self.region_center(rx, rz);
+        if kind != 2 && kind != 3 {
+            return None;
+        }
+        for &(dx, dz) in &[(0, 0), (-3, -3), (3, -3), (-3, 3), (3, 3)] {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::Snowy || c.height <= SEA_LEVEL + 2 || c.height > WORLD_HEIGHT as i32 - 16 {
+                return None;
+            }
+        }
+        Some((wx, wz))
+    }
+
+    /// Outpost site: region kind 3 on dry forest/taiga/plains/savanna. Returns (center x, z).
+    pub fn outpost_site(&self, rx: i32, rz: i32) -> Option<(i32, i32)> {
+        let (wx, wz, _, kind) = self.region_center(rx, rz);
+        if kind != 3 {
+            return None;
+        }
+        for &(dx, dz) in &[(0, 0), (-5, -5), (5, -5), (-5, 5), (5, 5)] {
+            let c = self.column_info(wx + dx, wz + dz);
+            if !matches!(c.biome, Biome::Forest | Biome::Taiga | Biome::Plains | Biome::Savanna)
+                || c.height <= SEA_LEVEL + 2
+                || c.height > WORLD_HEIGHT as i32 - 28
+            {
+                return None;
+            }
+        }
+        Some((wx, wz))
+    }
+
+    /// Sunken ship site: region kind 2 in the ocean at least 6 deep; the 11x5 hull footprint must
+    /// stay in the ocean with a fairly even seabed. Returns (center x, seabed y, center z).
+    pub fn shipwreck_site(&self, rx: i32, rz: i32) -> Option<(i32, i32, i32)> {
+        let (wx, wz, _, kind) = self.region_center(rx, rz);
+        if kind != 2 {
+            return None;
+        }
+        let base = self.column_info(wx, wz);
+        if base.biome != Biome::Ocean || base.height > SEA_LEVEL - 6 {
+            return None;
+        }
+        for &(dx, dz) in &[(-5, 0), (5, 0), (-4, -1), (-4, 1), (4, -1), (4, 1), (-3, -2), (3, 2), (-3, 2), (3, -2), (0, -2), (0, 2)] {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::Ocean || (c.height - base.height).abs() > 2 {
+                return None;
+            }
+        }
+        Some((wx, base.height, wz))
     }
 
     /// Village site for region cell (rx, rz): one region in four, on dry flat-ish plains or
@@ -1346,6 +1451,259 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Stepped 11x11 jungle temple: mossy stone-brick tiers, an inner treasure room open on the
+    /// +Z side and two chests in opposite corners.
+    fn build_jungle_temple(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32) {
+        let s = self.seed.wrapping_add(9100);
+        let mut y0 = SEA_LEVEL;
+        for dz in -5..=5i32 {
+            for dx in -5..=5i32 {
+                y0 = y0.max(self.column_info(wx + dx, wz + dz).height);
+            }
+        }
+        let brick = |dx: i32, y: i32, dz: i32| -> u8 {
+            if hash3(wx + dx, y, wz + dz, s) % 100 < 38 { MOSSY_COBBLE } else { STONE_BRICKS }
+        };
+        // level the base: fill from the terrain up to y0 and pave the floor at y0
+        for dz in -5..=5i32 {
+            for dx in -5..=5i32 {
+                let g = self.column_info(wx + dx, wz + dz).height;
+                for y in (g + 1)..=y0 {
+                    let id = if hash3(wx + dx, y, wz + dz, s.wrapping_add(1)) % 100 < 30 { MOSSY_COBBLE } else { COBBLE };
+                    self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, id, true);
+                }
+                self.stamp(blocks, cx, cz, wx + dx, y0, wz + dz, brick(dx, y0, dz), true);
+            }
+        }
+        // five solid tiers (half-extents 5,4,3,2,1): heights 3,2,2,2,2
+        let tiers: [(i32, i32, i32); 5] = [(5, 1, 3), (4, 4, 5), (3, 6, 7), (2, 8, 9), (1, 10, 11)];
+        for (half, y_from, y_to) in tiers {
+            for dz in -half..=half {
+                for dx in -half..=half {
+                    for y in (y0 + y_from)..=(y0 + y_to) {
+                        self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, brick(dx, y, dz), true);
+                    }
+                }
+            }
+        }
+        // treasure room 5x5x2 inside the lowest tier (floor y0, air y0+1..=y0+2, ceiling y0+3)
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + 1, wz + dz, AIR, true);
+                self.stamp(blocks, cx, cz, wx + dx, y0 + 2, wz + dz, AIR, true);
+            }
+        }
+        // entrance corridor through the +Z wall and a short stone porch outside
+        for dz in 3..=5i32 {
+            for y in 1..=2 {
+                self.stamp(blocks, cx, cz, wx, y0 + y, wz + dz, AIR, true);
+            }
+        }
+        for dz in 6..=7i32 {
+            for dx in -1..=1i32 {
+                let (gx, gz) = (wx + dx, wz + dz);
+                let g = self.column_info(gx, gz).height;
+                for y in (g + 1)..=y0 {
+                    self.stamp(blocks, cx, cz, gx, y, gz, COBBLE, true);
+                }
+                for y in (y0 + 1)..=(y0 + 4) {
+                    self.stamp(blocks, cx, cz, gx, y, gz, AIR, true);
+                }
+            }
+        }
+        // two chests in opposite corners of the room
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 1, wz - 2, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz + 2, CHEST, true);
+    }
+
+    /// 5x5 snow igloo with ice windows, a stepped dome roof and a small warm porch.
+    fn build_igloo(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32) {
+        let mut y0 = SEA_LEVEL;
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                y0 = y0.max(self.column_info(wx + dx, wz + dz).height);
+            }
+        }
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                let (gx, gz) = (wx + dx, wz + dz);
+                let g = self.column_info(gx, gz).height;
+                for y in (g + 1)..=y0 {
+                    self.stamp(blocks, cx, cz, gx, y, gz, SNOW, true);
+                }
+                let edge = dx.abs() == 2 || dz.abs() == 2;
+                self.stamp(blocks, cx, cz, gx, y0, gz, SNOW, true);
+                for y in 1..=3 {
+                    self.stamp(blocks, cx, cz, gx, y0 + y, gz, if edge { SNOW } else { AIR }, true);
+                }
+                self.stamp(blocks, cx, cz, gx, y0 + 4, gz, SNOW, true);
+            }
+        }
+        // stepped dome
+        for dz in -1..=1i32 {
+            for dx in -1..=1i32 {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + 5, wz + dz, SNOW, true);
+            }
+        }
+        self.stamp(blocks, cx, cz, wx, y0 + 6, wz, SNOW, true);
+        // ice windows on three walls
+        for (dx, dz) in [(2i32, 0i32), (-2, 0), (0, -2)] {
+            for y in 1..=2 {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + y, wz + dz, ICE, true);
+            }
+        }
+        // doorway on +Z and a porch step
+        for y in 1..=2 {
+            self.stamp(blocks, cx, cz, wx, y0 + y, wz + 2, AIR, true);
+        }
+        let (ox, oz) = (wx, wz + 3);
+        let og = self.column_info(ox, oz).height;
+        for y in (og + 1)..=y0 {
+            self.stamp(blocks, cx, cz, ox, y, oz, SNOW, true);
+        }
+        for y in (y0 + 1)..=(y0 + 3) {
+            self.stamp(blocks, cx, cz, ox, y, oz, AIR, true);
+        }
+        // furniture: chest, furnace and crafting table around the 3x3 interior
+        self.stamp(blocks, cx, cz, wx - 1, y0 + 1, wz - 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 1, y0 + 1, wz - 1, FURNACE, true);
+        self.stamp(blocks, cx, cz, wx + 1, y0 + 1, wz + 1, CRAFTING_TABLE, true);
+    }
+
+    /// 7x7 fortified tower 13 blocks tall: cobble/log walls with mossy patches, glass slits, a
+    /// plank spiral staircase along the inner walls, a battlemented top platform and a chest.
+    fn build_outpost(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32) {
+        let s = self.seed.wrapping_add(9200);
+        let mut y0 = SEA_LEVEL;
+        for dz in -3..=3i32 {
+            for dx in -3..=3i32 {
+                y0 = y0.max(self.column_info(wx + dx, wz + dz).height);
+            }
+        }
+        let height = 13i32;
+        for dz in -3..=3i32 {
+            for dx in -3..=3i32 {
+                let (gx, gz) = (wx + dx, wz + dz);
+                let g = self.column_info(gx, gz).height;
+                for y in (g + 1)..=y0 {
+                    let id = if hash3(gx, y, gz, s) % 100 < 25 { MOSSY_COBBLE } else { COBBLE };
+                    self.stamp(blocks, cx, cz, gx, y, gz, id, true);
+                }
+                self.stamp(blocks, cx, cz, gx, y0, gz, COBBLE, true);
+                let edge = dx.abs() == 3 || dz.abs() == 3;
+                let corner = dx.abs() == 3 && dz.abs() == 3;
+                for y in 1..=height {
+                    let id = if !edge {
+                        AIR
+                    } else if corner {
+                        OAK_LOG
+                    } else if y == height {
+                        OAK_PLANKS
+                    } else if hash3(gx, y0 + y, gz, s) % 100 < 22 {
+                        MOSSY_COBBLE
+                    } else {
+                        COBBLE
+                    };
+                    self.stamp(blocks, cx, cz, gx, y0 + y, gz, id, true);
+                }
+            }
+        }
+        // top platform, log corners and alternating battlements
+        for dz in -3..=3i32 {
+            for dx in -3..=3i32 {
+                let inner = dx.abs() <= 2 && dz.abs() <= 2;
+                let id = if inner {
+                    OAK_PLANKS
+                } else if dx.abs() == 3 && dz.abs() == 3 {
+                    OAK_LOG
+                } else if hash3(wx + dx, y0 + 13, wz + dz, s) % 100 < 25 {
+                    MOSSY_COBBLE
+                } else {
+                    COBBLE
+                };
+                self.stamp(blocks, cx, cz, wx + dx, y0 + 13, wz + dz, id, true);
+                if !inner && (dx + dz).rem_euclid(2) == 0 {
+                    let m = if (dx.abs() == 3 && dz == 0) || (dz.abs() == 3 && dx == 0) { BRICKS } else { COBBLE };
+                    self.stamp(blocks, cx, cz, wx + dx, y0 + 14, wz + dz, m, true);
+                }
+            }
+        }
+        // glass slits
+        for &yrel in &[5i32, 9] {
+            for (dx, dz) in [(3i32, 0i32), (-3, 0), (0, 3), (0, -3)] {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + yrel, wz + dz, GLASS, true);
+                self.stamp(blocks, cx, cz, wx + dx, y0 + yrel + 1, wz + dz, GLASS, true);
+            }
+        }
+        // plank spiral stairs hugging the inner walls, one block up per step
+        let spiral: [(i32, i32); 13] = [
+            (-2, -2), (-1, -2), (0, -2), (1, -2), (2, -2), (2, -1), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (-1, 2), (-2, 2),
+        ];
+        for (i, &(dx, dz)) in spiral.iter().enumerate() {
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 1 + i as i32, wz + dz, OAK_PLANKS, true);
+        }
+        // doorway on +Z and a cobble porch
+        for y in 1..=2 {
+            self.stamp(blocks, cx, cz, wx, y0 + y, wz + 3, AIR, true);
+        }
+        let (ox, oz) = (wx, wz + 4);
+        let og = self.column_info(ox, oz).height;
+        for y in (og + 1)..=y0 {
+            self.stamp(blocks, cx, cz, ox, y, oz, COBBLE, true);
+        }
+        for y in (y0 + 1)..=(y0 + 3) {
+            self.stamp(blocks, cx, cz, ox, y, oz, AIR, true);
+        }
+        // reward chest on the top platform
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 14, wz - 2, CHEST, true);
+    }
+
+    /// Sunken ship resting on the seabed: 9x5 oak hull with log ribs, open hold (air pocket
+    /// carved out of the water), broken bow, mast with a yard and two chests inside.
+    fn build_shipwreck(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, base_y: i32, wz: i32) {
+        let s = self.seed.wrapping_add(9300);
+        let y0 = base_y + 1;
+        let half_w = |x: i32| -> i32 { if x.abs() <= 3 { 2 } else { 1 } };
+        for x in -4..=4i32 {
+            let w = half_w(x);
+            let end = x == -4 || x == 4;
+            for dz in -w..=w {
+                let (gx, gz) = (wx + x, wz + dz);
+                // hull bottom
+                self.stamp(blocks, cx, cz, gx, y0, gz, OAK_PLANKS, true);
+                for yy in 1..=2 {
+                    let side_wall = dz.abs() == w;
+                    let id = if (end && dz == 0) || side_wall {
+                        if hash3(gx, y0 + yy, gz, s) % 100 < 30 { OAK_LOG } else { OAK_PLANKS }
+                    } else {
+                        AIR // hold interior displaces the sea water
+                    };
+                    self.stamp(blocks, cx, cz, gx, y0 + yy, gz, id, true);
+                }
+            }
+        }
+        // broken bow: open the top of the +X end, and tear a hole in the +Z side near the stern
+        self.stamp(blocks, cx, cz, wx + 4, y0 + 2, wz, AIR, true);
+        self.stamp(blocks, cx, cz, wx - 1, y0 + 2, wz + 2, AIR, true);
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 2, wz + 2, AIR, true);
+        // surviving ribs on the upper edge
+        for x in [-3i32, -1, 1, 3] {
+            let w = half_w(x);
+            self.stamp(blocks, cx, cz, wx + x, y0 + 3, wz + w, OAK_PLANKS, true);
+            self.stamp(blocks, cx, cz, wx + x, y0 + 3, wz - w, OAK_PLANKS, true);
+        }
+        // mast with a plank yard across the open hold
+        for y in 0..=6 {
+            self.stamp(blocks, cx, cz, wx, y0 + y, wz, OAK_LOG, true);
+        }
+        for dz in -2..=2 {
+            self.stamp(blocks, cx, cz, wx, y0 + 5, wz + dz, OAK_PLANKS, true);
+        }
+        // treasure chests fore and aft on the hold floor
+        self.stamp(blocks, cx, cz, wx - 3, y0 + 1, wz, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 3, y0 + 1, wz, CHEST, true);
     }
 
     fn build_pyramid(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32) {
@@ -2609,6 +2967,140 @@ mod tests {
             }
         }
         assert_eq!(shallow, 0, "cave decorations must stay underground");
+    }
+
+    #[test]
+    fn temples_igloos_outposts_and_shipwrecks_generate() {
+        let seeds = [42u32, 20261214, 7, 1, 99, 555, 1234, 31337, 2024, 77, 2025];
+        let mut temple = None;
+        let mut igloo = None;
+        let mut outpost = None;
+        let mut wreck = None;
+        for seed in seeds {
+            let w = World::new(seed);
+            for rz in -16..=17 {
+                for rx in -16..=17 {
+                    if temple.is_none() {
+                        if let Some((x, z)) = w.temple_site(rx, rz) {
+                            temple = Some((seed, x, z));
+                        }
+                    }
+                    if igloo.is_none() {
+                        if let Some((x, z)) = w.igloo_site(rx, rz) {
+                            igloo = Some((seed, x, z));
+                        }
+                    }
+                    if outpost.is_none() {
+                        if let Some((x, z)) = w.outpost_site(rx, rz) {
+                            outpost = Some((seed, x, z));
+                        }
+                    }
+                    if wreck.is_none() {
+                        if let Some((x, y, z)) = w.shipwreck_site(rx, rz) {
+                            wreck = Some((seed, x, y, z));
+                        }
+                    }
+                    if temple.is_some() && igloo.is_some() && outpost.is_some() && wreck.is_some() {
+                        break;
+                    }
+                }
+                if temple.is_some() && igloo.is_some() && outpost.is_some() && wreck.is_some() {
+                    break;
+                }
+            }
+            if temple.is_some() && igloo.is_some() && outpost.is_some() && wreck.is_some() {
+                break;
+            }
+        }
+        let load_around = |seed: u32, x: i32, z: i32| -> World {
+            let mut w = World::new(seed);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    w.ensure_chunk((x >> 4) + dx, (z >> 4) + dz);
+                }
+            }
+            w
+        };
+        // ---- jungle temple ----
+        let (seed, tx, tz) = temple.expect("no jungle temple site found");
+        let w = load_around(seed, tx, tz);
+        let mut y0 = 0;
+        for dz in -5..=5 {
+            for dx in -5..=5 {
+                y0 = y0.max(w.column_info(tx + dx, tz + dz).height);
+            }
+        }
+        assert_eq!(w.get_block(tx, y0 + 1, tz), AIR, "temple treasure room must be open");
+        assert_eq!(w.get_block(tx, y0 + 2, tz), AIR);
+        assert_eq!(w.get_block(tx - 2, y0 + 1, tz - 2), CHEST, "temple chest 1");
+        assert_eq!(w.get_block(tx + 2, y0 + 1, tz + 2), CHEST, "temple chest 2");
+        assert_eq!(w.get_block(tx, y0 + 1, tz + 5), AIR, "temple doorway through the +Z wall");
+        assert!(matches!(w.get_block(tx, y0 + 3, tz), STONE_BRICKS | MOSSY_COBBLE), "temple room ceiling");
+        let (mut bricks, mut mossy) = (0, 0);
+        for y in (y0 + 1)..=(y0 + 11) {
+            for dz in -5..=5 {
+                for dx in -5..=5 {
+                    match w.get_block(tx + dx, y, tz + dz) {
+                        STONE_BRICKS => bricks += 1,
+                        MOSSY_COBBLE => mossy += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(bricks > 120 && mossy > 30, "expected a big mossy brick temple, got {bricks} bricks / {mossy} mossy");
+        // ---- igloo ----
+        let (seed, ix, iz) = igloo.expect("no igloo site found");
+        let w = load_around(seed, ix, iz);
+        let mut iy = 0;
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                iy = iy.max(w.column_info(ix + dx, iz + dz).height);
+            }
+        }
+        assert_eq!(w.get_block(ix, iy + 2, iz), AIR, "igloo interior must be open");
+        assert_eq!(w.get_block(ix - 1, iy + 1, iz - 1), CHEST, "igloo chest");
+        assert_eq!(w.get_block(ix + 1, iy + 1, iz - 1), FURNACE, "igloo furnace");
+        assert_eq!(w.get_block(ix + 1, iy + 1, iz + 1), CRAFTING_TABLE, "igloo crafting table");
+        assert_eq!(w.get_block(ix, iy + 1, iz + 2), AIR, "igloo doorway");
+        assert_eq!(w.get_block(ix + 2, iy + 1, iz), ICE, "igloo ice window");
+        assert_eq!(w.get_block(ix, iy + 4, iz), SNOW, "igloo roof");
+        // ---- outpost ----
+        let (seed, ox, oz) = outpost.expect("no outpost site found");
+        let w = load_around(seed, ox, oz);
+        let mut oy = 0;
+        for dz in -3..=3 {
+            for dx in -3..=3 {
+                oy = oy.max(w.column_info(ox + dx, oz + dz).height);
+            }
+        }
+        assert_eq!(w.get_block(ox, oy + 1, oz + 3), AIR, "outpost door at the base");
+        assert_eq!(w.get_block(ox, oy + 6, oz), AIR, "outpost shaft interior");
+        assert_eq!(w.get_block(ox - 2, oy + 1, oz - 2), OAK_PLANKS, "first spiral step");
+        assert_eq!(w.get_block(ox, oy + 13, oz), OAK_PLANKS, "top platform");
+        assert_eq!(w.get_block(ox + 2, oy + 14, oz - 2), CHEST, "reward chest on the platform");
+        assert!(matches!(w.get_block(ox + 3, oy + 1, oz), COBBLE | MOSSY_COBBLE), "outpost wall");
+        let mut logs = 0;
+        for y in (oy + 1)..=(oy + 14) {
+            if w.get_block(ox - 3, y, oz - 3) == OAK_LOG {
+                logs += 1;
+            }
+        }
+        assert!(logs >= 12, "log corner column should run the full tower height, got {logs}");
+        // ---- sunken ship ----
+        let (seed, sx, sy, sz) = wreck.expect("no shipwreck site found");
+        let w = load_around(seed, sx, sz);
+        let y0 = sy + 1;
+        assert_eq!(w.get_block(sx, y0, sz), OAK_LOG, "mast foot on the keel");
+        assert_eq!(w.get_block(sx, y0 + 6, sz), OAK_LOG, "mast top");
+        assert_eq!(w.get_block(sx + 1, y0, sz), OAK_PLANKS, "hull floor");
+        assert_eq!(w.get_block(sx + 2, y0 + 1, sz), AIR, "dry hold interior (water displaced)");
+        assert!(matches!(w.get_block(sx, y0 + 1, sz + 2), OAK_PLANKS | OAK_LOG), "hull side wall");
+        assert_eq!(w.get_block(sx - 3, y0 + 1, sz), CHEST, "shipwreck chest aft");
+        assert_eq!(w.get_block(sx + 3, y0 + 1, sz), CHEST, "shipwreck chest fore");
+        assert_eq!(w.get_block(sx + 4, y0 + 2, sz), AIR, "broken bow opening");
+        let seabed = w.get_block(sx, sy, sz);
+        assert!(seabed != AIR && !crate::block::is_water(seabed), "solid seabed supports the keel, got {seabed}");
     }
 }
 

@@ -745,6 +745,35 @@ pub fn underground_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
     chest
 }
 
+/// Treasure loot for sunken ships and jungle temples: metals, gems, string and bone.
+pub fn treasure_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, min: u8, max: u8) {
+        let count = if max <= min { min } else { min + rng.int((max - min) as i32 + 1) as u8 };
+        let stack = ItemStack::new(id, count.max(1));
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0x7AE45)) as u64) | 1);
+    let mut chest = ChestState::default();
+    put(&mut rng, &mut chest, ITEM_GOLD_INGOT, 2, 5);
+    put(&mut rng, &mut chest, ITEM_IRON_INGOT, 2, 5);
+    put(&mut rng, &mut chest, ITEM_COAL, 3, 8);
+    put(&mut rng, &mut chest, ITEM_STRING, 2, 6);
+    put(&mut rng, &mut chest, FOOD_ITEM_BASE + 3, 2, 4);
+    if rng.f32() < 0.6 { put(&mut rng, &mut chest, ITEM_DIAMOND, 1, 2); }
+    if rng.f32() < 0.5 { put(&mut rng, &mut chest, ITEM_BONE, 1, 3); }
+    if rng.f32() < 0.35 { put(&mut rng, &mut chest, ITEM_RAW_GOLD, 1, 4); }
+    if rng.f32() < 0.25 { put(&mut rng, &mut chest, GOLD_BLOCK as u16, 1, 2); }
+    chest
+}
+
 /// Loot for any generated chest that has no stored state yet: underground chests (dungeons,
 /// mineshafts) use the deeper table, surface ones (villages) the village table.
 pub fn generated_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
@@ -1038,6 +1067,24 @@ mod tests {
         assert!(placeable().contains(&CHEST) && placeable().contains(&FARMLAND));
         assert_eq!(def(CHEST).drop, CHEST);
         assert_eq!(def(FARMLAND).drop, DIRT);
+    }
+
+    #[test]
+    fn treasure_loot_is_valid_and_deterministic() {
+        let a = treasure_chest_loot(7, 10, 54, -3);
+        let b = treasure_chest_loot(7, 10, 54, -3);
+        let ids: Vec<u16> = a.slots.iter().flatten().map(|s| s.id).collect();
+        assert!(ids.contains(&ITEM_GOLD_INGOT) && ids.contains(&ITEM_IRON_INGOT) && ids.contains(&ITEM_STRING));
+        assert!(a.slots.iter().all(|s| s.map_or(true, |st| st.count >= 1 && st.count <= item_props(st.id).max_stack)));
+        for i in 0..CHEST_SIZE {
+            assert_eq!(a.slots[i].map(|s| (s.id, s.count, s.dur)), b.slots[i].map(|s| (s.id, s.count, s.dur)));
+        }
+        let mut out = Vec::new();
+        a.write(&mut out);
+        let mut cur = Cursor { data: &out, pos: 0 };
+        let back = ChestState::read(&mut cur).expect("treasure read");
+        assert_eq!(out.len(), cur.pos);
+        assert_eq!(back.slots[0].map(|s| (s.id, s.count)), a.slots[0].map(|s| (s.id, s.count)));
     }
 
     #[test]
