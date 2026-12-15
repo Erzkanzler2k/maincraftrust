@@ -16,6 +16,8 @@ pub const ITEM_GOLD_INGOT: u16 = 103;
 pub const ITEM_DIAMOND: u16 = 104;
 pub const ITEM_RAW_IRON: u16 = 105;
 pub const ITEM_RAW_GOLD: u16 = 106;
+pub const ITEM_BONE: u16 = 107;
+pub const ITEM_STRING: u16 = 108;
 
 /// tool ids: TOOL_ITEM_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
 pub const TOOL_ITEM_BASE: u16 = 110;
@@ -122,6 +124,8 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_DIAMOND => ItemProps { name: "DIAMOND", tile: t::DIAMOND, max_stack: 64, tool: None, food: None },
         ITEM_RAW_IRON => ItemProps { name: "RAW IRON", tile: t::RAW_IRON, max_stack: 64, tool: None, food: None },
         ITEM_RAW_GOLD => ItemProps { name: "RAW GOLD", tile: t::RAW_GOLD, max_stack: 64, tool: None, food: None },
+        ITEM_BONE => ItemProps { name: "BONE", tile: t::BONE, max_stack: 64, tool: None, food: None },
+        ITEM_STRING => ItemProps { name: "STRING", tile: t::STRING, max_stack: 64, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -227,6 +231,9 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::Cow => vec![ItemStack::new(FOOD_ITEM_BASE + 2, n)],
         MobKind::Sheep => vec![ItemStack::new(FOOD_ITEM_BASE + 4, n), ItemStack::new(WOOL_WHITE as u16, 1)],
         MobKind::Zombie => vec![ItemStack::new(FOOD_ITEM_BASE + 6, n)],
+        MobKind::Skeleton => vec![ItemStack::new(ITEM_BONE, n)],
+        MobKind::Spider => vec![ItemStack::new(ITEM_STRING, n)],
+        MobKind::Creeper => vec![],
     }
 }
 
@@ -1029,5 +1036,22 @@ mod tests {
         assert!(placeable().contains(&CHEST) && placeable().contains(&FARMLAND));
         assert_eq!(def(CHEST).drop, CHEST);
         assert_eq!(def(FARMLAND).drop, DIRT);
+    }
+
+    #[test]
+    fn new_mob_drops_and_items() {
+        let mut rng = Rng::new(3);
+        let bones = mob_loot(MobKind::Skeleton, &mut rng);
+        assert!(!bones.is_empty() && bones.iter().all(|s| s.id == ITEM_BONE && s.count >= 1 && s.count <= 2));
+        let strings = mob_loot(MobKind::Spider, &mut rng);
+        assert!(!strings.is_empty() && strings.iter().all(|s| s.id == ITEM_STRING && s.count >= 1 && s.count <= 2));
+        assert!(mob_loot(MobKind::Creeper, &mut rng).is_empty(), "creepers drop nothing");
+        assert_eq!(item_props(ITEM_BONE).name, "BONE");
+        assert_eq!(item_props(ITEM_STRING).name, "STRING");
+        assert_eq!(item_props(ITEM_BONE).tile, t::BONE);
+        assert_eq!(item_props(ITEM_STRING).tile, t::STRING);
+        assert_eq!(item_props(ITEM_BONE).max_stack, 64);
+        assert_eq!(block_of_item(ITEM_BONE), None);
+        assert_eq!(block_of_item(ITEM_STRING), None);
     }
 }

@@ -194,6 +194,8 @@ pub struct Renderer {
     atlas_tex: wgpu::Texture,
     in_skin_editor: bool,
     item_entities: Vec<ItemEntity>,
+    /// skeleton arrows in flight (transient, not saved)
+    arrows: Vec<mobs::Arrow>,
     right_click_pressed: bool,
     break_need_hint: Option<&'static str>,
     tile_colors: Vec<[f32; 3]>,
@@ -821,6 +823,7 @@ impl Renderer {
             atlas_tex: atlas_tex_owned,
             in_skin_editor: false,
             item_entities: Vec::new(),
+            arrows: Vec::new(),
             right_click_pressed: false,
             break_need_hint: None,
             tile_colors,
@@ -915,15 +918,47 @@ impl Renderer {
         }
         // MCR_SHOWCASE=1 spawns one of each mob in front of the spawn for a visual smoke test
         if std::env::var("MCR_SHOWCASE").is_ok() {
-            let p = renderer.player.pos;
-            let yaw = renderer.player.yaw;
-            let f = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
-            let r = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
-            let lift = Vec3::new(0.0, 0.6, 0.0);
-            renderer.mobs.push(Mob::new(mobs::MobKind::Pig, p + f * 4.0 - r * 1.7 + lift));
-            renderer.mobs.push(Mob::new(mobs::MobKind::Sheep, p + f * 5.0 - r * 0.55 + lift));
-            renderer.mobs.push(Mob::new(mobs::MobKind::Cow, p + f * 5.0 + r * 0.75 + lift));
-            renderer.mobs.push(Mob::new(mobs::MobKind::Zombie, p + f * 4.5 + r * 2.1 + lift));
+            let p0 = renderer.player.pos;
+            let (pxi, pzi) = (p0.x.floor() as i32, p0.z.floor() as i32);
+            // level and clear a 15x15 glade so the line-up is always visible, even in a forest
+            let mut top = 0;
+            for dz in -12..=2 {
+                for dx in -7..=7 {
+                    top = top.max(renderer.world.column_info(pxi + dx, pzi + dz).height);
+                }
+            }
+            for dz in -12..=2 {
+                for dx in -7..=7 {
+                    let (gx, gz) = (pxi + dx, pzi + dz);
+                    let gh = renderer.world.column_info(gx, gz).height;
+                    for y in (gh + 1)..=top {
+                        renderer.world.set_block(gx, y, gz, DIRT);
+                    }
+                    renderer.world.set_block(gx, top, gz, GRASS);
+                    for y in (top + 1)..=(top + 14).min(crate::world::WORLD_HEIGHT as i32 - 1) {
+                        renderer.world.set_block(gx, y, gz, AIR);
+                    }
+                }
+            }
+            let p = Vec3::new(p0.x, top as f32 + 1.0, p0.z);
+            let f = Vec3::new(0.0, 0.0, -1.0);
+            let r = Vec3::new(1.0, 0.0, 0.0);
+            let lift = Vec3::new(0.0, 0.05, 0.0);
+            renderer.mobs.push(Mob::new(mobs::MobKind::Pig, p + f * 4.2 - r * 2.6 + lift));
+            renderer.mobs.push(Mob::new(mobs::MobKind::Sheep, p + f * 5.2 - r * 1.55 + lift));
+            renderer.mobs.push(Mob::new(mobs::MobKind::Cow, p + f * 5.6 - r * 0.4 + lift));
+            renderer.mobs.push(Mob::new(mobs::MobKind::Creeper, p + f * 3.6 + r * 0.9 + lift));
+            renderer.mobs.push(Mob::new(mobs::MobKind::Zombie, p + f * 4.9 + r * 1.9 + lift));
+            renderer.mobs.push(Mob::new(mobs::MobKind::Skeleton, p + f * 5.9 + r * 2.8 + lift));
+            renderer.mobs.push(Mob::new(mobs::MobKind::Spider, p + f * 3.3 + r * 2.9 + lift));
+            // early morning light (below the daylight-burn threshold) and a camera flying above,
+            // so the line-up stays calm long enough for a screenshot
+            renderer.world.time = 0.02 * crate::world::DAY_LENGTH;
+            renderer.player.pos = p + Vec3::new(0.0, 9.0, 0.0);
+            renderer.player.yaw = 0.0;
+            renderer.player.mode = GameMode::Creative;
+            renderer.player.flying = true;
+            renderer.player.pitch = -0.95;
             renderer.debug = true;
         }
         // Normal launch: loading screen -> main menu. Debug/automation env vars skip the UI.
@@ -2273,10 +2308,16 @@ impl Renderer {
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
             self.update_interaction(dt);
             let killed = {
-                let Renderer { world, player, mobs, mob_rng, .. } = self;
-                mobs::update_mobs(world, mobs, player, dt, mob_rng)
+                let Renderer { world, player, mobs, arrows, mob_rng, .. } = self;
+                mobs::update_mobs(world, mobs, player, arrows, dt, mob_rng)
             };
+            mobs::update_arrows(&self.world, &mut self.arrows, &mut self.player, dt);
             for (kind, pos) in killed {
+                if kind == mobs::MobKind::Creeper {
+                    // the creeper died in its own blast: a burst of dust instead of loot
+                    self.spawn_particles_at(pos + Vec3::new(0.0, 0.7, 0.0), atlas::t::STONE, 30);
+                    continue;
+                }
                 let loot = items::mob_loot(kind, &mut self.mob_rng);
                 let drop_pos = pos + Vec3::new(0.0, 0.7, 0.0);
                 for st in loot {
@@ -2940,6 +2981,18 @@ impl Renderer {
                     self.line_scratch.push(LineVertex { pos: corners[b], color: col });
                 }
             }
+        }
+        // skeleton arrows: bright streaks along their velocity with a small fletching cross
+        for a in &self.arrows {
+            let dir = a.vel.normalize_or_zero();
+            let tail = a.pos - dir * 0.6;
+            let c = [0.98, 0.92, 0.74, 0.95];
+            self.line_scratch.push(LineVertex { pos: a.pos.to_array(), color: c });
+            self.line_scratch.push(LineVertex { pos: tail.to_array(), color: c });
+            let back = a.pos - dir * 0.5;
+            let side = Vec3::new(0.05, 0.05, 0.05);
+            self.line_scratch.push(LineVertex { pos: (back + side).to_array(), color: c });
+            self.line_scratch.push(LineVertex { pos: (back - side).to_array(), color: c });
         }
         for p in &self.particles {
             let a = (p.life / p.max_life).clamp(0.0, 1.0);

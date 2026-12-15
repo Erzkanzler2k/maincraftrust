@@ -15,6 +15,9 @@ pub enum MobKind {
     Sheep,
     Cow,
     Zombie,
+    Skeleton,
+    Spider,
+    Creeper,
 }
 
 impl MobKind {
@@ -24,6 +27,9 @@ impl MobKind {
             MobKind::Sheep => 1,
             MobKind::Cow => 2,
             MobKind::Zombie => 3,
+            MobKind::Skeleton => 4,
+            MobKind::Spider => 5,
+            MobKind::Creeper => 6,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -32,11 +38,14 @@ impl MobKind {
             1 => Some(MobKind::Sheep),
             2 => Some(MobKind::Cow),
             3 => Some(MobKind::Zombie),
+            4 => Some(MobKind::Skeleton),
+            5 => Some(MobKind::Spider),
+            6 => Some(MobKind::Creeper),
             _ => None,
         }
     }
     pub fn hostile(self) -> bool {
-        matches!(self, MobKind::Zombie)
+        matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper)
     }
     pub fn max_health(self) -> f32 {
         match self {
@@ -44,6 +53,9 @@ impl MobKind {
             MobKind::Sheep => 8.0,
             MobKind::Cow => 10.0,
             MobKind::Zombie => 20.0,
+            MobKind::Skeleton => 10.0,
+            MobKind::Spider => 8.0,
+            MobKind::Creeper => 10.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -52,6 +64,9 @@ impl MobKind {
             MobKind::Sheep => 0.45,
             MobKind::Cow => 0.5,
             MobKind::Zombie => 0.32,
+            MobKind::Skeleton => 0.32,
+            MobKind::Spider => 0.7,
+            MobKind::Creeper => 0.34,
         }
     }
     pub fn height(self) -> f32 {
@@ -60,6 +75,9 @@ impl MobKind {
             MobKind::Sheep => 1.2,
             MobKind::Cow => 1.35,
             MobKind::Zombie => 1.85,
+            MobKind::Skeleton => 1.85,
+            MobKind::Spider => 0.6,
+            MobKind::Creeper => 1.7,
         }
     }
     pub fn speed(self) -> f32 {
@@ -68,6 +86,9 @@ impl MobKind {
             MobKind::Sheep => 1.2,
             MobKind::Cow => 1.1,
             MobKind::Zombie => 2.5,
+            MobKind::Skeleton => 2.2,
+            MobKind::Spider => 3.2,
+            MobKind::Creeper => 2.1,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -76,6 +97,9 @@ impl MobKind {
             MobKind::Sheep => t::SHEEP_WOOL,
             MobKind::Cow => t::COW_SKIN,
             MobKind::Zombie => t::ZOMBIE_SKIN,
+            MobKind::Skeleton => t::SKELETON_SKIN,
+            MobKind::Spider => t::SPIDER_SKIN,
+            MobKind::Creeper => t::CREEPER_SKIN,
         }
     }
     pub fn name(self) -> &'static str {
@@ -84,6 +108,9 @@ impl MobKind {
             MobKind::Sheep => "Sheep",
             MobKind::Cow => "Cow",
             MobKind::Zombie => "Zombie",
+            MobKind::Skeleton => "Skeleton",
+            MobKind::Spider => "Spider",
+            MobKind::Creeper => "Creeper",
         }
     }
 }
@@ -147,6 +174,37 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
                 bx_(0.0, 1.58, 0.0, 0.48, 0.48, 0.48, t::ZOMBIE_SKIN, Some(t::ZOMBIE_FACE), 0, 0.0),
             ]
         }
+        MobKind::Skeleton => vec![
+            // thin bone legs, narrow ribcage, skinny arms held forward, skull
+            bx(-0.11, 0.38, 0.0, 0.13, 0.76, 0.15, t::SKELETON_SKIN, None, 1, 0.76),
+            bx(0.11, 0.38, 0.0, 0.13, 0.76, 0.15, t::SKELETON_SKIN, None, 2, 0.76),
+            bx(0.0, 1.06, 0.0, 0.36, 0.62, 0.2, t::SKELETON_SKIN, None, 0, 0.0),
+            bx(0.28, 1.2, 0.28, 0.12, 0.12, 0.68, t::SKELETON_SKIN, None, 0, 0.0),
+            bx(-0.28, 1.2, 0.28, 0.12, 0.12, 0.68, t::SKELETON_SKIN, None, 0, 0.0),
+            bx(0.0, 1.58, 0.0, 0.46, 0.46, 0.46, t::SKELETON_SKIN, Some(t::SKELETON_FACE), 0, 0.0),
+        ],
+        MobKind::Spider => {
+            let mut v = vec![
+                bx(0.0, 0.34, -0.3, 0.62, 0.42, 0.74, t::SPIDER_SKIN, None, 0, 0.0),
+                bx(0.0, 0.32, 0.36, 0.46, 0.38, 0.42, t::SPIDER_SKIN, Some(t::SPIDER_FACE), 0, 0.0),
+            ];
+            // eight long legs, four per side, alternating swing groups
+            for (i, lz) in [-0.5f32, -0.18, 0.14, 0.44].iter().enumerate() {
+                let sw1 = if i % 2 == 0 { 1 } else { 2 };
+                let sw2 = if i % 2 == 0 { 2 } else { 1 };
+                v.push(bx(0.55, 0.34, *lz, 0.62, 0.11, 0.11, t::SPIDER_SKIN, None, sw1, 0.34));
+                v.push(bx(-0.55, 0.34, *lz, 0.62, 0.11, 0.11, t::SPIDER_SKIN, None, sw2, 0.34));
+            }
+            v
+        }
+        MobKind::Creeper => vec![
+            bx(-0.17, 0.2, 0.16, 0.2, 0.4, 0.2, t::CREEPER_SKIN, None, 1, 0.4),
+            bx(0.17, 0.2, 0.16, 0.2, 0.4, 0.2, t::CREEPER_SKIN, None, 2, 0.4),
+            bx(-0.17, 0.2, -0.16, 0.2, 0.4, 0.2, t::CREEPER_SKIN, None, 2, 0.4),
+            bx(0.17, 0.2, -0.16, 0.2, 0.4, 0.2, t::CREEPER_SKIN, None, 1, 0.4),
+            bx(0.0, 0.74, 0.0, 0.48, 0.78, 0.3, t::CREEPER_SKIN, None, 0, 0.0),
+            bx(0.0, 1.4, 0.0, 0.52, 0.52, 0.52, t::CREEPER_SKIN, Some(t::CREEPER_FACE), 0, 0.0),
+        ],
     }
 }
 
@@ -165,6 +223,12 @@ pub struct Mob {
     pub attack_cooldown: f32,
     pub flee_timer: f32,
     pub despawn_timer: f32,
+    /// skeleton bow reload timer
+    pub shoot_timer: f32,
+    /// creeper fuse: counts up to 1.5 s while the player is in range, cools down otherwise
+    pub fuse: f32,
+    /// spider leap cooldown
+    pub leap_timer: f32,
 }
 
 impl Mob {
@@ -184,6 +248,9 @@ impl Mob {
             attack_cooldown: 0.0,
             flee_timer: 0.0,
             despawn_timer: 0.0,
+            shoot_timer: 0.8,
+            fuse: 0.0,
+            leap_timer: 1.0,
         }
     }
 
@@ -334,17 +401,119 @@ fn move_mob(world: &World, pos: &mut Vec3, vel: &mut Vec3, hw: f32, h: f32, dt: 
     *on_ground = grounded;
 }
 
-/// Advance all mobs, handle AI and player damage. Returns (kind, position) of mobs that died.
-pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: f32, rng: &mut Rng) -> Vec<(MobKind, Vec3)> {
+/// An arrow fired by a skeleton (drawn as a bright streak via the line pipeline).
+pub struct Arrow {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub damage: f32,
+    pub life: f32,
+}
+
+/// Advance arrows: slight gravity, block and player hits (sub-stepped so fast arrows never
+/// tunnel through walls or the player).
+pub fn update_arrows(world: &World, arrows: &mut Vec<Arrow>, player: &mut Player, dt: f32) {
+    let body_c = player.pos + Vec3::new(0.0, PLAYER_HEIGHT * 0.5, 0.0);
+    let body_r = 0.75f32;
+    arrows.retain_mut(|a| {
+        a.life -= dt;
+        if a.life <= 0.0 {
+            return false;
+        }
+        a.vel.y -= 9.0 * dt;
+        let step = a.vel * dt;
+        let n = (step.length() / 0.4).ceil().max(1.0) as usize;
+        let sub = step / n as f32;
+        for _ in 0..n {
+            a.pos += sub;
+            let b = world.get_block(a.pos.x.floor() as i32, a.pos.y.floor() as i32, a.pos.z.floor() as i32);
+            if b != crate::block::AIR && is_solid(b) && !is_liquid(b) {
+                return false;
+            }
+            let d = a.pos - body_c;
+            if d.x * d.x + d.y * d.y + d.z * d.z < body_r * body_r {
+                player.damage(a.damage);
+                let kb = Vec3::new(a.vel.x, 0.0, a.vel.z).normalize_or_zero();
+                player.vel += kb * 1.5;
+                return false;
+            }
+        }
+        true
+    });
+    if arrows.len() > 64 {
+        let excess = arrows.len() - 64;
+        arrows.drain(0..excess);
+    }
+}
+
+/// Creeper blast: destroys blocks in a ~2.6 block ball, then damages the player and nearby mobs
+/// with distance falloff. Bedrock, obsidian, liquids and containers (chests, furnaces, spawners)
+/// are never destroyed, so nothing stored in them can be lost.
+fn explode(world: &mut World, mobs: &mut [Mob], player: &mut Player, c: Vec3) {
+    let r = 2.6f32;
+    let (cx, cy, cz) = (c.x.floor() as i32, c.y.floor() as i32, c.z.floor() as i32);
+    for dy in -3..=3 {
+        for dz in -3..=3 {
+            for dx in -3..=3 {
+                let (bx, by, bz) = (cx + dx, cy + dy, cz + dz);
+                let bc = Vec3::new(bx as f32 + 0.5, by as f32 + 0.5, bz as f32 + 0.5);
+                if bc.distance(c) > r {
+                    continue;
+                }
+                let b = world.get_block(bx, by, bz);
+                if b == crate::block::AIR || is_liquid(b) {
+                    continue;
+                }
+                let d = def(b);
+                if d.hardness < 0.0
+                    || d.hardness >= 4.0
+                    || matches!(b, crate::block::CHEST | crate::block::FURNACE | crate::block::SPAWNER)
+                {
+                    continue;
+                }
+                world.set_block(bx, by, bz, crate::block::AIR);
+                if crate::block::is_plant(world.get_block(bx, by + 1, bz)) {
+                    world.set_block(bx, by + 1, bz, crate::block::AIR);
+                }
+            }
+        }
+    }
+    let pp = player.pos + Vec3::new(0.0, 0.9, 0.0);
+    let dp = pp.distance(c);
+    if dp < 6.0 {
+        let k = 1.0 - dp / 6.0;
+        player.damage(k * 12.0);
+        let away = Vec3::new(pp.x - c.x, 0.0, pp.z - c.z).normalize_or_zero();
+        player.vel += away * (10.0 * k) + Vec3::new(0.0, 6.0 * k, 0.0);
+    }
+    for m in mobs.iter_mut() {
+        if m.health <= 0.0 {
+            continue;
+        }
+        let mp = m.pos + Vec3::new(0.0, 0.7, 0.0);
+        let dm = mp.distance(c);
+        if dm < 5.0 {
+            let k = 1.0 - dm / 5.0;
+            m.health -= k * 16.0;
+            m.hurt_timer = 0.35;
+            let away = Vec3::new(mp.x - c.x, 0.0, mp.z - c.z).normalize_or_zero();
+            m.vel += away * (8.0 * k) + Vec3::new(0.0, 4.5 * k, 0.0);
+        }
+    }
+}
+
+/// Advance all mobs, handle AI, arrows and explosions. Returns (kind, position) of mobs that died.
+pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, arrows: &mut Vec<Arrow>, dt: f32, rng: &mut Rng) -> Vec<(MobKind, Vec3)> {
     let player_feet = player.pos;
     let player_eye = player.eye();
-    let player_target = player_feet + Vec3::new(0.0, PLAYER_HEIGHT * 0.5, 0.0);
     let daylight = world.daylight();
+    let mut blasts: Vec<Vec3> = Vec::new();
 
     for m in mobs.iter_mut() {
         m.hurt_timer = (m.hurt_timer - dt).max(0.0);
         m.attack_cooldown = (m.attack_cooldown - dt).max(0.0);
         m.flee_timer = (m.flee_timer - dt).max(0.0);
+        m.shoot_timer = (m.shoot_timer - dt).max(0.0);
+        m.leap_timer = (m.leap_timer - dt).max(0.0);
 
         let hw = m.kind.half_width();
         let h = m.kind.height();
@@ -354,27 +523,87 @@ pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: 
 
         let mut wish = Vec3::ZERO;
         let speed = m.kind.speed();
+        // spiders are neutral in bright daylight until provoked (being hit sets flee_timer)
+        let neutral = m.kind == MobKind::Spider && daylight > 0.45 && m.flee_timer <= 0.0;
+        let aggressive = m.kind.hostile() && !neutral;
 
-        if m.kind.hostile() {
-            // zombies burn away in full daylight (leaving smoke particles is skipped)
-            if daylight > 0.85 && m.hurt_timer <= 0.0 {
+        if aggressive {
+            // undead burn away in full daylight
+            if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton) && daylight > 0.85 && m.hurt_timer <= 0.0 {
                 m.health -= dt * 3.0;
                 m.hurt_timer = 0.3;
             }
             if horiz_dist < 22.0 && to_player.y.abs() < 8.0 && player.health > 0.0 {
-                if horiz_dist > 0.8 {
-                    wish = Vec3::new(to_player.x, 0.0, to_player.z).normalize();
-                }
-                // melee attack
-                if horiz_dist < 1.5 && to_player.y.abs() < 1.8 && m.attack_cooldown <= 0.0 {
-                    m.attack_cooldown = 1.0;
-                    player.damage(2.0);
-                    let kb = Vec3::new(to_player.x, 0.0, to_player.z).normalize_or_zero();
-                    player.vel += kb * 4.5 + Vec3::new(0.0, 3.2, 0.0);
-                    m.hurt_timer = 0.15;
+                let dir = Vec3::new(to_player.x, 0.0, to_player.z).normalize_or_zero();
+                match m.kind {
+                    MobKind::Skeleton => {
+                        // keep a shooting distance: back off up close, hold ground at mid range
+                        if horiz_dist < 6.0 {
+                            wish = -dir;
+                        } else if horiz_dist > 11.0 {
+                            wish = dir;
+                        }
+                        if m.shoot_timer <= 0.0 && horiz_dist < 18.0 {
+                            let eye = m.pos + Vec3::new(0.0, 1.55, 0.0);
+                            // aim at the player's chest, raised by the drop the arrow will suffer
+                            let t_flight = horiz_dist / 22.0;
+                            let body = player_feet + Vec3::new(0.0, PLAYER_HEIGHT * 0.5, 0.0);
+                            let aim = body + Vec3::new(0.0, 0.5 * 9.0 * t_flight * t_flight, 0.0) - eye;
+                            let target_dir = aim.normalize_or_zero();
+                            let clear = world
+                                .raycast(eye, target_dir, horiz_dist)
+                                .map_or(true, |hit| hit.dist >= horiz_dist - 0.8 || !crate::block::is_opaque(hit.id));
+                            if clear && target_dir != Vec3::ZERO {
+                                m.shoot_timer = 2.0;
+                                let spread = (rng.f32() - 0.5) * 0.06;
+                                let vdir = Vec3::new(target_dir.x + spread, target_dir.y, target_dir.z - spread).normalize_or_zero();
+                                arrows.push(Arrow { pos: eye + vdir * 0.6, vel: vdir * 22.0, damage: 2.5, life: 6.0 });
+                                m.attack_cooldown = 0.25;
+                            }
+                        }
+                    }
+                    MobKind::Creeper => {
+                        if horiz_dist > 1.2 {
+                            wish = dir;
+                        }
+                        let fusing = horiz_dist < 2.6 && to_player.y.abs() < 3.0;
+                        if fusing {
+                            m.fuse += dt;
+                            if m.fuse >= 1.5 && m.health > 0.0 {
+                                m.health = 0.0;
+                                blasts.push(m.pos + Vec3::new(0.0, 0.9, 0.0));
+                            }
+                        } else {
+                            m.fuse = (m.fuse - dt * 0.6).max(0.0);
+                            if m.fuse > 0.0 {
+                                wish *= 0.4;
+                            }
+                        }
+                    }
+                    _ => {
+                        // zombie and daytime-provoked spider: melee chase
+                        if horiz_dist > 0.8 {
+                            wish = dir;
+                        }
+                        if m.kind == MobKind::Spider && m.on_ground && m.leap_timer <= 0.0 && (2.2..6.0).contains(&horiz_dist) {
+                            // pounce at the player
+                            m.leap_timer = 1.6;
+                            m.vel.y = 7.6;
+                            m.vel.x += dir.x * 6.5;
+                            m.vel.z += dir.z * 6.5;
+                        }
+                        let reach = if m.kind == MobKind::Spider { 1.7 } else { 1.5 };
+                        if horiz_dist < reach && to_player.y.abs() < 1.8 && m.attack_cooldown <= 0.0 {
+                            m.attack_cooldown = if m.kind == MobKind::Spider { 0.8 } else { 1.0 };
+                            player.damage(2.0);
+                            player.vel += dir * 4.5 + Vec3::new(0.0, 3.2, 0.0);
+                            m.hurt_timer = 0.15;
+                        }
+                    }
                 }
             } else {
                 // idle wander
+                m.fuse = (m.fuse - dt).max(0.0);
                 m.wander_timer -= dt;
                 if m.wander_timer <= 0.0 {
                     m.wander_timer = 2.0 + rng.f32() * 4.0;
@@ -387,9 +616,20 @@ pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: 
                 }
                 wish = m.wander_dir;
             }
+            // spiders crawl straight up walls that block their path
+            if m.kind == MobKind::Spider && wish.length_squared() > 0.1 {
+                let fx = m.pos.x + wish.x * (hw + 0.35);
+                let fz = m.pos.z + wish.z * (hw + 0.35);
+                let (bx, bz) = (fx.floor() as i32, fz.floor() as i32);
+                if is_solid(world.get_block(bx, (m.pos.y + 0.4).floor() as i32, bz))
+                    || is_solid(world.get_block(bx, (m.pos.y + 0.9).floor() as i32, bz))
+                {
+                    m.vel.y = 2.8;
+                }
+            }
         } else {
-            // passive animals: wander or flee when hurt
-            if m.flee_timer > 0.0 && m.hurt_timer > 0.0 || m.flee_timer > 0.0 {
+            // passive animals (and daytime spiders): wander or flee when hurt
+            if m.flee_timer > 0.0 {
                 let away = Vec3::new(-to_player.x, 0.0, -to_player.z).normalize_or_zero();
                 wish = away;
                 m.flee_timer -= dt * 0.5;
@@ -408,7 +648,7 @@ pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: 
             }
         }
 
-        let cur_speed = if m.flee_timer > 0.0 { speed * 2.2 } else if m.kind.hostile() { speed } else { speed };
+        let cur_speed = if m.flee_timer > 0.0 { speed * 2.2 } else { speed };
         let target_vel = wish * cur_speed;
         let k = 1.0 - (-8.0 * dt).exp();
         m.vel.x += (target_vel.x - m.vel.x) * k;
@@ -423,7 +663,7 @@ pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: 
         // rotate toward movement / target
         let look = if wish.length_squared() > 0.01 {
             wish
-        } else if m.kind.hostile() && horiz_dist < 22.0 {
+        } else if aggressive && horiz_dist < 22.0 {
             Vec3::new(to_player.x, 0.0, to_player.z)
         } else {
             Vec3::ZERO
@@ -451,12 +691,12 @@ pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: 
             m.walk_phase += dt * (4.0 + hs * 2.2);
         }
         if blocked {
-            if m.kind.hostile() && horiz_dist < 22.0 {
-                // zombies stuck against a wall: jump
+            if aggressive && horiz_dist < 22.0 && m.kind != MobKind::Spider {
+                // stuck against a wall: hop up a block
                 if m.on_ground {
                     m.vel.y = 8.2;
                 }
-            } else {
+            } else if !aggressive {
                 m.wander_timer = 0.0;
                 if m.wander_dir.length_squared() > 0.0 {
                     // pick a fresh direction away from the obstacle
@@ -465,12 +705,14 @@ pub fn update_mobs(world: &World, mobs: &mut Vec<Mob>, player: &mut Player, dt: 
                 }
             }
         }
-        // pushed out of the world safety
         if m.pos.y < -10.0 {
             m.health = 0.0;
         }
-        let _ = player_eye;
-        let _ = player_target;
+    }
+
+    // creeper blasts touch the world and other mobs, so they are resolved after the AI loop
+    for c in blasts {
+        explode(world, mobs, player, c);
     }
 
     // collect loot info for mobs that died this tick
@@ -585,7 +827,13 @@ pub fn try_spawn(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut
         }
         let Some((gy, ground)) = found else { continue };
         let kind = if want_hostile {
-            MobKind::Zombie
+            // night spawn weights: zombies 4, skeletons 3, spiders 2, creepers 1
+            match rng.int(10) {
+                0..=3 => MobKind::Zombie,
+                4..=6 => MobKind::Skeleton,
+                7..=8 => MobKind::Spider,
+                _ => MobKind::Creeper,
+            }
         } else {
             match rng.int(3) {
                 0 => MobKind::Pig,
@@ -644,7 +892,17 @@ pub fn build_mob_mesh(mobs: &[Mob], verts: &mut Vec<Vertex>, indices: &mut Vec<u
         let sin_y = m.yaw.sin();
         let cos_y = m.yaw.cos();
         let hurt = m.hurt_timer > 0.0;
-        let bright = if hurt { 1.35 } else { 1.0 };
+        // a fusing creeper swells up and flashes white faster and faster
+        let fuse = if m.kind == MobKind::Creeper && m.fuse > 0.0 { (m.fuse / 1.5).clamp(0.0, 1.0) } else { 0.0 };
+        let swell = 1.0 + fuse * 0.28;
+        let bright = if fuse > 0.0 {
+            let flash = ((m.fuse * 16.0).sin() * 0.5 + 0.5) * fuse;
+            1.0 + 0.15 * fuse + flash * 1.1
+        } else if hurt {
+            1.35
+        } else {
+            1.0
+        };
         for b in &boxes {
             let swing = if b.swing != 0 && m.walking {
                 let ph = m.walk_phase + if b.swing == 1 { 0.0 } else { std::f32::consts::PI };
@@ -663,9 +921,9 @@ pub fn build_mob_mesh(mobs: &[Mob], verts: &mut Vec<Vertex>, indices: &mut Vec<u
                 }
                 for k in 0..4 {
                     let c = corners[k];
-                    let mut lx = b.cx + (c[0] as f32 - 0.5) * b.sx;
-                    let mut ly = b.cy + (c[1] as f32 - 0.5) * b.sy;
-                    let mut lz = b.cz + (c[2] as f32 - 0.5) * b.sz;
+                    let mut lx = (b.cx + (c[0] as f32 - 0.5) * b.sx) * swell;
+                    let mut ly = (b.cy + (c[1] as f32 - 0.5) * b.sy) * swell;
+                    let mut lz = (b.cz + (c[2] as f32 - 0.5) * b.sz) * swell;
                     if swing != 0.0 {
                         // rotate around the X axis through the pivot at the leg top
                         let py = ly - b.pivot_y;
@@ -705,9 +963,29 @@ mod tests {
         w
     }
 
+    /// Flat grass platform high above the terrain: predictable ground for AI tests.
+    fn flat_arena() -> (World, i32) {
+        let mut w = flat_world();
+        for cz in 0..=1 {
+            for cx in 0..=1 {
+                w.ensure_chunk(cx, cz);
+            }
+        }
+        let y = 100i32;
+        for z in 0..24 {
+            for x in 0..24 {
+                w.set_block(x, y, z, crate::block::GRASS);
+                for dy in 1..=6 {
+                    w.set_block(x, y + dy, z, crate::block::AIR);
+                }
+            }
+        }
+        (w, y)
+    }
+
     #[test]
     fn mob_mesh_is_valid_for_all_kinds() {
-        for kind in [MobKind::Pig, MobKind::Sheep, MobKind::Cow, MobKind::Zombie] {
+        for kind in [MobKind::Pig, MobKind::Sheep, MobKind::Cow, MobKind::Zombie, MobKind::Skeleton, MobKind::Spider, MobKind::Creeper] {
             let m = Mob::new(kind, Vec3::new(1.0, 70.0, 2.0));
             let mut v = Vec::new();
             let mut i = Vec::new();
@@ -733,14 +1011,15 @@ mod tests {
 
     #[test]
     fn mob_lands_on_terrain_and_does_not_fall_through() {
-        let world = flat_world();
+        let mut world = flat_world();
         let col = world.column_info(4, 4);
         let gy = world.highest_solid(4, 4).unwrap_or(col.height);
         let mut mobs = vec![Mob::new(MobKind::Pig, Vec3::new(4.5, gy as f32 + 3.0, 4.5))];
         let mut player = Player::new(Vec3::new(28.0, gy as f32 + 2.0, 28.0));
         let mut rng = Rng::new(7);
+        let mut arrows = Vec::new();
         for _ in 0..180 {
-            let _ = update_mobs(&world, &mut mobs, &mut player, 1.0 / 60.0, &mut rng);
+            let _ = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
         }
         assert_eq!(mobs.len(), 1);
         assert!(mobs[0].on_ground, "mob should be standing, y={}", mobs[0].pos.y);
@@ -749,16 +1028,109 @@ mod tests {
 
     #[test]
     fn zombie_chases_and_hits_player() {
-        let world = flat_world();
+        let mut world = flat_world();
         let gy = world.highest_solid(6, 6).unwrap_or(70);
         let mut mobs = vec![Mob::new(MobKind::Zombie, Vec3::new(6.5, gy as f32 + 1.05, 6.5))];
         let mut player = Player::new(Vec3::new(9.5, gy as f32 + 1.05, 6.5));
         let mut rng = Rng::new(9);
+        let mut arrows = Vec::new();
         let hp0 = player.health;
         for _ in 0..240 {
-            let _ = update_mobs(&world, &mut mobs, &mut player, 1.0 / 60.0, &mut rng);
+            let _ = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
         }
         assert!(player.health < hp0, "zombie should have damaged the player (hp {} -> {})", hp0, player.health);
+    }
+
+    #[test]
+    fn skeleton_shoots_arrows_that_hurt_player() {
+        let (mut world, gy) = flat_arena();
+        world.time = 0.75 * crate::world::DAY_LENGTH; // night: no daylight burning
+        let mut mobs = vec![Mob::new(MobKind::Skeleton, Vec3::new(6.5, gy as f32 + 1.02, 6.5))];
+        let mut player = Player::new(Vec3::new(14.5, gy as f32 + 1.02, 6.5));
+        let mut rng = Rng::new(11);
+        let mut arrows = Vec::new();
+        let hp0 = player.health;
+        let mut seen = 0usize;
+        for _ in 0..300 {
+            let _ = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
+            update_arrows(&world, &mut arrows, &mut player, 1.0 / 60.0);
+            seen = seen.max(arrows.len());
+        }
+        assert!(seen >= 1, "skeleton should have fired at least one arrow");
+        assert!(player.health < hp0, "arrows should have hurt the player (hp {} -> {})", hp0, player.health);
+        assert!(mobs.iter().any(|m| m.kind == MobKind::Skeleton && m.health > 0.0), "skeleton survives at night");
+    }
+
+    #[test]
+    fn creeper_explodes_breaks_blocks_and_dies() {
+        let (mut world, gy) = flat_arena();
+        world.time = 0.75 * crate::world::DAY_LENGTH;
+        let mut mobs = vec![Mob::new(MobKind::Creeper, Vec3::new(6.5, gy as f32 + 1.02, 6.5))];
+        let mut player = Player::new(Vec3::new(8.5, gy as f32 + 1.02, 6.5));
+        let mut rng = Rng::new(5);
+        let mut arrows = Vec::new();
+        let hp0 = player.health;
+        let mut killed_kinds = Vec::new();
+        for _ in 0..200 {
+            let killed = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
+            killed_kinds.extend(killed.into_iter().map(|(k, _)| k));
+        }
+        assert!(killed_kinds.contains(&MobKind::Creeper), "creeper must die in its own blast");
+        assert!(mobs.iter().all(|m| m.kind != MobKind::Creeper), "exploded creeper is removed");
+        assert!(player.health < hp0, "blast should hurt a nearby player (hp {} -> {})", hp0, player.health);
+        assert_eq!(world.get_block(6, gy, 6), crate::block::AIR, "blast must destroy ground blocks");
+        // containers in blast range stay intact (nothing stored in them can be lost)
+        world.set_block(15, gy + 1, 16, crate::block::CHEST);
+        let mut mobs2 = vec![Mob::new(MobKind::Creeper, Vec3::new(16.5, gy as f32 + 1.02, 16.5))];
+        let mut player2 = Player::new(Vec3::new(18.5, gy as f32 + 1.02, 16.5));
+        for _ in 0..200 {
+            let _ = update_mobs(&mut world, &mut mobs2, &mut player2, &mut arrows, 1.0 / 60.0, &mut rng);
+        }
+        assert!(mobs2.iter().all(|m| m.health <= 0.0), "second creeper must also explode");
+        assert_eq!(world.get_block(16, gy, 16), crate::block::AIR, "second blast removes its ground");
+        assert_eq!(world.get_block(15, gy + 1, 16), crate::block::CHEST, "chests are immune to blasts");
+    }
+
+    #[test]
+    fn spider_is_neutral_by_day_and_attacks_when_provoked() {
+        let (mut world, gy) = flat_arena();
+        let mut spider = Mob::new(MobKind::Spider, Vec3::new(6.5, gy as f32 + 1.02, 6.5));
+        spider.wander_timer = 100.0;
+        spider.wander_dir = Vec3::ZERO;
+        let mut mobs = vec![spider];
+        let mut player = Player::new(Vec3::new(10.5, gy as f32 + 1.02, 6.5));
+        let mut rng = Rng::new(13);
+        let mut arrows = Vec::new();
+        let hp0 = player.health;
+        for _ in 0..90 {
+            let _ = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
+        }
+        assert_eq!(player.health, hp0, "a spider must ignore the player in bright daylight");
+        // provoke it (hitting a mob sets flee_timer)
+        mobs[0].flee_timer = 12.0;
+        let mut hit = false;
+        for _ in 0..300 {
+            let _ = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
+            if player.health < hp0 {
+                hit = true;
+                break;
+            }
+        }
+        assert!(hit, "a provoked spider must chase and bite the player");
+    }
+
+    #[test]
+    fn new_kinds_roundtrip_through_saves() {
+        for kind in [MobKind::Skeleton, MobKind::Spider, MobKind::Creeper] {
+            let m = Mob::new(kind, Vec3::new(3.0, 70.0, -2.0));
+            let mut out = Vec::new();
+            MobSave::from_mob(&m).write(&mut out);
+            let mut cur = crate::world::Cursor { data: &out, pos: 0 };
+            let back = MobSave::read(&mut cur).expect("mob save read");
+            let mob = back.into_mob();
+            assert_eq!(mob.kind, kind);
+            assert!((mob.health - kind.max_health()).abs() < 1e-4);
+        }
     }
 
     #[test]
@@ -779,3 +1151,4 @@ mod tests {
         let _ = GRASS;
     }
 }
+

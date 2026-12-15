@@ -107,6 +107,15 @@ pub mod t {
     pub const FARMLAND_TOP: u8 = 129;
     pub const MOSSY_COBBLE: u8 = 130;
     pub const SPAWNER: u8 = 131;
+    // new mobs & their drops (row 8, cols 4-11)
+    pub const BONE: u8 = 132;
+    pub const STRING: u8 = 133;
+    pub const SKELETON_SKIN: u8 = 134;
+    pub const SKELETON_FACE: u8 = 135;
+    pub const SPIDER_SKIN: u8 = 136;
+    pub const SPIDER_FACE: u8 = 137;
+    pub const CREEPER_SKIN: u8 = 138;
+    pub const CREEPER_FACE: u8 = 139;
 }
 
 pub type Rgba = [u8; 4];
@@ -733,6 +742,140 @@ pub fn build_atlas() -> Vec<u8> {
                     let c = if d < 1.3 { [255, 170, 70, 255] } else { [196, 92, 34, 255] };
                     p.put(x, y, c);
                 }
+            }
+        }
+    }
+    // 132 bone (item icon)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BONE };
+        p.clear();
+        for i in 0..8usize {
+            let (x, y) = (3 + i, 12 - i);
+            p.put(x, y, [232, 232, 222, 255]);
+            p.put(x + 1, y, [212, 212, 202, 255]);
+            p.put(x + 1, y - 1, [236, 236, 228, 255]);
+        }
+        for (x, y) in [(2, 12), (3, 12), (2, 11), (3, 13), (12, 3), (11, 3), (12, 4), (12, 2), (4, 12), (11, 4)] {
+            p.put(x, y, [240, 240, 232, 255]);
+        }
+    }
+    // 133 string (item icon): a wavy white thread
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::STRING };
+        p.clear();
+        for x in 0..14usize {
+            let y = 7.5 + (x as f32 * 0.8).sin() * 3.4;
+            let yi = y.round() as usize;
+            p.put(x + 1, yi.clamp(1, 14), [232, 232, 238, 255]);
+            p.put(x + 1, (yi + 1).clamp(1, 14), [204, 204, 212, 255]);
+        }
+    }
+    // 134/135 skeleton skin & face
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SKELETON_SKIN };
+        p.fill_noise([208, 208, 198], 14.0, 370);
+        for y in 0..TILE {
+            if y % 4 == 1 {
+                for x in 0..TILE {
+                    let c = [176, 176, 166, 255];
+                    p.put(x, y, c);
+                }
+            }
+        }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SKELETON_FACE };
+        p.fill_noise([212, 212, 202], 12.0, 371);
+        for y in 5..8 {
+            for x in 2..5 {
+                p.put(x, y, [22, 22, 26, 255]);
+            }
+            for x in 10..13 {
+                p.put(x, y, [22, 22, 26, 255]);
+            }
+        }
+        p.put(7, 9, [70, 70, 70, 255]);
+        p.put(8, 9, [70, 70, 70, 255]);
+        for x in 4..12 {
+            if (x - 4) % 2 == 0 {
+                p.put(x, 11, [24, 24, 28, 255]);
+                p.put(x, 12, [24, 24, 28, 255]);
+            }
+        }
+    }
+    // 136/137 spider skin & face
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SPIDER_SKIN };
+        p.fill_noise([62, 52, 64], 18.0, 372);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                if x % 5 == 2 {
+                    p.put(x, y, shade([44, 36, 46], (p.noise(x, y, 373) - 0.5) * 12.0));
+                }
+            }
+        }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SPIDER_FACE };
+        p.fill_noise([56, 46, 58], 14.0, 374);
+        // four red eyes: two large, two small
+        for (x0, y0, w, h) in [(2usize, 5usize, 3usize, 3usize), (11, 5, 3, 3), (6, 4, 2, 2), (9, 4, 2, 2)] {
+            for y in y0..y0 + h {
+                for x in x0..x0 + w {
+                    p.put(x, y, [216, 52, 40, 255]);
+                }
+            }
+            p.put(x0, y0, [255, 116, 64, 255]);
+        }
+        for (x, y) in [(6, 10), (7, 11), (8, 11), (9, 10), (5, 12), (10, 12)] {
+            p.put(x, y, [20, 16, 22, 255]);
+        }
+    }
+    // 138/139 creeper skin (mottled green) & iconic face
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CREEPER_SKIN };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let cl = p.h(x / 2, y / 2, 375) % 100;
+                let c = if cl < 30 { [56u8, 122, 50] } else if cl < 72 { [72u8, 150, 64] } else { [94u8, 172, 80] };
+                p.put(x, y, shade(c, (p.noise(x, y, 376) - 0.5) * 10.0));
+            }
+        }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CREEPER_FACE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let cl = p.h(x / 2, y / 2, 377) % 100;
+                let c = if cl < 30 { [56u8, 122, 50] } else if cl < 72 { [72u8, 150, 64] } else { [94u8, 172, 80] };
+                p.put(x, y, shade(c, (p.noise(x, y, 378) - 0.5) * 10.0));
+            }
+        }
+        let dark = [14, 22, 16, 255];
+        for y in 4..8 {
+            for x in 2..6 {
+                p.put(x, y, dark);
+            }
+            for x in 10..14 {
+                p.put(x, y, dark);
+            }
+        }
+        for y in 8..10 {
+            for x in 6..10 {
+                p.put(x, y, dark);
+            }
+        }
+        for y in 10..12 {
+            for x in 4..12 {
+                p.put(x, y, dark);
+            }
+        }
+        for y in 12..15 {
+            for x in 4..6 {
+                p.put(x, y, dark);
+            }
+            for x in 10..12 {
+                p.put(x, y, dark);
             }
         }
     }
