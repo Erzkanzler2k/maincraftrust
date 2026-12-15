@@ -382,7 +382,7 @@ pub fn read_stack(r: &mut Cursor) -> Option<Option<ItemStack>> {
     }
 }
 
-// ---- crafting ----
+// ---- shaped crafting (Minecraft-style 2x2 / 3x3 grids) ----
 
 #[derive(Clone, Copy, Debug)]
 pub enum Ingredient {
@@ -390,85 +390,138 @@ pub enum Ingredient {
     AnyLog,
 }
 
-pub struct Recipe {
-    pub result: ItemStack,
-    pub inputs: &'static [(Ingredient, u8)],
-    /// true = needs a crafting table (3x3), false = craftable in the 2x2 inventory grid
-    pub table: bool,
+impl Ingredient {
+    pub fn matches(self, stack: Option<ItemStack>) -> bool {
+        match (self, stack) {
+            (_, None) => false,
+            (Ingredient::Item(id), Some(s)) => s.id == id,
+            (Ingredient::AnyLog, Some(s)) => matches!(
+                block_of_item(s.id),
+                Some(OAK_LOG) | Some(BIRCH_LOG) | Some(CHERRY_LOG) | Some(JUNGLE_LOG)
+            ),
+        }
+    }
 }
 
-fn inp(v: Vec<(Ingredient, u8)>) -> &'static [(Ingredient, u8)] {
+/// A shaped recipe: `pattern` rows (' ' = must be empty), `key` maps pattern chars to ingredients.
+pub struct Recipe {
+    pub result: ItemStack,
+    pub pattern: &'static [&'static str],
+    pub key: &'static [(char, Ingredient)],
+}
+
+fn key(v: Vec<(char, Ingredient)>) -> &'static [(char, Ingredient)] {
     Box::leak(v.into_boxed_slice())
+}
+
+fn ingredient_for(rec: &Recipe, ch: char) -> Option<Ingredient> {
+    rec.key.iter().find(|(c, _)| *c == ch).map(|(_, ing)| *ing)
 }
 
 pub fn recipes() -> &'static [Recipe] {
     static RECIPES: OnceLock<Vec<Recipe>> = OnceLock::new();
     RECIPES.get_or_init(|| {
         use Ingredient::*;
-        let mut v = Vec::new();
         let plank = OAK_PLANKS as u16;
+        let mut v = Vec::new();
         // basic 2x2 recipes
-        v.push(Recipe { result: ItemStack::new(plank, 4), inputs: inp(vec![(AnyLog, 1)]), table: false });
-        v.push(Recipe { result: ItemStack::new(ITEM_STICK, 4), inputs: inp(vec![(Item(plank), 2)]), table: false });
-        v.push(Recipe { result: ItemStack::new(CRAFTING_TABLE as u16, 1), inputs: inp(vec![(Item(plank), 4)]), table: false });
-        // crafting table recipes
-        v.push(Recipe { result: ItemStack::new(FURNACE as u16, 1), inputs: inp(vec![(Item(COBBLE as u16), 8)]), table: true });
+        v.push(Recipe { result: ItemStack::new(plank, 4), pattern: &["L"], key: key(vec![('L', AnyLog)]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_STICK, 4), pattern: &["P", "P"], key: key(vec![('P', Item(plank))]) });
+        v.push(Recipe { result: ItemStack::new(CRAFTING_TABLE as u16, 1), pattern: &["PP", "PP"], key: key(vec![('P', Item(plank))]) });
+        // crafting table (3x3) recipes
+        v.push(Recipe { result: ItemStack::new(FURNACE as u16, 1), pattern: &["CCC", "C C", "CCC"], key: key(vec![('C', Item(COBBLE as u16))]) });
         let materials: [(u16, u8); 4] = [(plank, 0), (COBBLE as u16, 1), (ITEM_IRON_INGOT, 2), (ITEM_DIAMOND, 3)];
         for (mat, tier) in materials {
+            let m = vec![('M', Item(mat)), ('S', Item(ITEM_STICK))];
             v.push(Recipe {
                 result: ItemStack::new(tool_item(tier, ToolKind::Pickaxe), 1),
-                inputs: inp(vec![(Item(mat), 3), (Item(ITEM_STICK), 2)]),
-                table: true,
+                pattern: &["MMM", " S ", " S "],
+                key: key(m.clone()),
             });
             v.push(Recipe {
                 result: ItemStack::new(tool_item(tier, ToolKind::Axe), 1),
-                inputs: inp(vec![(Item(mat), 3), (Item(ITEM_STICK), 2)]),
-                table: true,
+                pattern: &["MM", "MS", " S"],
+                key: key(m.clone()),
             });
             v.push(Recipe {
                 result: ItemStack::new(tool_item(tier, ToolKind::Shovel), 1),
-                inputs: inp(vec![(Item(mat), 1), (Item(ITEM_STICK), 2)]),
-                table: true,
+                pattern: &["M", "S", "S"],
+                key: key(m.clone()),
             });
             v.push(Recipe {
                 result: ItemStack::new(tool_item(tier, ToolKind::Sword), 1),
-                inputs: inp(vec![(Item(mat), 2), (Item(ITEM_STICK), 1)]),
-                table: true,
+                pattern: &["M", "M", "S"],
+                key: key(m),
             });
         }
         v
     })
 }
 
-pub fn can_craft(inv: &Inventory, recipe: &Recipe) -> bool {
-    recipe.inputs.iter().all(|&(ing, n)| inv.count_ingredient(ing) >= n as u32)
+/// Try to match the crafting grid (row-major, dim x dim) against every shaped recipe.
+/// Patterns may sit anywhere inside the grid as long as cells outside the pattern are empty.
+pub fn match_recipe(grid: &[Option<ItemStack>; 9], dim: usize) -> Option<usize> {
+    let dim = dim.clamp(1, 3);
+    for (idx, rec) in recipes().iter().enumerate() {
+        let ph = rec.pattern.len();
+        if ph == 0 || ph > dim {
+            continue;
+        }
+        let pw = rec.pattern.iter().map(|r| r.chars().count()).max().unwrap_or(0);
+        if pw == 0 || pw > dim {
+            continue;
+        }
+        for oy in 0..=(dim - ph) {
+            for ox in 0..=(dim - pw) {
+                let mut ok = true;
+                'cells: for gy in 0..dim {
+                    for gx in 0..dim {
+                        let stack = grid[gy * dim + gx];
+                        let inside = gx >= ox && gx < ox + pw && gy >= oy && gy < oy + ph;
+                        if inside {
+                            let ch = rec.pattern[gy - oy].chars().nth(gx - ox).unwrap_or(' ');
+                            if ch == ' ' {
+                                if stack.is_some() {
+                                    ok = false;
+                                    break 'cells;
+                                }
+                            } else {
+                                match ingredient_for(rec, ch) {
+                                    Some(ing) if ing.matches(stack) => {}
+                                    _ => {
+                                        ok = false;
+                                        break 'cells;
+                                    }
+                                }
+                            }
+                        } else if stack.is_some() {
+                            ok = false;
+                            break 'cells;
+                        }
+                    }
+                }
+                if ok {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+    None
 }
 
-/// Craft one batch if possible. Returns true on success.
-pub fn craft(inv: &mut Inventory, idx: usize) -> bool {
-    let Some(recipe) = recipes().get(idx) else { return false };
-    if !can_craft(inv, recipe) {
-        return false;
+/// Consume one item from every filled grid cell and return the crafted result, if the grid matches a recipe.
+pub fn craft_from_grid(grid: &mut [Option<ItemStack>; 9], dim: usize) -> Option<ItemStack> {
+    let idx = match_recipe(grid, dim)?;
+    let result = recipes()[idx].result;
+    for cell in grid.iter_mut() {
+        if let Some(s) = cell {
+            s.count -= 1;
+            if s.count == 0 {
+                *cell = None;
+            }
+        }
     }
-    for &(ing, n) in recipe.inputs {
-        inv.consume_ingredient(ing, n as u32);
-    }
-    let left = inv.add(recipe.result);
-    if left.is_some() {
-        // should not happen (consuming frees space), but never lose items silently
-        let _ = left;
-    }
-    true
-}
-
-pub fn ingredient_label(ing: Ingredient) -> &'static str {
-    match ing {
-        Ingredient::Item(ITEM_STICK) => "STICK",
-        Ingredient::Item(ITEM_IRON_INGOT) => "IRON INGOT",
-        Ingredient::Item(ITEM_DIAMOND) => "DIAMOND",
-        Ingredient::Item(id) => item_props(id).name,
-        Ingredient::AnyLog => "ANY LOG",
-    }
+    Some(result)
 }
 
 // ---- furnace ----
@@ -667,51 +720,91 @@ mod tests {
         assert_eq!(left.count, 5);
     }
 
-    #[test]
-    fn crafting_chain_from_logs_to_pickaxe() {
-        let mut inv = Inventory::new();
-        inv.add(ItemStack::new(OAK_LOG as u16, 4));
-        let rec = recipes();
-        let find = |res_id: u16| rec.iter().position(|r| r.result.id == res_id).unwrap();
-        // 4 logs -> 16 planks (4 crafts)
-        for _ in 0..4 {
-            assert!(craft(&mut inv, find(OAK_PLANKS as u16)));
+    fn st(id: u16) -> Option<ItemStack> {
+        Some(ItemStack::new(id, 1))
+    }
+
+    /// Build a grid of `dim` from rows of item ids (0 = empty), top-left aligned.
+    fn grid_from(dim: usize, cells: &[(usize, usize, u16)]) -> [Option<ItemStack>; 9] {
+        let mut g = [None; 9];
+        for &(x, y, id) in cells {
+            assert!(x < dim && y < dim);
+            g[y * dim + x] = st(id);
         }
-        assert_eq!(inv.count(OAK_PLANKS as u16), 16);
-        // planks -> sticks (2 planks -> 4 sticks)
-        assert!(craft(&mut inv, find(ITEM_STICK)));
-        assert_eq!(inv.count(ITEM_STICK), 4);
-        assert_eq!(inv.count(OAK_PLANKS as u16), 14);
-        // crafting table
-        assert!(craft(&mut inv, find(CRAFTING_TABLE as u16)));
-        assert_eq!(inv.count(CRAFTING_TABLE as u16), 1);
-        // wooden pickaxe: 3 planks + 2 sticks
-        let pick = tool_item(0, ToolKind::Pickaxe);
-        assert!(craft(&mut inv, find(pick)));
-        assert_eq!(inv.count(pick), 1);
-        assert_eq!(inv.count(OAK_PLANKS as u16), 7);
-        assert_eq!(inv.count(ITEM_STICK), 2);
-        // enough for one more pickaxe (3 planks + 2 sticks), then sticks run out
-        assert!(craft(&mut inv, find(pick)));
-        assert_eq!(inv.count(pick), 2);
-        assert_eq!(inv.count(OAK_PLANKS as u16), 4);
-        assert_eq!(inv.count(ITEM_STICK), 0);
-        assert!(!craft(&mut inv, find(pick)));
+        g
+    }
+
+    fn result_of(grid: &[Option<ItemStack>; 9], dim: usize) -> Option<ItemStack> {
+        let mut g = *grid;
+        craft_from_grid(&mut g, dim)
     }
 
     #[test]
-    fn recipes_cover_all_tools_and_are_placeable() {
-        let rec = recipes();
-        for tier in 0..4u8 {
-            for kind in [ToolKind::Pickaxe, ToolKind::Axe, ToolKind::Shovel, ToolKind::Sword] {
-                let id = tool_item(tier, kind);
-                assert!(rec.iter().any(|r| r.result.id == id && r.table), "missing recipe for tool {id}");
-            }
+    fn shaped_crafting_matches_minecraft_patterns() {
+        let planks = OAK_PLANKS as u16;
+        let stick = ITEM_STICK;
+        // any single log anywhere -> 4 planks (2x2 grid, bottom-right cell)
+        let g = grid_from(2, &[(1, 1, OAK_LOG as u16)]);
+        let r = result_of(&g, 2).expect("planks from log");
+        assert_eq!((r.id, r.count), (planks, 4));
+        let r = result_of(&grid_from(2, &[(0, 0, BIRCH_LOG as u16)]), 2).expect("birch log");
+        assert_eq!((r.id, r.count), (planks, 4));
+        // sticks need planks stacked vertically, not side by side
+        assert_eq!(result_of(&grid_from(2, &[(0, 0, planks), (0, 1, planks)]), 2).unwrap().id, stick);
+        assert!(result_of(&grid_from(2, &[(0, 0, planks), (1, 0, planks)]), 2).is_none());
+        assert!(result_of(&grid_from(3, &[(0, 0, planks), (1, 0, planks)]), 3).is_none());
+        // crafting table: 2x2 planks
+        let r = result_of(&grid_from(2, &[(0, 0, planks), (1, 0, planks), (0, 1, planks), (1, 1, planks)]), 2).unwrap();
+        assert_eq!(r.id, CRAFTING_TABLE as u16);
+        // furnace needs 3x3 ring, impossible in 2x2
+        let ring: Vec<(usize, usize, u16)> = (0..3)
+            .flat_map(|y| (0..3).map(move |x| (x, y)))
+            .filter(|(x, y)| !(*x == 1 && *y == 1))
+            .map(|(x, y)| (x, y, COBBLE as u16))
+            .collect();
+        let furnace_grid = grid_from(3, &ring);
+        let r = result_of(&furnace_grid, 3).unwrap();
+        assert_eq!(r.id, FURNACE as u16);
+        assert!(result_of(&furnace_grid, 2).is_none());
+        // axes / shovels / swords
+        let axe = grid_from(3, &[(0, 0, planks), (1, 0, planks), (0, 1, planks), (1, 1, stick), (1, 2, stick)]);
+        assert_eq!(result_of(&axe, 3).unwrap().id, tool_item(0, ToolKind::Axe));
+        let shovel = grid_from(3, &[(2, 2, planks), (2, 1, stick), (2, 0, stick)]); // 2x2 rotated? no: vertical line M,S,S placed at bottom-right
+        let shovel_ok = grid_from(3, &[(1, 0, planks), (1, 1, stick), (1, 2, stick)]);
+        assert_eq!(result_of(&shovel_ok, 3).unwrap().id, tool_item(0, ToolKind::Shovel));
+        let _ = shovel;
+        let sword = grid_from(3, &[(0, 0, planks), (0, 1, planks), (0, 2, stick)]);
+        assert_eq!(result_of(&sword, 3).unwrap().id, tool_item(0, ToolKind::Sword));
+    }
+
+    #[test]
+    fn recipes_cover_all_tools_and_grid_consumes_one_of_each() {
+        let materials = [OAK_PLANKS as u16, COBBLE as u16, ITEM_IRON_INGOT, ITEM_DIAMOND];
+        for (tier, mat) in materials.iter().enumerate() {
+            let pick = grid_from(3, &[(0, 0, *mat), (1, 0, *mat), (2, 0, *mat), (1, 1, ITEM_STICK), (1, 2, ITEM_STICK)]);
+            let r = result_of(&pick, 3).expect("pickaxe pattern");
+            assert_eq!(r.id, tool_item(tier as u8, ToolKind::Pickaxe));
+            assert_eq!(r.dur, TIER_DURABILITY[tier] as u16);
+            let axe = grid_from(3, &[(1, 0, *mat), (2, 0, *mat), (1, 1, *mat), (2, 1, ITEM_STICK), (2, 2, ITEM_STICK)]);
+            assert_eq!(result_of(&axe, 3).unwrap().id, tool_item(tier as u8, ToolKind::Axe));
+            let shovel = grid_from(3, &[(0, 0, *mat), (0, 1, ITEM_STICK), (0, 2, ITEM_STICK)]);
+            assert_eq!(result_of(&shovel, 3).unwrap().id, tool_item(tier as u8, ToolKind::Shovel));
+            let sword = grid_from(3, &[(2, 0, *mat), (2, 1, *mat), (2, 2, ITEM_STICK)]);
+            assert_eq!(result_of(&sword, 3).unwrap().id, tool_item(tier as u8, ToolKind::Sword));
         }
-        for r in rec {
-            assert!(item_props(r.result.id).name != "UNKNOWN");
-            assert!(!r.inputs.is_empty());
+        // multiple items per cell: each craft consumes exactly one of each filled cell
+        let planks = OAK_PLANKS as u16;
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        for i in 0..4 {
+            g[i] = Some(ItemStack::new(planks, 3));
         }
+        let r = craft_from_grid(&mut g, 2).unwrap();
+        assert_eq!((r.id, r.count), (CRAFTING_TABLE as u16, 1));
+        assert!(g[..4].iter().all(|c| c.unwrap().count == 2));
+        let _ = craft_from_grid(&mut g, 2).unwrap();
+        let _ = craft_from_grid(&mut g, 2).unwrap();
+        assert!(g[..4].iter().all(|c| c.is_none()));
+        assert!(craft_from_grid(&mut g, 2).is_none(), "empty grid yields nothing");
     }
 
     #[test]

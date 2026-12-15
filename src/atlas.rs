@@ -93,6 +93,12 @@ pub mod t {
     pub const TOOL_BASE: u8 = 96;
     /// 7 food tiles: raw/cooked pork, raw/cooked beef, raw/cooked mutton, rotten flesh
     pub const FOOD_BASE: u8 = 112;
+    // player skin (inventory preview)
+    pub const PLAYER_FACE: u8 = 120;
+    pub const PLAYER_HAIR: u8 = 121;
+    pub const PLAYER_SKIN: u8 = 122;
+    pub const PLAYER_SHIRT: u8 = 123;
+    pub const PLAYER_PANTS: u8 = 124;
 }
 
 pub type Rgba = [u8; 4];
@@ -1195,6 +1201,51 @@ pub fn build_atlas() -> Vec<u8> {
     for (tile, base, dark, light) in foods {
         draw_lump(&mut buf, tile, base, dark, light, 6.0, 4.2);
     }
+    // ---- player skin (120..124) ----
+    {
+        // face: skin + dark hair fringe + eyes + nose + mouth (Steve-like)
+        let mut p = Painter { buf: &mut buf, tile: t::PLAYER_FACE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 900) - 0.5) * 10.0;
+                p.put(x, y, shade([198, 148, 116], n));
+            }
+        }
+        for x in 0..TILE {
+            let fringe = 3 + (p.h(x, 0, 901) % 2) as usize;
+            for y in 0..fringe {
+                p.put(x, y, [74, 52, 36, 255]);
+            }
+        }
+        for y in 1..3 { p.put(2, y, [74, 52, 36, 255]); p.put(13, y, [74, 52, 36, 255]); }
+        // eyes: white with blue pupils
+        for x in 3..6 { p.put(x, 7, [240, 240, 240, 255]); p.put(x, 8, [240, 240, 240, 255]); }
+        for x in 10..13 { p.put(x, 7, [240, 240, 240, 255]); p.put(x, 8, [240, 240, 240, 255]); }
+        for y in 7..9 { p.put(4, y, [70, 86, 176, 255]); p.put(11, y, [70, 86, 176, 255]); }
+        // nose
+        for y in 9..11 { for x in 7..9 { p.put(x, y, [172, 118, 90, 255]); } }
+        // mouth
+        for x in 5..11 { p.put(x, 12, [122, 72, 58, 255]); }
+        for x in 6..10 { p.put(x, 13, [110, 64, 52, 255]); }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PLAYER_HAIR };
+        p.fill_noise([74, 52, 36], 16.0, 902);
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PLAYER_SKIN };
+        p.fill_noise([198, 148, 116], 10.0, 903);
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PLAYER_SHIRT };
+        p.fill_noise([0, 168, 168], 14.0, 904);
+        for y in 10..12 { for x in 0..TILE { p.put(x, y, shade([0, 140, 142], (p.noise(x, y, 905) - 0.5) * 10.0)); } }
+        for x in 0..TILE { p.put(x, 0, [0, 150, 152, 255]); }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PLAYER_PANTS };
+        p.fill_noise([62, 62, 168], 12.0, 906);
+    }
 
     buf
 }
@@ -1233,5 +1284,13 @@ mod tests {
         assert!(cherry[0] > 0.7 && cherry[2] > 0.55, "cherry leaves are not pink: {cherry:?}");
         let terra = tile_avg(&buf, t::TERRA_ORANGE);
         assert!(terra[0] > terra[1] && terra[1] > terra[2], "terracotta orange wrong: {terra:?}");
+        // player skin tiles must be painted (opaque)
+        for tile in [t::PLAYER_FACE, t::PLAYER_HAIR, t::PLAYER_SKIN, t::PLAYER_SHIRT, t::PLAYER_PANTS] {
+            let col = tile as usize % COLS;
+            let row = tile as usize / COLS;
+            let i = ((row * TILE + 8) * SIZE + col * TILE + 8) * 4;
+            assert_eq!(buf[i + 3], 255, "player tile {tile} missing alpha");
+            assert!(buf[i] as u32 + buf[i + 1] as u32 + buf[i + 2] as u32 > 60, "player tile {tile} is black");
+        }
     }
 }

@@ -97,7 +97,8 @@ enum InvUi {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum UiSlot {
     InvSlot(usize),
-    Recipe(usize),
+    CraftSlot(usize),
+    CraftOutput,
     FurnaceSlot(u8),
     CreativeBlock(u8),
 }
@@ -146,6 +147,15 @@ pub struct Renderer {
     line_pipeline: wgpu::RenderPipeline,
     hud_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
+    /// single-sample pipeline + resources for the 3D player preview in the inventory screen
+    model_pipeline: wgpu::RenderPipeline,
+    model_globals_buf: wgpu::Buffer,
+    model_bind_group: wgpu::BindGroup,
+    model_depth_view: wgpu::TextureView,
+    model_vb: wgpu::Buffer,
+    model_ib: wgpu::Buffer,
+    model_verts: Vec<Vertex>,
+    model_indices: Vec<u32>,
     sample_count: u32,
 
     line_buf: wgpu::Buffer,
@@ -160,7 +170,11 @@ pub struct Renderer {
     ui_hover_label: Option<String>,
     inv_ui: InvUi,
     held_stack: Option<ItemStack>,
-    recipe_scroll: usize,
+    craft_grid: [Option<ItemStack>; 9],
+    craft_result: Option<usize>,
+    /// screen rectangle (pixels) where the 3D player preview is drawn
+    preview_rect: Option<(f32, f32, f32, f32)>,
+    preview_hover: (f32, f32),
     item_entities: Vec<ItemEntity>,
     right_click_pressed: bool,
     break_need_hint: Option<&'static str>,
@@ -470,7 +484,7 @@ impl Renderer {
             wgpu::PrimitiveTopology::TriangleList, Some(wgpu::Face::Back), true, wgpu::CompareFunction::Less, None, sample_count, scene_format,
         );
         let terrain_water = make_pipeline(
-            &device, &pipeline_layout, &terrain_mod, "vs_terrain", "fs_water", Some(vertex_layout),
+            &device, &pipeline_layout, &terrain_mod, "vs_terrain", "fs_water", Some(vertex_layout.clone()),
             wgpu::PrimitiveTopology::TriangleList, None, false, wgpu::CompareFunction::Less, Some(wgpu::BlendState::ALPHA_BLENDING), sample_count, scene_format,
         );
         let line_pipeline = make_pipeline(
@@ -515,6 +529,11 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
+        // single-sample copy of the terrain pipeline for the inventory character preview
+        let model_pipeline = make_pipeline(
+            &device, &pipeline_layout, &terrain_mod, "vs_terrain", "fs_opaque", Some(vertex_layout),
+            wgpu::PrimitiveTopology::TriangleList, Some(wgpu::Face::Back), true, wgpu::CompareFunction::Less, None, 1, scene_format,
+        );
 
         let line_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lines"),
@@ -537,6 +556,34 @@ impl Renderer {
         let mob_ib = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mob_ib"),
             size: (MOB_I_CAP * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let model_globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("model_globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let model_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("model_bind_group"),
+            layout: &bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: model_globals_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+        let model_depth_view = create_model_depth(&device, &config);
+        let model_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("model_vb"),
+            size: (1024 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let model_ib = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("model_ib"),
+            size: (1536 * std::mem::size_of::<u32>()) as u64,
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -602,6 +649,14 @@ impl Renderer {
             line_pipeline,
             hud_pipeline,
             post_pipeline,
+            model_pipeline,
+            model_globals_buf,
+            model_bind_group,
+            model_depth_view,
+            model_vb,
+            model_ib,
+            model_verts: Vec::with_capacity(256),
+            model_indices: Vec::with_capacity(384),
             sample_count,
             line_buf,
             hud_buf,
@@ -615,7 +670,10 @@ impl Renderer {
             ui_hover_label: None,
             inv_ui: InvUi::None,
             held_stack: None,
-            recipe_scroll: 0,
+            craft_grid: [None; 9],
+            craft_result: None,
+            preview_rect: None,
+            preview_hover: (0.0, 0.0),
             item_entities: Vec::new(),
             right_click_pressed: false,
             break_need_hint: None,
@@ -752,11 +810,41 @@ impl Renderer {
                     renderer.player.inv.add(st);
                 }
                 match ui.as_str() {
-                    "inventory" => renderer.open_inventory(InvUi::Survival { table: false }),
-                    "table" => renderer.open_inventory(InvUi::Survival { table: true }),
+                    "inventory" => {
+                        renderer.open_inventory(InvUi::Survival { table: false });
+                        for i in 0..4 {
+                            renderer.craft_grid[i] = Some(ItemStack::new(OAK_PLANKS as u16, 1));
+                        }
+                    }
+                    "table" => {
+                        renderer.open_inventory(InvUi::Survival { table: true });
+                        // wooden pickaxe pattern: planks on top, sticks down the middle
+                        for x in 0..3 {
+                            renderer.craft_grid[x] = Some(ItemStack::new(OAK_PLANKS as u16, 1));
+                        }
+                        renderer.craft_grid[4] = Some(ItemStack::new(items::ITEM_STICK, 1));
+                        renderer.craft_grid[7] = Some(ItemStack::new(items::ITEM_STICK, 1));
+                    }
                     "creative" => {
                         renderer.toggle_mode();
                         renderer.open_inventory(InvUi::Creative);
+                    }
+                    "furnace_live" => {
+                        // places a furnace in front and leaves the player in the game (for interaction tests)
+                        let p = renderer.player.pos;
+                        let f = renderer.player.forward();
+                        let hdir = Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
+                        let tx = (p.x + hdir.x * 2.2).floor() as i32;
+                        let tz = (p.z + hdir.z * 2.2).floor() as i32;
+                        let ty = (p.y + 0.5).floor() as i32; // feet-level air cell, furnace sits on the ground
+                        for dy in 0..3 {
+                            renderer.world.set_block(tx, ty + dy, tz, AIR);
+                        }
+                        renderer.world.set_block(tx, ty, tz, FURNACE);
+                        renderer.world.notify_fluid(tx, ty, tz);
+                        let eye_y = p.y + crate::player::EYE_HEIGHT;
+                        renderer.player.pitch = ((ty as f32 + 0.5 - eye_y) / 2.2).atan();
+                        renderer.player.selected = 7; // raw iron
                     }
                     "furnace" => {
                         let p = renderer.player.pos;
@@ -915,7 +1003,9 @@ impl Renderer {
         self.inv_ui = ui;
         self.inventory_open = true;
         self.held_stack = None;
-        self.recipe_scroll = 0;
+        self.craft_grid = [None; 9];
+        self.craft_result = None;
+        self.preview_rect = None;
         self.ui_slots.clear();
         self.release_cursor();
     }
@@ -924,6 +1014,13 @@ impl Renderer {
         if let Some(hs) = self.held_stack.take() {
             self.give_or_drop(hs);
         }
+        // return items left on the crafting grid so nothing is ever lost
+        let grid = std::mem::replace(&mut self.craft_grid, [None; 9]);
+        for st in grid.into_iter().flatten() {
+            self.give_or_drop(st);
+        }
+        self.craft_result = None;
+        self.preview_rect = None;
         self.inventory_open = false;
         self.inv_ui = InvUi::None;
         self.capture_cursor_inner();
@@ -1029,33 +1126,110 @@ impl Renderer {
         }
     }
 
-    /// The click handler for inventory / furnace / recipe / creative-catalog regions.
-    fn click_ui_slot(&mut self, slot: UiSlot) {
+    /// The click handler for inventory / crafting / furnace / creative-catalog regions.
+    fn click_ui_slot(&mut self, slot: UiSlot, right: bool) {
         match slot {
             UiSlot::CreativeBlock(b) => {
                 let sel = self.player.selected;
                 self.player.inv.slots[sel] = Some(ItemStack::new(b as u16, 64));
             }
-            UiSlot::InvSlot(i) => self.click_inv_slot(i),
-            UiSlot::Recipe(idx) => {
-                if let InvUi::Survival { table } = self.inv_ui {
-                    let recs = items::recipes();
-                    let Some(rec) = recs.get(idx) else { return };
-                    if rec.table && !table {
-                        self.toast = Some(("NEEDS A CRAFTING TABLE".into(), 1.4));
-                        return;
+            UiSlot::InvSlot(i) => {
+                if !right {
+                    self.click_inv_slot(i);
+                }
+            }
+            UiSlot::CraftSlot(i) => self.click_craft_slot(i, right),
+            UiSlot::CraftOutput => self.click_craft_output(right),
+            UiSlot::FurnaceSlot(k) => {
+                if !right {
+                    self.click_furnace_slot(k);
+                }
+            }
+        }
+    }
+
+    fn craft_dim(&self) -> usize {
+        if matches!(self.inv_ui, InvUi::Survival { table: true }) { 3 } else { 2 }
+    }
+
+    /// Click a slot of the crafting grid: left = place/merge/pick the whole stack, right = place one item.
+    fn click_craft_slot(&mut self, i: usize, right: bool) {
+        let dim = self.craft_dim();
+        if i >= dim * dim {
+            return;
+        }
+        match self.held_stack {
+            None => {
+                self.held_stack = self.craft_grid[i].take();
+            }
+            Some(mut h) => {
+                if right {
+                    // place exactly one item
+                    match self.craft_grid[i].as_mut() {
+                        None => {
+                            self.craft_grid[i] = Some(ItemStack { id: h.id, count: 1, dur: h.dur });
+                            h.count -= 1;
+                            self.held_stack = if h.count == 0 { None } else { Some(h) };
+                        }
+                        Some(g) if g.id == h.id && g.dur == h.dur && g.count < items::item_props(g.id).max_stack => {
+                            g.count += 1;
+                            h.count -= 1;
+                            self.held_stack = if h.count == 0 { None } else { Some(h) };
+                        }
+                        _ => {}
                     }
-                    if !items::can_craft(&self.player.inv, rec) {
-                        self.toast = Some(("MISSING MATERIALS".into(), 1.4));
-                        return;
-                    }
-                    if items::craft(&mut self.player.inv, idx) {
-                        let name = items::item_props(rec.result.id).name;
-                        self.toast = Some((format!("CRAFTED {} x{}", name, rec.result.count), 1.2));
+                } else {
+                    match self.craft_grid[i] {
+                        None => {
+                            self.craft_grid[i] = Some(h);
+                            self.held_stack = None;
+                        }
+                        Some(mut g) => {
+                            let max = items::item_props(h.id).max_stack;
+                            if g.id == h.id && g.dur == h.dur && max > 1 {
+                                let room = max.saturating_sub(g.count).min(h.count);
+                                g.count += room;
+                                h.count -= room;
+                                self.craft_grid[i] = Some(g);
+                                self.held_stack = if h.count == 0 { None } else { Some(h) };
+                            } else {
+                                self.craft_grid[i] = Some(h);
+                                self.held_stack = Some(g);
+                            }
+                        }
                     }
                 }
             }
-            UiSlot::FurnaceSlot(k) => self.click_furnace_slot(k),
+        }
+    }
+
+    /// Click the crafting result slot: takes / merges one craft if the grid matches a recipe.
+    fn click_craft_output(&mut self, _right: bool) {
+        let dim = self.craft_dim();
+        let Some(idx) = items::match_recipe(&self.craft_grid, dim) else { return };
+        let result = items::recipes()[idx].result;
+        let can_take = match self.held_stack {
+            None => true,
+            Some(h) => {
+                let max = items::item_props(h.id).max_stack as u16;
+                h.id == result.id && h.dur == result.dur && max > 1 && (h.count as u16 + result.count as u16) <= max
+            }
+        };
+        if !can_take {
+            return;
+        }
+        // consume one item from every filled grid cell
+        for cell in self.craft_grid.iter_mut() {
+            if let Some(s) = cell {
+                s.count -= 1;
+                if s.count == 0 {
+                    *cell = None;
+                }
+            }
+        }
+        match self.held_stack.as_mut() {
+            None => self.held_stack = Some(result),
+            Some(h) => h.count += result.count,
         }
     }
 
@@ -1251,6 +1425,7 @@ impl Renderer {
         self.scene_msaa_view = msaa;
         self.scene_resolve_view = resolve;
         self.scene_bind_group = make_scene_bind_group(&self.device, &self.scene_layout, &self.scene_resolve_view, &self.scene_sampler);
+        self.model_depth_view = create_model_depth(&self.device, &self.config);
     }
 
     // ---------------- cursor / focus ----------------
@@ -1542,7 +1717,7 @@ impl Renderer {
             return;
         }
         if self.inventory_open {
-            if pressed && button == MouseButton::Left {
+            if pressed && (button == MouseButton::Left || button == MouseButton::Right) {
                 let (mx, my) = self.cursor_pos;
                 let hit = self
                     .ui_slots
@@ -1551,7 +1726,7 @@ impl Renderer {
                     .find(|(x, y, w, h, _)| mx >= *x && mx <= *x + *w && my >= *y && my <= *y + *h)
                     .map(|s| s.4);
                 if let Some(slot) = hit {
-                    self.click_ui_slot(slot);
+                    self.click_ui_slot(slot, button == MouseButton::Right);
                 }
             }
             return;
@@ -1590,10 +1765,6 @@ impl Renderer {
 
     pub fn on_scroll(&mut self, dy: f32) {
         if self.inventory_open {
-            if matches!(self.inv_ui, InvUi::Survival { .. }) && dy != 0.0 {
-                let d = if dy < 0.0 { 1isize } else { -1 };
-                self.recipe_scroll = ((self.recipe_scroll as isize) + d).max(0) as usize;
-            }
             return;
         }
         if !self.playing || dy == 0.0 {
@@ -1789,6 +1960,10 @@ impl Renderer {
             self.mouse_right = false;
             self.breaking = None;
             self.break_progress = 0.0;
+            // furnaces keep smelting while their UI is open so progress is visible live
+            if self.inventory_open && !self.in_menu && self.loading.is_none() {
+                self.world.tick_furnaces(dt);
+            }
         }
         if self.loading.is_none() {
             self.update_chunks();
@@ -2433,6 +2608,67 @@ impl Renderer {
                 pass.draw(0..hud_verts as u32, 0..1);
             }
         }
+        // 3D player preview (inventory screen): single-sample pass into the resolved scene,
+        // drawn after the HUD so the model sits on top of the grey panel, restricted to its viewport.
+        if let Some((vx, vy, vw, vh)) = self.preview_rect {
+            if vw > 8.0 && vh > 8.0 {
+                let mut verts = std::mem::take(&mut self.model_verts);
+                let mut idx = std::mem::take(&mut self.model_indices);
+                let (hx, hy) = self.preview_hover;
+                let yaw = hx.clamp(-1.0, 1.0) * 0.85;
+                let head_pitch = (-hy.clamp(-1.0, 1.0)) * 0.5;
+                let swing = (self.tick * 1.8).sin() * 0.06;
+                build_player_model(yaw, head_pitch, swing, &mut verts, &mut idx);
+                let n_idx = idx.len().min(1536);
+                if n_idx > 0 {
+                    self.queue.write_buffer(&self.model_vb, 0, bytemuck::cast_slice(&verts));
+                    self.queue.write_buffer(&self.model_ib, 0, bytemuck::cast_slice(&idx[..n_idx]));
+                    let target = Vec3::new(0.0, 0.99, 0.0);
+                    let eye = Vec3::new(0.0, 1.14, 3.9);
+                    let aspect = (vw / vh).max(0.05);
+                    let proj = Mat4::perspective_rh(26.0f32.to_radians(), aspect, 0.1, 50.0);
+                    let view_m = Mat4::look_to_rh(eye, (target - eye).normalize(), Vec3::Y);
+                    let vp = proj * view_m;
+                    let mg = Globals {
+                        view_proj: vp.to_cols_array_2d(),
+                        inv_view_proj: vp.inverse().to_cols_array_2d(),
+                        cam_pos: [eye.x, eye.y, eye.z, 1.0],
+                        sun_dir: [0.25, 0.85, 0.45, 0.0],
+                        fog_color: [0.0, 0.0, 0.0, 1.0],
+                        params: [self.tick, 1000.0, 2000.0, 1.0],
+                        screen: [w, h, 0.0, 0.0],
+                        fx: [0.0; 4],
+                    };
+                    self.queue.write_buffer(&self.model_globals_buf, 0, bytemuck::bytes_of(&mg));
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("model_pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &self.scene_resolve_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                            })],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: &self.model_depth_view,
+                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                        });
+                        pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
+                        pass.set_pipeline(&self.model_pipeline);
+                        pass.set_bind_group(0, &self.model_bind_group, &[]);
+                        pass.set_vertex_buffer(0, self.model_vb.slice(..));
+                        pass.set_index_buffer(self.model_ib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..n_idx as u32, 0, 0..1);
+                    }
+                }
+                self.model_verts = verts;
+                self.model_indices = idx;
+            }
+        }
+
         // post-processing pass to the swapchain (must run outside the main pass borrow)
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2645,186 +2881,218 @@ impl Renderer {
         s
     }
 
-    /// A clickable inventory slot with hover highlight and tooltip tracking.
+    /// Classic Minecraft-style grey window with a light/dark bevel.
+    fn mc_panel(&mut self, x: f32, y: f32, w: f32, h: f32, u: f32) {
+        let o = 2.0 * u;
+        self.hud.rect(x - o, y - o, w + 2.0 * o, h + 2.0 * o, rgba(0.04, 0.04, 0.04, 0.92));
+        self.hud.rect(x, y, w, h, rgba(0.60, 0.60, 0.60, 0.98));
+        let l = 2.0 * u;
+        let light = rgba(0.88, 0.88, 0.88, 0.95);
+        let dark = rgba(0.34, 0.34, 0.34, 0.95);
+        self.hud.rect(x, y, w, l, light);
+        self.hud.rect(x, y, l, h, light);
+        self.hud.rect(x, y + h - l, w, l, dark);
+        self.hud.rect(x + w - l, y + l, l, h - l, dark);
+        self.hud.rect(x + l, y + l, w - 2.0 * l, 1.0 * u, rgba(0.52, 0.52, 0.52, 0.6));
+    }
+
+    /// Inset inventory slot (dark top/left, light bottom/right), Minecraft style.
+    fn mc_slot_bg(&mut self, x: f32, y: f32, w: f32, h: f32, u: f32, hovered: bool) {
+        let fill = if hovered { rgba(0.52, 0.52, 0.52, 0.98) } else { rgba(0.33, 0.33, 0.33, 0.98) };
+        self.hud.rect(x, y, w, h, fill);
+        let l = 1.5 * u;
+        let dark = rgba(0.15, 0.15, 0.15, 0.95);
+        let light = rgba(0.82, 0.82, 0.82, 0.95);
+        self.hud.rect(x, y, w, l, dark);
+        self.hud.rect(x, y, l, h, dark);
+        self.hud.rect(x, y + h - l, w, l, light);
+        self.hud.rect(x + w - l, y, l, h, light);
+    }
+
+    /// A clickable slot with hover highlight and tooltip tracking.
     fn ui_slot(&mut self, x: f32, y: f32, w: f32, h: f32, u: f32, slot: UiSlot, stack: Option<ItemStack>, show_count: bool) {
         let (mx, my) = self.cursor_pos;
         let hovered = mx >= x && mx <= x + w && my >= y && my <= y + h;
-        self.hud.rect(x, y, w, h, rgba(0.21, 0.19, 0.17, 0.92));
-        self.hud.frame(x, y, w, h, 1.5 * u, rgba(0.0, 0.0, 0.0, 0.5));
+        self.mc_slot_bg(x, y, w, h, u, hovered);
         if let Some(st) = stack {
             self.draw_stack_icon(x, y, w, u, st, show_count);
             if hovered {
                 self.ui_hover_label = Some(self.stack_label(st));
             }
         }
-        if hovered {
-            self.hud.frame(x - 1.5 * u, y - 1.5 * u, w + 3.0 * u, h + 3.0 * u, 2.5 * u, rgba(1.0, 1.0, 1.0, 0.95));
-        }
         self.ui_slots.push((x, y, w, h, slot));
     }
 
     fn build_creative_ui(&mut self, w: f32, h: f32, u: f32) {
         let blocks = placeable();
-        let cols = 10usize;
+        let cols = 9usize;
         let rows = (blocks.len() + cols - 1) / cols;
-        let islot = 48.0 * u;
-        let ipad = 5.0 * u;
-        let pw = cols as f32 * (islot + ipad) + ipad;
-        let ph = rows as f32 * (islot + ipad) + ipad + 52.0 * u;
+        let islot = 42.0 * u;
+        let igap = 2.0 * u;
+        let pad = 14.0 * u;
+        let pw = cols as f32 * (islot + igap) - igap + 2.0 * pad;
+        let ph = rows as f32 * (islot + igap) - igap + 26.0 * u + 2.0 * pad;
         let px0 = (w - pw) * 0.5;
         let py0 = (h - ph) * 0.5;
-        self.hud.rect(px0, py0, pw, ph, rgba(0.13, 0.11, 0.09, 0.94));
-        self.hud.frame(px0, py0, pw, ph, 2.0 * u, rgba(0.62, 0.50, 0.32, 1.0));
-        self.hud.text(px0 + ipad + 4.0 * u, py0 + 13.0 * u, "CREATIVE INVENTORY", 2.0 * u, rgba(1.0, 0.92, 0.75, 1.0));
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(px0 + pad, py0 + 12.0 * u, "CREATIVE INVENTORY", 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
         for (idx, &id) in blocks.iter().enumerate() {
-            let sx = px0 + ipad + (idx % cols) as f32 * (islot + ipad);
-            let sy = py0 + 52.0 * u + (idx / cols) as f32 * (islot + ipad);
+            let sx = px0 + pad + (idx % cols) as f32 * (islot + igap);
+            let sy = py0 + 28.0 * u + (idx / cols) as f32 * (islot + igap);
             self.ui_slot(sx, sy, islot, islot, u, UiSlot::CreativeBlock(id), Some(ItemStack::new(id as u16, 64)), true);
         }
         let hint = format!(
             "CLICK A BLOCK TO PUT 64 INTO HOTBAR SLOT {}   -   N: SWITCH TO SURVIVAL   -   E / ESC: CLOSE",
             self.player.selected + 1
         );
-        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, &hint, 1.2 * u, rgba(1.0, 1.0, 1.0, 0.9));
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, &hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
     fn build_survival_ui(&mut self, w: f32, h: f32, u: f32, table: bool) {
-        let pw = 720.0 * u;
-        let ph = 438.0 * u;
+        let dim = if table { 3usize } else { 2usize };
+        let slot = 40.0 * u;
+        let gap = 2.0 * u;
+        let step = slot + gap;
+        let grid_w = dim as f32 * step - gap;
+        let grid_h = grid_w;
+        let pad = 14.0 * u;
+        let inv_w = 9.0 * step - gap;
+        let pw = inv_w + 2.0 * pad;
+        let arrow_w = 22.0 * u;
+        let out_slot = 44.0 * u;
+        let gap_arrow = 10.0 * u;
+        let cluster_w = grid_w + gap_arrow + arrow_w + gap_arrow + out_slot;
+        let title_h = 28.0 * u;
+        let preview_w = 76.0 * u;
+        let preview_h = 112.0 * u;
+        let top_h = if table { (grid_h + 4.0 * u).max(preview_h) } else { preview_h };
+        let inv_y_rel = title_h + top_h + 12.0 * u;
+        let inv_h = 3.0 * step - gap;
+        let hot_gap = 10.0 * u;
+        let ph = pad + inv_y_rel + inv_h + hot_gap + slot + pad;
         let px0 = (w - pw) * 0.5;
         let py0 = (h - ph) * 0.5;
-        self.hud.rect(px0, py0, pw, ph, rgba(0.13, 0.11, 0.09, 0.95));
-        self.hud.frame(px0, py0, pw, ph, 2.0 * u, rgba(0.62, 0.50, 0.32, 1.0));
-        self.hud.text(px0 + 16.0 * u, py0 + 12.0 * u, if table { "CRAFTING TABLE" } else { "INVENTORY" }, 2.0 * u, rgba(1.0, 0.92, 0.75, 1.0));
-        let slot = 40.0 * u;
-        let gap = 4.0 * u;
-        let sx0 = px0 + 18.0 * u;
-        let sy0 = py0 + 46.0 * u;
-        // main storage: 3 rows x 9 (slots 9..36)
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(
+            px0 + pad,
+            py0 + 12.0 * u,
+            if table { "CRAFTING TABLE" } else { "CRAFTING" },
+            1.6 * u,
+            rgba(0.22, 0.22, 0.22, 1.0),
+        );
+
+        // ---- top area: character preview + 2x2, or only the 3x3 grid ----
+        let top_y = py0 + pad + title_h;
+        let cluster_x = if table {
+            px0 + (pw - cluster_w) * 0.5
+        } else {
+            let pvx = px0 + pad;
+            let pvy = top_y + (top_h - preview_h) * 0.5;
+            self.mc_slot_bg(pvx, pvy, preview_w, preview_h, u, false);
+            self.preview_rect = Some((pvx, pvy, preview_w, preview_h));
+            let (mx, my) = self.cursor_pos;
+            self.preview_hover = ((mx - (pvx + preview_w * 0.5)) / (preview_w * 0.5), (my - (pvy + preview_h * 0.5)) / (preview_h * 0.5));
+            let left = pvx + preview_w + 6.0 * u;
+            let right = px0 + pw - pad;
+            left + ((right - left) - cluster_w) * 0.5
+        };
+        let grid_x = cluster_x;
+        let grid_y = top_y + (top_h - grid_h) * 0.5;
+        for gy in 0..dim {
+            for gx in 0..dim {
+                let i = gy * dim + gx;
+                let x = grid_x + gx as f32 * step;
+                let y = grid_y + gy as f32 * step;
+                let st = self.craft_grid[i];
+                self.ui_slot(x, y, slot, slot, u, UiSlot::CraftSlot(i), st, true);
+            }
+        }
+        // arrow pointing to the result
+        let ax = grid_x + grid_w + gap_arrow;
+        let ay = grid_y + grid_h * 0.5;
+        let ac = rgba(0.28, 0.28, 0.28, 1.0);
+        self.hud.rect(ax, ay - 2.0 * u, arrow_w * 0.62, 4.0 * u, ac);
+        self.hud.rect(ax + arrow_w * 0.58, ay - 6.0 * u, 3.0 * u, 12.0 * u, ac);
+        self.hud.rect(ax + arrow_w * 0.58 + 3.0 * u, ay - 4.0 * u, 3.0 * u, 8.0 * u, ac);
+        self.hud.rect(ax + arrow_w * 0.58 + 6.0 * u, ay - 2.0 * u, 3.0 * u, 4.0 * u, ac);
+
+        // result slot
+        let idx_match = items::match_recipe(&self.craft_grid, dim);
+        self.craft_result = idx_match;
+        let out_x = ax + arrow_w + gap_arrow;
+        let out_y = grid_y + (grid_h - out_slot) * 0.5;
+        let result = idx_match.map(|i| items::recipes()[i].result);
+        self.ui_slot(out_x, out_y, out_slot, out_slot, u, UiSlot::CraftOutput, result, true);
+
+        // ---- player inventory: 3 x 9 + hotbar ----
+        let inv_y = py0 + pad + inv_y_rel;
+        let ix0 = px0 + pad;
         for r in 0..3 {
             for c in 0..9 {
                 let i = 9 + r * 9 + c;
-                let x = sx0 + c as f32 * (slot + gap);
-                let y = sy0 + r as f32 * (slot + gap);
+                let x = ix0 + c as f32 * step;
+                let y = inv_y + r as f32 * step;
                 let st = self.player.inv.slots[i];
                 self.ui_slot(x, y, slot, slot, u, UiSlot::InvSlot(i), st, true);
             }
         }
-        // hotbar row (slots 0..9)
-        let yh = sy0 + 3.0 * (slot + gap) + 14.0 * u;
+        let hy = inv_y + inv_h + hot_gap;
         for c in 0..9 {
-            let x = sx0 + c as f32 * (slot + gap);
+            let x = ix0 + c as f32 * step;
             let st = self.player.inv.slots[c];
-            self.ui_slot(x, yh, slot, slot, u, UiSlot::InvSlot(c), st, true);
+            self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
         }
-        // recipe list
-        let rx = sx0 + 9.0 * (slot + gap) + 18.0 * u;
-        let rw = px0 + pw - 16.0 * u - rx;
-        let ry0 = sy0;
-        let ry1 = py0 + ph - 44.0 * u;
-        self.hud.rect(rx - 6.0 * u, ry0 - 8.0 * u, rw + 12.0 * u, ry1 - ry0 + 14.0 * u, rgba(0.09, 0.08, 0.07, 0.7));
-        self.hud.text(rx + 4.0 * u, ry0 - 2.0 * u, if table { "CRAFT 3X3" } else { "CRAFT 2X2" }, 1.4 * u, rgba(0.95, 0.85, 0.6, 0.95));
-        let list: Vec<usize> = items::recipes()
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| (!r.table || table) && items::can_craft(&self.player.inv, r))
-            .map(|(i, _)| i)
-            .collect();
-        let list_y0 = ry0 + 16.0 * u;
-        let row_h = 38.0 * u;
-        let rows_visible = (((ry1 - list_y0) / row_h).floor() as usize).max(1);
-        let max_scroll = list.len().saturating_sub(rows_visible);
-        if self.recipe_scroll > max_scroll {
-            self.recipe_scroll = max_scroll;
-        }
-        if list.is_empty() {
-            self.hud.text(rx + 4.0 * u, list_y0 + 6.0 * u, "NOTHING TO CRAFT YET", 1.05 * u, rgba(0.82, 0.82, 0.82, 0.85));
-            self.hud.text(rx + 4.0 * u, list_y0 + 22.0 * u, "PUNCH A TREE FOR LOGS", 1.0 * u, rgba(0.75, 0.78, 0.82, 0.8));
-        } else {
-            let (mx, my) = self.cursor_pos;
-            for (vis, &idx) in list.iter().enumerate().skip(self.recipe_scroll).take(rows_visible) {
-                let rec = &items::recipes()[idx];
-                let y = list_y0 + (vis - self.recipe_scroll) as f32 * row_h;
-                let rh = row_h - 3.0 * u;
-                let hovered = mx >= rx && mx <= rx + rw && my >= y && my <= y + rh;
-                self.hud.rect(rx, y, rw, rh, if hovered { rgba(0.28, 0.40, 0.22, 0.95) } else { rgba(0.17, 0.16, 0.15, 0.85) });
-                self.hud.frame(rx, y, rw, rh, 1.0 * u, if hovered { rgba(1.0, 1.0, 1.0, 0.85) } else { rgba(1.0, 1.0, 1.0, 0.14) });
-                let icon = 28.0 * u;
-                let p = items::item_props(rec.result.id);
-                self.hud.tile(rx + 5.0 * u, y + (rh - icon) * 0.5, icon, icon, p.tile, rgba(1.0, 1.0, 1.0, 1.0));
-                let title = if rec.result.count > 1 { format!("{} x{}", p.name, rec.result.count) } else { p.name.to_string() };
-                self.hud.text(rx + icon + 11.0 * u, y + 5.0 * u, &title, 1.1 * u, rgba(1.0, 1.0, 1.0, 0.95));
-                let mut need = String::from("NEED: ");
-                for (k, &(ing, n)) in rec.inputs.iter().enumerate() {
-                    if k > 0 {
-                        need.push_str(" + ");
-                    }
-                    need.push_str(&format!("{} {}", n, items::ingredient_label(ing)));
-                }
-                self.hud.text(rx + icon + 11.0 * u, y + 19.0 * u, &need, 0.9 * u, rgba(0.80, 0.82, 0.86, 0.88));
-                if hovered {
-                    self.ui_slots.push((rx, y, rw, rh, UiSlot::Recipe(idx)));
-                    self.ui_hover_label = Some(format!("CRAFT {}", p.name));
-                }
-            }
-        }
-        if max_scroll > 0 {
-            let hint = format!("SCROLL FOR MORE  {}/{}", self.recipe_scroll + 1, max_scroll + 1);
-            self.hud.text(rx + rw - 132.0 * u, ry1 - 10.0 * u, &hint, 0.85 * u, rgba(0.85, 0.85, 0.85, 0.8));
-        }
-        let hint = if table {
-            "CLICK: MOVE STACK   -   CLICK RECIPE: CRAFT   -   WHEEL: SCROLL   -   E / ESC: CLOSE"
-        } else {
-            "CLICK: MOVE STACK   -   CLICK RECIPE: CRAFT   -   E / ESC: CLOSE"
-        };
+        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   E / ESC: CLOSE";
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
     fn build_furnace_ui(&mut self, w: f32, h: f32, u: f32, pos: (i32, i32, i32)) {
         let f = self.world.furnaces.get(&pos).copied().unwrap_or_default();
-        let pw = 430.0 * u;
-        let ph = 312.0 * u;
+        let slot = 44.0 * u;
+        let pad = 14.0 * u;
+        let pw = 340.0 * u;
+        let ph = 252.0 * u;
         let px0 = (w - pw) * 0.5;
         let py0 = (h - ph) * 0.5;
-        self.hud.rect(px0, py0, pw, ph, rgba(0.13, 0.11, 0.09, 0.95));
-        self.hud.frame(px0, py0, pw, ph, 2.0 * u, rgba(0.62, 0.50, 0.32, 1.0));
-        self.hud.text(px0 + 16.0 * u, py0 + 12.0 * u, "FURNACE", 2.0 * u, rgba(1.0, 0.92, 0.75, 1.0));
-        let slot = 52.0 * u;
-        let in_x = px0 + 42.0 * u;
-        let in_y = py0 + 104.0 * u;
-        let out_x = px0 + pw - 42.0 * u - slot;
-        let out_y = in_y;
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(px0 + pad, py0 + 12.0 * u, "FURNACE", 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        let in_x = px0 + 58.0 * u;
+        let in_y = py0 + 62.0 * u;
         let fu_x = in_x;
-        let fu_y = in_y + slot + 28.0 * u;
+        let fu_y = in_y + slot + 30.0 * u;
+        let out_x = px0 + pw - 58.0 * u - slot;
+        let out_y = in_y + 6.0 * u;
         self.ui_slot(in_x, in_y, slot, slot, u, UiSlot::FurnaceSlot(0), f.input, true);
-        self.hud.text_centered(in_x + slot * 0.5, in_y + slot + 5.0 * u, "INPUT", 0.95 * u, rgba(0.85, 0.85, 0.85, 0.9));
         self.ui_slot(fu_x, fu_y, slot, slot, u, UiSlot::FurnaceSlot(1), f.fuel, true);
-        self.hud.text_centered(fu_x + slot * 0.5, fu_y + slot + 5.0 * u, "FUEL", 0.95 * u, rgba(0.85, 0.85, 0.85, 0.9));
         self.ui_slot(out_x, out_y, slot, slot, u, UiSlot::FurnaceSlot(2), f.output, true);
-        self.hud.text_centered(out_x + slot * 0.5, out_y + slot + 5.0 * u, "OUTPUT", 0.95 * u, rgba(0.85, 0.85, 0.85, 0.9));
-        // burning indicator (vertical) between input and output columns
+        let label = rgba(0.20, 0.20, 0.20, 1.0);
+        self.hud.text_centered(in_x + slot * 0.5, in_y + slot + 4.0 * u, "INPUT", 0.9 * u, label);
+        self.hud.text_centered(fu_x + slot * 0.5, fu_y + slot + 4.0 * u, "FUEL", 0.9 * u, label);
+        self.hud.text_centered(out_x + slot * 0.5, out_y + slot + 4.0 * u, "OUTPUT", 0.9 * u, label);
+        // flame: vertical bar between input and fuel
         let bx = in_x + slot + 16.0 * u;
-        let by = in_y + 4.0 * u;
+        let by = in_y + 2.0 * u;
         let bw = 10.0 * u;
-        let bh = fu_y + slot - 10.0 * u - by;
-        self.hud.rect(bx, by, bw, bh, rgba(0.05, 0.05, 0.05, 0.8));
+        let bh = fu_y + slot - 4.0 * u - by;
+        self.hud.rect(bx, by, bw, bh, rgba(0.24, 0.24, 0.24, 0.95));
         let burn = if f.burn_total > 0.0 { (f.burn_time / f.burn_total).clamp(0.0, 1.0) } else { 0.0 };
         if burn > 0.0 {
             let hgt = bh * burn;
-            self.hud.rect(bx, by + bh - hgt, bw, hgt, rgba(1.0, 0.55, 0.15, 0.95));
-            self.hud.rect(bx + 2.0 * u, by + bh - hgt, bw * 0.35, hgt, rgba(1.0, 0.85, 0.4, 0.75));
+            self.hud.rect(bx + 1.0 * u, by + bh - hgt, bw - 2.0 * u, hgt, rgba(1.0, 0.55, 0.15, 0.98));
+            self.hud.rect(bx + 3.0 * u, by + bh - hgt, bw * 0.3, hgt, rgba(1.0, 0.86, 0.42, 0.85));
         }
-        // smelting progress bar between input and output
-        let pbx = in_x + slot + 40.0 * u;
-        let pby = in_y + slot * 0.5 - 8.0 * u;
-        let pbw = (out_x - 14.0 * u - pbx).max(30.0 * u);
-        let pbh = 16.0 * u;
-        self.hud.rect(pbx, pby, pbw, pbh, rgba(0.05, 0.05, 0.05, 0.8));
-        self.hud.frame(pbx, pby, pbw, pbh, 1.0 * u, rgba(1.0, 1.0, 1.0, 0.25));
+        // progress arrow between input and output
+        let pbx = in_x + slot + 36.0 * u;
+        let pby = in_y + slot * 0.5 - 9.0 * u;
+        let pbw = (out_x - 12.0 * u - pbx).max(40.0 * u);
+        let pbh = 18.0 * u;
+        self.hud.rect(pbx, pby, pbw, pbh, rgba(0.24, 0.24, 0.24, 0.95));
         let prog = (f.cook_progress / items::SMELT_TIME).clamp(0.0, 1.0);
-        self.hud.rect(pbx + 2.0 * u, pby + 2.0 * u, (pbw - 4.0 * u) * prog, pbh - 4.0 * u, rgba(0.55, 0.82, 0.40, 0.95));
+        if prog > 0.0 {
+            self.hud.rect(pbx + 2.0 * u, pby + 2.0 * u, (pbw - 4.0 * u) * prog, pbh - 4.0 * u, rgba(0.93, 0.93, 0.93, 0.95));
+        }
         let status = format!("{}%", (prog * 100.0).round() as i32);
-        self.hud.text_centered(pbx + pbw * 0.5, pby - 15.0 * u, &status, 1.05 * u, rgba(0.9, 0.95, 1.0, 0.9));
+        self.hud.text_centered(pbx + pbw * 0.5, pby + pbh + 5.0 * u, &status, 0.95 * u, label);
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, "CLICK SLOTS TO LOAD ORE + FUEL   -   E / ESC: CLOSE", 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
@@ -2833,6 +3101,7 @@ impl Renderer {
         self.hud.begin(w, h);
         self.menu_buttons.clear();
         self.menu_hover = None;
+        self.preview_rect = None;
         if self.loading.is_some() {
             self.build_loading_hud(w, h, u);
             return;
@@ -3098,6 +3367,20 @@ fn create_targets(
     (depth.create_view(&Default::default()), msaa, resolve.create_view(&Default::default()))
 }
 
+fn create_model_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("model_depth"),
+        size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    tex.create_view(&Default::default())
+}
+
 fn make_scene_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene_view: &wgpu::TextureView, sampler: &wgpu::Sampler) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("scene_bg"),
@@ -3143,6 +3426,52 @@ fn append_item_entities(entities: &[ItemEntity], verts: &mut Vec<Vertex>, indice
         }
     }
     let _ = DIRS;
+}
+
+/// Push one box of the player preview model (optionally rotated around X at a pivot, then yawed).
+fn push_model_box(verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, center: [f32; 3], size: [f32; 3], tiles: [u8; 6], rot_x: f32, pivot_y: f32, yaw: f32) {
+    let (sp, cp) = rot_x.sin_cos();
+    let (sy, cy) = yaw.sin_cos();
+    for d in 0..6 {
+        let corners = CORNERS[d];
+        let uv_set = if d == 2 || d == 3 { FLAT_UV } else { SIDE_UV };
+        let start = verts.len() as u32;
+        for k in 0..4 {
+            let c = corners[k];
+            let lx = center[0] + (c[0] as f32 - 0.5) * size[0];
+            let mut ly = center[1] + (c[1] as f32 - 0.5) * size[1];
+            let mut lz = center[2] + (c[2] as f32 - 0.5) * size[2];
+            if rot_x != 0.0 {
+                let py = ly - pivot_y;
+                ly = pivot_y + py * cp - lz * sp;
+                lz = py * sp + lz * cp;
+            }
+            let wx = lx * cy + lz * sy;
+            let wz = -lx * sy + lz * cy;
+            verts.push(Vertex {
+                pos: [wx, ly, wz],
+                uv: mesh::tile_uv(tiles[d], uv_set[k][0], uv_set[k][1]),
+                light: FACE_SHADE[d],
+                wave: 0.0,
+            });
+        }
+        indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+    }
+}
+
+/// Steve-like blocky player model for the inventory preview. Front faces +Z.
+fn build_player_model(yaw: f32, head_pitch: f32, arm_swing: f32, verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    use crate::atlas::t;
+    verts.clear();
+    indices.clear();
+    let head_tiles = [t::PLAYER_HAIR, t::PLAYER_HAIR, t::PLAYER_HAIR, t::PLAYER_SKIN, t::PLAYER_FACE, t::PLAYER_HAIR];
+    push_model_box(verts, indices, [0.0, 1.70, 0.0], [0.50, 0.50, 0.50], head_tiles, -head_pitch, 1.45, yaw);
+    push_model_box(verts, indices, [0.0, 1.075, 0.0], [0.50, 0.75, 0.25], [t::PLAYER_SHIRT; 6], 0.0, 0.0, yaw);
+    let arm_tiles = [t::PLAYER_SKIN, t::PLAYER_SKIN, t::PLAYER_SHIRT, t::PLAYER_SKIN, t::PLAYER_SKIN, t::PLAYER_SKIN];
+    push_model_box(verts, indices, [-0.375, 1.075, 0.0], [0.25, 0.75, 0.25], arm_tiles, arm_swing, 1.45, yaw);
+    push_model_box(verts, indices, [0.375, 1.075, 0.0], [0.25, 0.75, 0.25], arm_tiles, -arm_swing, 1.45, yaw);
+    push_model_box(verts, indices, [-0.125, 0.35, 0.0], [0.25, 0.70, 0.25], [t::PLAYER_PANTS; 6], 0.0, 0.0, yaw);
+    push_model_box(verts, indices, [0.125, 0.35, 0.0], [0.25, 0.70, 0.25], [t::PLAYER_PANTS; 6], 0.0, 0.0, yaw);
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
