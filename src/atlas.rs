@@ -447,8 +447,8 @@ pub fn build_atlas() -> Vec<u8> {
         for y in 0..TILE {
             for x in 0..TILE {
                 let wave = ((x as f32 * 0.7 + y as f32 * 0.35).sin() * 0.5 + 0.5);
-                let n = (p.noise(x, y, 25) - 0.5) * 18.0;
-                let (rgb, a) = if wave > 0.72 { ([96u8, 156, 228], 180u8) } else { ([46u8, 108, 198], 168u8) };
+                let n = (p.noise(x, y, 25) - 0.5) * 8.0;
+                let (rgb, a) = if wave > 0.84 { ([80u8, 146, 226], 180u8) } else { ([42u8, 100, 190], 168u8) };
                 let c = shade(rgb, n);
                 p.put(x, y, [c[0], c[1], c[2], a]);
             }

@@ -38,8 +38,9 @@ fn vs_terrain(v: VIn) -> VOut {
     var p = v.pos;
     let t = g.params.x;
     if (v.wave > 0.5 && v.wave < 1.5) {
-        // water surface swell
-        p.y += sin(t * 1.7 + p.x * 0.9 + p.z * 0.7) * 0.035 - 0.085;
+        // water surface swell (kept small so the pixelated texture stays the star)
+        p.y += sin(t * 1.4 + p.x * 0.7 + p.z * 0.55) * 0.03
+             + sin(t * 0.9 - p.x * 0.3 + p.z * 1.1) * 0.02 - 0.085;
     } else if (v.wave >= 1.9) {
         // wind: 2.0 = pinned base, 3.0 = top of a plant, ~2.3 = leaves
         let amt = v.wave - 2.0;
@@ -140,51 +141,68 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(col, 1.0);
 }
 
+/// Crisp texel lookup in the atlas water tile (tile 16 = col 0, row 1 of the 16x16 grid).
+/// Sampling texel centres keeps the 16x16 pixel pattern sharp even with a linear sampler.
+fn water_texel(ix: f32, iy: f32) -> vec3<f32> {
+    let tx = ix - 16.0 * floor(ix * 0.0625);
+    let ty = iy - 16.0 * floor(iy * 0.0625);
+    let uv = vec2<f32>(tx + 0.5, 16.0 + ty + 0.5) * 0.00390625;
+    return textureSampleLevel(atlas, atlas_sampler, uv, 0.0).rgb;
+}
+
 @fragment
 fn fs_water(i: VOut) -> @location(0) vec4<f32> {
     let t = g.params.x;
     let daylight = g.params.w;
     let p = i.world.xz;
 
-    // procedural ripple field in world space: continuous across blocks, no texture tiling
-    let a = p.x * 1.35 + p.y * 0.45 + t * 1.5;
-    let b = p.y * 1.75 - p.x * 0.35 - t * 1.1;
-    let r1 = sin(a + sin(b * 0.8) * 1.3);
-    let r2 = sin(b * 1.3 + sin(a * 0.7 + t * 0.6) * 1.5);
-    let ripple = r1 * r2; // -1..1
-    let wave = ripple * 0.5 + 0.5;
+    // Minecraft-style water: the pixel water tile (4 texels per block, 6 fps steps like
+    // hand-drawn animation frames). Near the viewer the tile scrolls across the surface; past
+    // ~55 blocks it fades into a flat blue with slow world-space swells, so a big ocean has no
+    // shimmering mosaic or visible tile repetition.
+    let k = floor(t * 6.0);
+    let a = water_texel(p.x * 4.0 + k, p.y * 4.0 + k);
+    let la = (a.r + a.g + a.b) * 0.3333;
+    let d = distance(i.world, g.cam_pos.xyz);
+    let detail = 1.0 - smoothstep(10.0, 55.0, d);
+    let swell = sin(p.x * 0.11 + p.y * 0.07 + t * 0.55) * 0.5 + 0.5;
+    let flat = mix(vec3<f32>(0.15, 0.38, 0.74), vec3<f32>(0.19, 0.44, 0.80), swell);
+    var col = mix(flat, a * 1.12, detail * 0.75);
 
-    // deep / lit crest colour
-    let deep = vec3<f32>(0.035, 0.17, 0.46);
-    let lit = vec3<f32>(0.13, 0.42, 0.72);
-    var col = mix(deep, lit, smoothstep(0.15, 0.95, wave * 0.75 + 0.2 * daylight));
-    col *= 0.25 + 0.85 * daylight;
-    // sun shadows also fall on the water surface
+    // lighting: day/night, sun shadow map, warm sunset tint
+    col *= 0.30 + 0.76 * daylight;
     let wsh = sun_shadow(i.world, 0.04);
-    col *= mix(0.55, 1.0, wsh);
-
-    // view dependent sky reflection
-    let view = normalize(g.cam_pos.xyz - i.world);
-    let fres = pow(1.0 - clamp(view.y, 0.0, 1.0), 3.0);
-    let sky_day = vec3<f32>(0.62, 0.78, 0.95);
-    let sky_night = vec3<f32>(0.035, 0.05, 0.11);
-    let sky_col = mix(sky_night, sky_day, daylight);
+    col *= mix(0.5, 1.0, wsh);
     let sun_y = g.sun_dir.y;
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
+    col *= mix(vec3<f32>(1.0), vec3<f32>(1.14, 0.84, 0.68), sunset * 0.55);
+
+    // view dependent sky reflection, deep blue so grazing angles stay water-coloured
+    let view = normalize(g.cam_pos.xyz - i.world);
+    let fres = pow(1.0 - clamp(view.y, 0.0, 1.0), 4.0);
+    let sky_day = vec3<f32>(0.30, 0.52, 0.88);
+    let sky_night = vec3<f32>(0.035, 0.05, 0.11);
+    let sky_col = mix(sky_night, sky_day, daylight);
     let refl = mix(sky_col, vec3<f32>(0.95, 0.55, 0.36), sunset * 0.5);
-    col = mix(col, refl, fres * 0.55);
+    col = mix(col, refl, fres * 0.35);
 
-    // perturbed normal for sun glints
-    let n = normalize(vec3<f32>(r1 * 0.3 + r2 * 0.12, 1.0, r2 * 0.3 - r1 * 0.12));
+    // sparse sparkles where a second, slower wave layer is also bright, plus a faint pixel
+    // sun highlight; both only near the viewer (they fade with the pixel detail)
+    let b = water_texel(p.x * 5.0 - k + 5.0, p.y * 5.0 + floor(k * 0.5) + 3.0);
+    let lb = (b.r + b.g + b.b) * 0.3333;
+    let both = smoothstep(0.56, 0.66, la) * smoothstep(0.56, 0.66, lb);
+    let tw = 0.55 + 0.45 * sin(t * 2.6 + p.x * 6.0 + p.y * 4.0);
+    let nx = (la - 0.46) * 1.4;
+    let nz = (lb - 0.46) * 1.4;
+    let n = normalize(vec3<f32>(nx, 1.0, nz));
     let h = normalize(normalize(g.sun_dir.xyz) + view);
-    let spec = pow(max(dot(n, h), 0.0), 90.0) * 1.4 * daylight * wsh;
-    col += vec3<f32>(1.0, 0.94, 0.82) * spec;
-    let glint = smoothstep(0.74, 1.0, ripple) * (0.04 + 0.08 * daylight);
-    col += vec3<f32>(0.72, 0.86, 1.0) * glint;
+    let spec = pow(max(dot(n, h), 0.0), 64.0) * 0.25;
+    let lit = (spec * 0.5 + both * tw * 0.34) * daylight * wsh * detail;
+    col += vec3<f32>(1.0, 0.96, 0.86) * lit;
 
-    let d = distance(i.world, g.cam_pos.xyz);
     col = mix(col, g.fog_color.rgb, fog_amount(d));
-    let alpha = mix(0.72, 0.95, fres);
+    // clear enough to see the bottom tinted blue when looking straight down, opaque at grazing angles
+    let alpha = mix(0.62, 0.88, fres);
     return vec4<f32>(col, alpha);
 }
 "#;
