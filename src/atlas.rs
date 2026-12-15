@@ -99,6 +99,7 @@ pub mod t {
     pub const PLAYER_SKIN: u8 = 122;
     pub const PLAYER_SHIRT: u8 = 123;
     pub const PLAYER_PANTS: u8 = 124;
+    pub const PLAYER_SHOES: u8 = 125;
 }
 
 pub type Rgba = [u8; 4];
@@ -135,11 +136,14 @@ impl<'a> Painter<'a> {
     fn put(&mut self, x: usize, y: usize, c: Rgba) {
         set(self.buf, self.tile, x, y, c);
     }
-    /// Filled noise texture.
+    /// Filled noise texture: 2x2 pixel blobs (coarse noise) with a little per-pixel grain,
+    /// which reads as hand-pixelled clusters instead of television static.
     fn fill_noise(&mut self, base: [u8; 3], amp: f32, salt: u32) {
         for y in 0..TILE {
             for x in 0..TILE {
-                let d = (self.noise(x, y, salt) - 0.5) * amp;
+                let coarse = frand(self.h(x / 2, y / 2, salt.wrapping_add(77))) - 0.5;
+                let fine = self.noise(x, y, salt) - 0.5;
+                let d = coarse * amp * 0.8 + fine * amp * 0.3;
                 self.put(x, y, shade(base, d));
             }
         }
@@ -214,15 +218,17 @@ pub fn build_atlas() -> Vec<u8> {
         let mut p = Painter { buf: &mut buf, tile: t::GRASS_TOP };
         for y in 0..TILE {
             for x in 0..TILE {
-                let v = p.noise(x, y, 1);
-                let c = if v > 0.82 {
-                    [124, 184, 76]
-                } else if v < 0.15 {
-                    [74, 132, 48]
+                let coarse = frand(p.h(x / 2, y / 2, 1 + 77));
+                let fine = p.noise(x, y, 2);
+                let v = coarse * 0.8 + fine * 0.3;
+                let c = if v > 0.74 {
+                    [122, 182, 74]
+                } else if v < 0.32 {
+                    [76, 134, 50]
                 } else {
                     [96, 158, 62]
                 };
-                p.put(x, y, shade(c, (p.noise(x, y, 2) - 0.5) * 16.0));
+                p.put(x, y, shade(c, (coarse - 0.5) * 18.0 + (fine - 0.5) * 7.0));
             }
         }
     }
@@ -1201,53 +1207,141 @@ pub fn build_atlas() -> Vec<u8> {
     for (tile, base, dark, light) in foods {
         draw_lump(&mut buf, tile, base, dark, light, 6.0, 4.2);
     }
-    // ---- player skin (120..124) ----
-    {
-        // face: skin + dark hair fringe + eyes + nose + mouth (Steve-like)
-        let mut p = Painter { buf: &mut buf, tile: t::PLAYER_FACE };
-        for y in 0..TILE {
-            for x in 0..TILE {
-                let n = (p.noise(x, y, 900) - 0.5) * 10.0;
-                p.put(x, y, shade([198, 148, 116], n));
-            }
-        }
-        for x in 0..TILE {
-            let fringe = 3 + (p.h(x, 0, 901) % 2) as usize;
-            for y in 0..fringe {
-                p.put(x, y, [74, 52, 36, 255]);
-            }
-        }
-        for y in 1..3 { p.put(2, y, [74, 52, 36, 255]); p.put(13, y, [74, 52, 36, 255]); }
-        // eyes: white with blue pupils
-        for x in 3..6 { p.put(x, 7, [240, 240, 240, 255]); p.put(x, 8, [240, 240, 240, 255]); }
-        for x in 10..13 { p.put(x, 7, [240, 240, 240, 255]); p.put(x, 8, [240, 240, 240, 255]); }
-        for y in 7..9 { p.put(4, y, [70, 86, 176, 255]); p.put(11, y, [70, 86, 176, 255]); }
-        // nose
-        for y in 9..11 { for x in 7..9 { p.put(x, y, [172, 118, 90, 255]); } }
-        // mouth
-        for x in 5..11 { p.put(x, 12, [122, 72, 58, 255]); }
-        for x in 6..10 { p.put(x, 13, [110, 64, 52, 255]); }
-    }
-    {
-        let mut p = Painter { buf: &mut buf, tile: t::PLAYER_HAIR };
-        p.fill_noise([74, 52, 36], 16.0, 902);
-    }
-    {
-        let mut p = Painter { buf: &mut buf, tile: t::PLAYER_SKIN };
-        p.fill_noise([198, 148, 116], 10.0, 903);
-    }
-    {
-        let mut p = Painter { buf: &mut buf, tile: t::PLAYER_SHIRT };
-        p.fill_noise([0, 168, 168], 14.0, 904);
-        for y in 10..12 { for x in 0..TILE { p.put(x, y, shade([0, 140, 142], (p.noise(x, y, 905) - 0.5) * 10.0)); } }
-        for x in 0..TILE { p.put(x, 0, [0, 150, 152, 255]); }
-    }
-    {
-        let mut p = Painter { buf: &mut buf, tile: t::PLAYER_PANTS };
-        p.fill_noise([62, 62, 168], 12.0, 906);
-    }
+    // ---- player skin (120..125), default Steve colours; repainted live by the character editor ----
+    paint_player_tiles(&mut buf, &SkinColors::default());
 
     buf
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SkinColors {
+    pub skin: [u8; 3],
+    pub hair: [u8; 3],
+    pub shirt: [u8; 3],
+    pub pants: [u8; 3],
+    pub shoes: [u8; 3],
+}
+
+impl Default for SkinColors {
+    fn default() -> Self {
+        Self { skin: [198, 148, 116], hair: [74, 52, 36], shirt: [0, 168, 168], pants: [62, 62, 168], shoes: [70, 70, 76] }
+    }
+}
+
+pub const SKIN_ROWS: usize = 5;
+pub const SKIN_COLS: usize = 10;
+
+pub fn skin_palette(row: usize) -> &'static [[u8; 3]] {
+    match row {
+        0 => &[
+            [252, 224, 198], [232, 190, 154], [198, 148, 116], [160, 112, 82], [116, 80, 56],
+            [82, 56, 40], [126, 166, 104], [178, 216, 232], [206, 142, 180], [150, 150, 156],
+        ],
+        1 => &[
+            [28, 24, 22], [74, 52, 36], [120, 82, 44], [166, 112, 52], [216, 182, 98],
+            [168, 64, 42], [152, 152, 158], [232, 232, 232], [64, 96, 196], [232, 124, 192],
+        ],
+        2 => &[
+            [0, 168, 168], [188, 52, 48], [70, 142, 60], [54, 86, 182], [242, 206, 62],
+            [236, 132, 42], [132, 62, 172], [42, 42, 48], [236, 236, 236], [236, 132, 184],
+        ],
+        3 => &[
+            [62, 62, 168], [36, 36, 42], [92, 92, 104], [112, 78, 50], [94, 104, 58],
+            [124, 46, 54], [34, 46, 104], [40, 124, 124], [192, 162, 122], [228, 228, 232],
+        ],
+        _ => &[
+            [70, 70, 76], [24, 24, 28], [96, 64, 40], [220, 220, 224], [176, 48, 42],
+            [52, 84, 168], [70, 140, 62], [232, 188, 52], [232, 130, 190], [130, 60, 160],
+        ],
+    }
+}
+
+/// Paint the six player-skin tiles into an atlas buffer (called at startup and by the editor).
+pub fn paint_player_tiles(buf: &mut [u8], c: &SkinColors) {
+    // face: 8x8 logical texels drawn as 2x2 pixel blocks (hair, brows, eyes, nose, mouth)
+    {
+        let mut p = Painter { buf, tile: t::PLAYER_FACE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                p.put(x, y, shade(c.skin, (p.noise(x, y, 900) - 0.5) * 8.0));
+            }
+        }
+        let mut put8 = |gx: usize, gy: usize, col: [u8; 3]| {
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    p.put(gx * 2 + dx, gy * 2 + dy, [col[0], col[1], col[2], 255]);
+                }
+            }
+        };
+        let hair = c.hair;
+        for gx in 0..8 {
+            put8(gx, 0, hair);
+            put8(gx, 1, hair);
+        }
+        put8(0, 2, hair);
+        put8(1, 2, hair);
+        put8(6, 2, hair);
+        put8(7, 2, hair);
+        // eyebrows
+        put8(1, 3, hair);
+        put8(2, 3, hair);
+        put8(5, 3, hair);
+        put8(6, 3, hair);
+        // eyes: white outer, coloured iris inner
+        let white = [236, 236, 236u8];
+        let iris = [70, 86, 176u8];
+        put8(1, 4, white);
+        put8(2, 4, iris);
+        put8(5, 4, iris);
+        put8(6, 4, white);
+        // nose (slightly darker skin)
+        let nose = [c.skin[0].saturating_sub(24), c.skin[1].saturating_sub(24), c.skin[2].saturating_sub(22)];
+        put8(3, 5, nose);
+        put8(4, 5, nose);
+        // mouth
+        let mouth = [c.skin[0].saturating_sub(70), c.skin[1].saturating_sub(60), c.skin[2].saturating_sub(52)];
+        put8(2, 6, mouth);
+        put8(3, 6, mouth);
+        put8(4, 6, mouth);
+        put8(5, 6, mouth);
+        // subtle chin shadow
+        let chin = [c.skin[0].saturating_sub(18), c.skin[1].saturating_sub(18), c.skin[2].saturating_sub(16)];
+        for gx in 1..7 {
+            put8(gx, 7, chin);
+        }
+    }
+    {
+        let mut p = Painter { buf, tile: t::PLAYER_HAIR };
+        p.fill_noise(c.hair, 18.0, 902);
+    }
+    {
+        let mut p = Painter { buf, tile: t::PLAYER_SKIN };
+        p.fill_noise(c.skin, 10.0, 903);
+    }
+    {
+        let mut p = Painter { buf, tile: t::PLAYER_SHIRT };
+        p.fill_noise(c.shirt, 12.0, 904);
+        // collar and belt bands
+        for x in 0..TILE {
+            p.put(x, 0, shade([c.shirt[0].saturating_sub(22), c.shirt[1].saturating_sub(22), c.shirt[2].saturating_sub(22)], 0.0));
+            for y in 13..TILE {
+                p.put(x, y, shade([c.shirt[0].saturating_sub(26), c.shirt[1].saturating_sub(26), c.shirt[2].saturating_sub(26)], (p.noise(x, y, 905) - 0.5) * 10.0));
+            }
+        }
+    }
+    {
+        let mut p = Painter { buf, tile: t::PLAYER_PANTS };
+        p.fill_noise(c.pants, 12.0, 906);
+    }
+    {
+        let mut p = Painter { buf, tile: t::PLAYER_SHOES };
+        p.fill_noise(c.shoes, 10.0, 907);
+        for x in 0..TILE {
+            for y in 12..TILE {
+                p.put(x, y, shade([c.shoes[0].saturating_sub(28), c.shoes[1].saturating_sub(28), c.shoes[2].saturating_sub(28)], 0.0));
+            }
+        }
+    }
 }
 
 #[cfg(test)]

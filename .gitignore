@@ -1,4 +1,5 @@
 /target
 world.mcr
+character.txt
 *.log
 *.out

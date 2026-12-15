@@ -10,7 +10,7 @@ use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 use winit::window::{CursorGrabMode, Window};
 
-use crate::atlas::{self, TILE};
+use crate::atlas::{self, SkinColors, TILE};
 use crate::block::*;
 use crate::hud::{rgba, Hud, HudVertex};
 use crate::items::{self, Inventory, ItemStack, ToolKind};
@@ -76,6 +76,7 @@ enum UiAction {
     Quit,
     Resume,
     SaveToMenu,
+    OpenSkin,
 }
 
 struct LoadingState {
@@ -101,6 +102,8 @@ enum UiSlot {
     CraftOutput,
     FurnaceSlot(u8),
     CreativeBlock(u8),
+    SkinColor(u8, u8),
+    SkinDone,
 }
 
 /// A dropped item lying in the world.
@@ -175,6 +178,10 @@ pub struct Renderer {
     /// screen rectangle (pixels) where the 3D player preview is drawn
     preview_rect: Option<(f32, f32, f32, f32)>,
     preview_hover: (f32, f32),
+    skin: SkinColors,
+    atlas_data: Vec<u8>,
+    atlas_tex: wgpu::Texture,
+    in_skin_editor: bool,
     item_entities: Vec<ItemEntity>,
     right_click_pressed: bool,
     break_need_hint: Option<&'static str>,
@@ -345,9 +352,11 @@ impl Renderer {
         });
         let scene_bind_group = make_scene_bind_group(&device, &scene_layout, &scene_resolve_view, &scene_sampler);
 
-        // ---- atlas texture ----
-        let atlas_data = atlas::build_atlas();
-        let atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
+        // ---- atlas texture (player skin tiles painted with the chosen colours) ----
+        let skin_loaded = load_skin();
+        let mut atlas_data = atlas::build_atlas();
+        atlas::paint_player_tiles(&mut atlas_data, &skin_loaded);
+        let atlas_tex_owned = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
             size: wgpu::Extent3d { width: atlas::SIZE as u32, height: atlas::SIZE as u32, depth_or_array_layers: 1 },
             mip_level_count: 1,
@@ -357,9 +366,10 @@ impl Renderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
+        let atlas_tex = &atlas_tex_owned;
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &atlas_tex,
+                texture: &atlas_tex_owned,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -372,7 +382,7 @@ impl Renderer {
             },
             wgpu::Extent3d { width: atlas::SIZE as u32, height: atlas::SIZE as u32, depth_or_array_layers: 1 },
         );
-        let atlas_view = atlas_tex.create_view(&Default::default());
+        let atlas_view = atlas_tex_owned.create_view(&Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas_sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -674,6 +684,10 @@ impl Renderer {
             craft_result: None,
             preview_rect: None,
             preview_hover: (0.0, 0.0),
+            skin: skin_loaded,
+            atlas_data,
+            atlas_tex: atlas_tex_owned,
+            in_skin_editor: false,
             item_entities: Vec::new(),
             right_click_pressed: false,
             break_need_hint: None,
@@ -810,6 +824,15 @@ impl Renderer {
                     renderer.player.inv.add(st);
                 }
                 match ui.as_str() {
+                    "skin" => {
+                        renderer.release_cursor();
+                        renderer.in_menu = true;
+                        renderer.in_skin_editor = true;
+                    }
+                    "menu" => {
+                        renderer.release_cursor();
+                        renderer.in_menu = true;
+                    }
                     "inventory" => {
                         renderer.open_inventory(InvUi::Survival { table: false });
                         for i in 0..4 {
@@ -991,6 +1014,49 @@ impl Renderer {
             }
             UiAction::Resume => self.capture_cursor_inner(),
             UiAction::SaveToMenu => self.save_and_to_menu(),
+            UiAction::OpenSkin => {
+                self.in_skin_editor = true;
+                self.preview_rect = None;
+            }
+        }
+    }
+
+    fn apply_skin(&mut self) {
+        atlas::paint_player_tiles(&mut self.atlas_data, &self.skin);
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.atlas_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.atlas_data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some((atlas::SIZE * 4) as u32),
+                rows_per_image: Some(atlas::SIZE as u32),
+            },
+            wgpu::Extent3d { width: atlas::SIZE as u32, height: atlas::SIZE as u32, depth_or_array_layers: 1 },
+        );
+        save_skin(&self.skin);
+    }
+
+    fn click_editor_slot(&mut self, slot: UiSlot) {
+        match slot {
+            UiSlot::SkinColor(row, idx) => {
+                let pal = atlas::skin_palette(row as usize);
+                let Some(&c) = pal.get(idx as usize) else { return };
+                match row {
+                    0 => self.skin.skin = c,
+                    1 => self.skin.hair = c,
+                    2 => self.skin.shirt = c,
+                    3 => self.skin.pants = c,
+                    _ => self.skin.shoes = c,
+                }
+                self.apply_skin();
+            }
+            UiSlot::SkinDone => self.in_skin_editor = false,
+            _ => {}
         }
     }
 
@@ -1145,6 +1211,7 @@ impl Renderer {
                     self.click_furnace_slot(k);
                 }
             }
+            UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
         }
     }
 
@@ -1271,36 +1338,56 @@ impl Renderer {
     fn click_furnace_slot(&mut self, k: u8) {
         let InvUi::Furnace(pos) = self.inv_ui else { return };
         let Some(f) = self.world.furnaces.get_mut(&pos) else { return };
-        match k {
-            0 => match self.held_stack {
-                None => {
-                    self.held_stack = f.input.take();
+        // move the held stack into a furnace slot: merge same items, otherwise swap (never delete items)
+        fn place_into(held: &mut Option<ItemStack>, slot: &mut Option<ItemStack>, accepts: fn(u16) -> bool, reject: &'static str, toast: &mut Option<(String, f32)>) {
+            match (*held, *slot) {
+                (None, cur) => {
+                    *held = cur;
+                    *slot = None;
                 }
-                Some(h) => {
-                    if items::smelt_result(h.id).is_some() {
-                        f.input = Some(h);
-                        self.held_stack = None;
+                (Some(h), None) => {
+                    if accepts(h.id) {
+                        *slot = Some(h);
+                        *held = None;
                     } else {
-                        self.toast = Some(("CANNOT SMELT THIS".into(), 1.2));
+                        *toast = Some((reject.into(), 1.2));
                     }
                 }
-            },
-            1 => {
-                // fuel slot: only fuel items (or taking fuel out)
-                match self.held_stack {
-                    None => {
-                        self.held_stack = f.fuel.take();
-                    }
-                    Some(h) => {
-                        if items::fuel_value(h.id).is_some() {
-                            f.fuel = Some(h);
-                            self.held_stack = None;
-                        } else {
-                            self.toast = Some(("NOT A FUEL".into(), 1.2));
-                        }
+                (Some(mut h), Some(mut cur)) => {
+                    if h.id == cur.id && h.dur == cur.dur && item_max(h.id) > 1 {
+                        let room = item_max(h.id) - cur.count;
+                        let put = room.min(h.count);
+                        cur.count += put;
+                        h.count -= put;
+                        *slot = Some(cur);
+                        *held = if h.count == 0 { None } else { Some(h) };
+                    } else if accepts(h.id) {
+                        *slot = Some(h);
+                        *held = Some(cur);
+                    } else {
+                        *toast = Some((reject.into(), 1.2));
                     }
                 }
             }
+        }
+        fn item_max(id: u16) -> u8 {
+            items::item_props(id).max_stack
+        }
+        match k {
+            0 => place_into(
+                &mut self.held_stack,
+                &mut f.input,
+                |id| items::smelt_result(id).is_some(),
+                "CANNOT SMELT THIS",
+                &mut self.toast,
+            ),
+            1 => place_into(
+                &mut self.held_stack,
+                &mut f.fuel,
+                |id| items::fuel_value(id).is_some(),
+                "NOT A FUEL",
+                &mut self.toast,
+            ),
             _ => {
                 // output: take or merge into held stack
                 if let Some(out) = f.output {
@@ -1623,10 +1710,16 @@ impl Renderer {
                 return;
             }
             if self.in_menu {
-                match code {
-                    KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => self.enter_play(),
-                    KeyCode::KeyN => self.start_new_world(),
-                    _ => {}
+                if self.in_skin_editor {
+                    if code == KeyCode::Escape {
+                        self.in_skin_editor = false;
+                    }
+                } else {
+                    match code {
+                        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => self.enter_play(),
+                        KeyCode::KeyN => self.start_new_world(),
+                        _ => {}
+                    }
                 }
                 return;
             }
@@ -1710,7 +1803,18 @@ impl Renderer {
         }
         if self.in_menu {
             if pressed && button == MouseButton::Left {
-                if let Some(action) = self.menu_hover {
+                if self.in_skin_editor {
+                    let (mx, my) = self.cursor_pos;
+                    let hit = self
+                        .ui_slots
+                        .iter()
+                        .rev()
+                        .find(|(x, y, w, h, _)| mx >= *x && mx <= *x + *w && my >= *y && my <= *y + *h)
+                        .map(|s| s.4);
+                    if let Some(slot) = hit {
+                        self.click_editor_slot(slot);
+                    }
+                } else if let Some(action) = self.menu_hover {
                     self.activate_ui(action);
                 }
             }
@@ -2623,8 +2727,8 @@ impl Renderer {
                 if n_idx > 0 {
                     self.queue.write_buffer(&self.model_vb, 0, bytemuck::cast_slice(&verts));
                     self.queue.write_buffer(&self.model_ib, 0, bytemuck::cast_slice(&idx[..n_idx]));
-                    let target = Vec3::new(0.0, 0.99, 0.0);
-                    let eye = Vec3::new(0.0, 1.14, 3.9);
+                    let target = Vec3::new(0.0, 0.98, 0.0);
+                    let eye = Vec3::new(0.0, 1.10, 4.9);
                     let aspect = (vw / vh).max(0.05);
                     let proj = Mat4::perspective_rh(26.0f32.to_radians(), aspect, 0.1, 50.0);
                     let view_m = Mat4::look_to_rh(eye, (target - eye).normalize(), Vec3::Y);
@@ -2798,6 +2902,8 @@ impl Renderer {
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "NEW WORLD", UiAction::NewWorld, u, false);
         by += bh + gap;
+        self.ui_button(bx, by, bw, bh, "CHARACTER", UiAction::OpenSkin, u, false);
+        by += bh + gap;
         self.ui_button(bx, by, bw, bh, "QUIT", UiAction::Quit, u, false);
 
         self.hud.text_centered(
@@ -2808,6 +2914,71 @@ impl Renderer {
             rgba(0.88, 0.92, 0.97, 0.85),
         );
         self.hud.text_centered(w * 0.5, h - 28.0 * u, "V0.2  -  ENTER: PLAY  -  N: NEW WORLD", 1.1 * u, rgba(0.70, 0.74, 0.80, 0.80));
+    }
+
+    /// Character editor: live 3D preview on the left, colour swatches for skin/hair/shirt/pants/shoes.
+    fn build_skin_editor_hud(&mut self, w: f32, h: f32, u: f32) {
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.06, 0.34));
+        let pad = 16.0 * u;
+        let pw = 760.0 * u;
+        let ph = 420.0 * u;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.mc_panel(px0, py0, pw, ph, u);
+        let dark = rgba(0.20, 0.20, 0.20, 1.0);
+        self.hud.text(px0 + pad, py0 + 13.0 * u, "CHARACTER EDITOR", 1.7 * u, dark);
+
+        // preview
+        let pvx = px0 + pad + 4.0 * u;
+        let pvy = py0 + 48.0 * u;
+        let pvw = 230.0 * u;
+        let pvh = 330.0 * u;
+        self.mc_slot_bg(pvx, pvy, pvw, pvh, u, false);
+        self.preview_rect = Some((pvx, pvy, pvw, pvh));
+        let (mx, my) = self.cursor_pos;
+        self.preview_hover = ((mx - (pvx + pvw * 0.5)) / (pvw * 0.5), (my - (pvy + pvh * 0.5)) / (pvh * 0.5));
+        self.hud.text_centered(pvx + pvw * 0.5, pvy + pvh + 6.0 * u, "MOVE CURSOR TO TURN", 0.95 * u, dark);
+
+        // swatch rows
+        let rows = ["SKIN", "HAIR", "SHIRT", "PANTS", "SHOES"];
+        let current = [self.skin.skin, self.skin.hair, self.skin.shirt, self.skin.pants, self.skin.shoes];
+        let sx0 = pvx + pvw + 22.0 * u;
+        let sw = 28.0 * u;
+        let sgap = 4.0 * u;
+        let row_h = 52.0 * u;
+        let sy0 = py0 + 52.0 * u;
+        for (row, label) in rows.iter().enumerate() {
+            let y = sy0 + row as f32 * row_h;
+            self.hud.text(sx0, y + 8.0 * u, label, 1.1 * u, dark);
+            let pal = atlas::skin_palette(row);
+            for (i, &c) in pal.iter().enumerate() {
+                let x = sx0 + 64.0 * u + i as f32 * (sw + sgap);
+                let hovered = mx >= x && mx <= x + sw && my >= y && my <= y + sw;
+                let col = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0];
+                // slot-like frame behind the swatch
+                self.hud.rect(x - 2.0 * u, y - 2.0 * u, sw + 4.0 * u, sw + 4.0 * u, rgba(0.22, 0.22, 0.22, 0.95));
+                self.hud.rect(x, y, sw, sw, col);
+                self.hud.frame(x, y, sw, sw, 1.0 * u, rgba(0.0, 0.0, 0.0, 0.45));
+                if current[row] == c {
+                    self.hud.frame(x - 2.5 * u, y - 2.5 * u, sw + 5.0 * u, sw + 5.0 * u, 2.5 * u, rgba(1.0, 1.0, 1.0, 0.98));
+                } else if hovered {
+                    self.hud.frame(x - 1.5 * u, y - 1.5 * u, sw + 3.0 * u, sw + 3.0 * u, 1.5 * u, rgba(1.0, 1.0, 1.0, 0.65));
+                }
+                self.ui_slots.push((x - 2.0 * u, y - 2.0 * u, sw + 4.0 * u, sw + 4.0 * u, UiSlot::SkinColor(row as u8, i as u8)));
+            }
+        }
+        // DONE button
+        let bw = 150.0 * u;
+        let bh = 36.0 * u;
+        let bx = px0 + pw - pad - bw;
+        let by = py0 + ph - pad - bh;
+        let hovered = mx >= bx && mx <= bx + bw && my >= by && my <= by + bh;
+        self.hud.rect(bx, by, bw, bh, if hovered { rgba(0.30, 0.50, 0.24, 0.96) } else { rgba(0.36, 0.36, 0.36, 0.96) });
+        self.hud.frame(bx, by, bw, bh, 2.0 * u, if hovered { rgba(1.0, 1.0, 1.0, 0.95) } else { rgba(0.92, 0.92, 0.92, 0.55) });
+        self.hud.text_centered(bx + bw * 0.5, by + (bh - 7.0 * 1.6 * u) * 0.5, "DONE", 1.6 * u, rgba(1.0, 1.0, 1.0, 0.97));
+        self.ui_slots.push((bx, by, bw, bh, UiSlot::SkinDone));
+
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, "CLICK A SWATCH TO RECOLOUR THE CHARACTER   -   ESC: BACK", 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
     fn build_pause_hud(&mut self, w: f32, h: f32, u: f32) {
@@ -3048,32 +3219,42 @@ impl Renderer {
 
     fn build_furnace_ui(&mut self, w: f32, h: f32, u: f32, pos: (i32, i32, i32)) {
         let f = self.world.furnaces.get(&pos).copied().unwrap_or_default();
-        let slot = 44.0 * u;
+        let slot = 40.0 * u;
+        let fslot = 44.0 * u;
+        let gap = 2.0 * u;
+        let step = slot + gap;
         let pad = 14.0 * u;
-        let pw = 340.0 * u;
-        let ph = 252.0 * u;
+        let inv_w = 9.0 * step - gap;
+        let pw = inv_w + 2.0 * pad;
+        let title_h = 28.0 * u;
+        let top_h = 136.0 * u;
+        let inv_y_rel = title_h + top_h + 6.0 * u;
+        let inv_h = 3.0 * step - gap;
+        let hot_gap = 10.0 * u;
+        let ph = pad + inv_y_rel + inv_h + hot_gap + slot + pad;
         let px0 = (w - pw) * 0.5;
         let py0 = (h - ph) * 0.5;
         self.mc_panel(px0, py0, pw, ph, u);
         self.hud.text(px0 + pad, py0 + 12.0 * u, "FURNACE", 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
-        let in_x = px0 + 58.0 * u;
-        let in_y = py0 + 62.0 * u;
+        let top_y = py0 + pad + title_h;
+        let in_x = px0 + 88.0 * u;
+        let in_y = top_y + 2.0 * u;
         let fu_x = in_x;
-        let fu_y = in_y + slot + 30.0 * u;
-        let out_x = px0 + pw - 58.0 * u - slot;
-        let out_y = in_y + 6.0 * u;
-        self.ui_slot(in_x, in_y, slot, slot, u, UiSlot::FurnaceSlot(0), f.input, true);
-        self.ui_slot(fu_x, fu_y, slot, slot, u, UiSlot::FurnaceSlot(1), f.fuel, true);
-        self.ui_slot(out_x, out_y, slot, slot, u, UiSlot::FurnaceSlot(2), f.output, true);
+        let fu_y = in_y + fslot + 20.0 * u;
+        let out_x = px0 + pw - 88.0 * u - fslot;
+        let out_y = in_y + 12.0 * u;
+        self.ui_slot(in_x, in_y, fslot, fslot, u, UiSlot::FurnaceSlot(0), f.input, true);
+        self.ui_slot(fu_x, fu_y, fslot, fslot, u, UiSlot::FurnaceSlot(1), f.fuel, true);
+        self.ui_slot(out_x, out_y, fslot, fslot, u, UiSlot::FurnaceSlot(2), f.output, true);
         let label = rgba(0.20, 0.20, 0.20, 1.0);
-        self.hud.text_centered(in_x + slot * 0.5, in_y + slot + 4.0 * u, "INPUT", 0.9 * u, label);
-        self.hud.text_centered(fu_x + slot * 0.5, fu_y + slot + 4.0 * u, "FUEL", 0.9 * u, label);
-        self.hud.text_centered(out_x + slot * 0.5, out_y + slot + 4.0 * u, "OUTPUT", 0.9 * u, label);
+        self.hud.text_centered(in_x + fslot * 0.5, in_y + fslot + 3.0 * u, "INPUT", 0.85 * u, label);
+        self.hud.text_centered(fu_x + fslot * 0.5, fu_y + fslot + 3.0 * u, "FUEL", 0.85 * u, label);
+        self.hud.text_centered(out_x + fslot * 0.5, out_y + fslot + 3.0 * u, "OUTPUT", 0.85 * u, label);
         // flame: vertical bar between input and fuel
-        let bx = in_x + slot + 16.0 * u;
-        let by = in_y + 2.0 * u;
+        let bx = in_x + fslot + 14.0 * u;
+        let by = in_y + 4.0 * u;
         let bw = 10.0 * u;
-        let bh = fu_y + slot - 4.0 * u - by;
+        let bh = fu_y + fslot - 16.0 * u - by;
         self.hud.rect(bx, by, bw, bh, rgba(0.24, 0.24, 0.24, 0.95));
         let burn = if f.burn_total > 0.0 { (f.burn_time / f.burn_total).clamp(0.0, 1.0) } else { 0.0 };
         if burn > 0.0 {
@@ -3082,18 +3263,37 @@ impl Renderer {
             self.hud.rect(bx + 3.0 * u, by + bh - hgt, bw * 0.3, hgt, rgba(1.0, 0.86, 0.42, 0.85));
         }
         // progress arrow between input and output
-        let pbx = in_x + slot + 36.0 * u;
-        let pby = in_y + slot * 0.5 - 9.0 * u;
-        let pbw = (out_x - 12.0 * u - pbx).max(40.0 * u);
-        let pbh = 18.0 * u;
+        let pbx = in_x + fslot + 36.0 * u;
+        let pby = in_y + fslot * 0.5 - 8.0 * u;
+        let pbw = (out_x - 14.0 * u - pbx).max(50.0 * u);
+        let pbh = 16.0 * u;
         self.hud.rect(pbx, pby, pbw, pbh, rgba(0.24, 0.24, 0.24, 0.95));
         let prog = (f.cook_progress / items::SMELT_TIME).clamp(0.0, 1.0);
         if prog > 0.0 {
             self.hud.rect(pbx + 2.0 * u, pby + 2.0 * u, (pbw - 4.0 * u) * prog, pbh - 4.0 * u, rgba(0.93, 0.93, 0.93, 0.95));
         }
         let status = format!("{}%", (prog * 100.0).round() as i32);
-        self.hud.text_centered(pbx + pbw * 0.5, pby + pbh + 5.0 * u, &status, 0.95 * u, label);
-        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, "CLICK SLOTS TO LOAD ORE + FUEL   -   E / ESC: CLOSE", 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
+        self.hud.text_centered(pbx + pbw * 0.5, pby + pbh + 4.0 * u, &status, 0.9 * u, label);
+        // player inventory + hotbar (so fuel and ore can be moved while the furnace is open)
+        let inv_y = py0 + pad + inv_y_rel;
+        let ix0 = px0 + pad;
+        for r in 0..3 {
+            for c in 0..9 {
+                let i = 9 + r * 9 + c;
+                let x = ix0 + c as f32 * step;
+                let y = inv_y + r as f32 * step;
+                let st = self.player.inv.slots[i];
+                self.ui_slot(x, y, slot, slot, u, UiSlot::InvSlot(i), st, true);
+            }
+        }
+        let hy = inv_y + inv_h + hot_gap;
+        for c in 0..9 {
+            let x = ix0 + c as f32 * step;
+            let st = self.player.inv.slots[c];
+            self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
+        }
+        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   E / ESC: CLOSE";
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
     fn build_hud(&mut self, w: f32, h: f32) {
@@ -3101,13 +3301,19 @@ impl Renderer {
         self.hud.begin(w, h);
         self.menu_buttons.clear();
         self.menu_hover = None;
+        self.ui_slots.clear();
+        self.ui_hover_label = None;
         self.preview_rect = None;
         if self.loading.is_some() {
             self.build_loading_hud(w, h, u);
             return;
         }
         if self.in_menu {
-            self.build_menu_hud(w, h, u);
+            if self.in_skin_editor {
+                self.build_skin_editor_hud(w, h, u);
+            } else {
+                self.build_menu_hud(w, h, u);
+            }
             return;
         }
         if !self.playing && !self.inventory_open {
@@ -3196,8 +3402,6 @@ impl Renderer {
         }
 
         // inventory / crafting / furnace / creative screens
-        self.ui_slots.clear();
-        self.ui_hover_label = None;
         if self.inventory_open {
             self.hud.rect(0.0, 0.0, w, h, rgba(0.0, 0.0, 0.0, 0.55));
             match self.inv_ui {
@@ -3464,14 +3668,47 @@ fn build_player_model(yaw: f32, head_pitch: f32, arm_swing: f32, verts: &mut Vec
     use crate::atlas::t;
     verts.clear();
     indices.clear();
+    // head: face on the front, hair on the other sides, skin underneath
     let head_tiles = [t::PLAYER_HAIR, t::PLAYER_HAIR, t::PLAYER_HAIR, t::PLAYER_SKIN, t::PLAYER_FACE, t::PLAYER_HAIR];
     push_model_box(verts, indices, [0.0, 1.70, 0.0], [0.50, 0.50, 0.50], head_tiles, -head_pitch, 1.45, yaw);
+    // torso
     push_model_box(verts, indices, [0.0, 1.075, 0.0], [0.50, 0.75, 0.25], [t::PLAYER_SHIRT; 6], 0.0, 0.0, yaw);
-    let arm_tiles = [t::PLAYER_SKIN, t::PLAYER_SKIN, t::PLAYER_SHIRT, t::PLAYER_SKIN, t::PLAYER_SKIN, t::PLAYER_SKIN];
-    push_model_box(verts, indices, [-0.375, 1.075, 0.0], [0.25, 0.75, 0.25], arm_tiles, arm_swing, 1.45, yaw);
-    push_model_box(verts, indices, [0.375, 1.075, 0.0], [0.25, 0.75, 0.25], arm_tiles, -arm_swing, 1.45, yaw);
-    push_model_box(verts, indices, [-0.125, 0.35, 0.0], [0.25, 0.70, 0.25], [t::PLAYER_PANTS; 6], 0.0, 0.0, yaw);
-    push_model_box(verts, indices, [0.125, 0.35, 0.0], [0.25, 0.70, 0.25], [t::PLAYER_PANTS; 6], 0.0, 0.0, yaw);
+    // arms: short sleeve (shirt) + bare arm (skin), swinging from the shoulder
+    for (side, swing) in [(-1.0f32, arm_swing), (1.0f32, -arm_swing)] {
+        push_model_box(verts, indices, [side * 0.375, 1.325, 0.0], [0.25, 0.25, 0.25], [t::PLAYER_SHIRT; 6], swing, 1.45, yaw);
+        push_model_box(verts, indices, [side * 0.375, 0.95, 0.0], [0.25, 0.50, 0.25], [t::PLAYER_SKIN; 6], swing, 1.45, yaw);
+        // legs: trousers + shoes
+        push_model_box(verts, indices, [side * 0.125, 0.45, 0.0], [0.25, 0.50, 0.25], [t::PLAYER_PANTS; 6], 0.0, 0.0, yaw);
+        push_model_box(verts, indices, [side * 0.125, 0.10, 0.01], [0.25, 0.20, 0.27], [t::PLAYER_SHOES; 6], 0.0, 0.0, yaw);
+    }
+}
+
+fn load_skin() -> SkinColors {
+    let mut s = SkinColors::default();
+    if let Ok(text) = std::fs::read_to_string("character.txt") {
+        let nums: Vec<u8> = text.split_whitespace().filter_map(|t| t.parse::<u8>().ok()).collect();
+        if nums.len() >= 15 {
+            s.skin = [nums[0], nums[1], nums[2]];
+            s.hair = [nums[3], nums[4], nums[5]];
+            s.shirt = [nums[6], nums[7], nums[8]];
+            s.pants = [nums[9], nums[10], nums[11]];
+            s.shoes = [nums[12], nums[13], nums[14]];
+        }
+    }
+    s
+}
+
+fn save_skin(s: &SkinColors) {
+    let c = [s.skin, s.hair, s.shirt, s.pants, s.shoes];
+    let mut text = String::new();
+    for (i, col) in c.iter().enumerate() {
+        if i > 0 {
+            text.push(' ');
+        }
+        text.push_str(&format!("{} {} {}", col[0], col[1], col[2]));
+    }
+    text.push('\n');
+    let _ = std::fs::write("character.txt", text);
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {

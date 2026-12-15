@@ -391,6 +391,25 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     if (underwater > 0.5) {
         col = mix(col, col * vec3<f32>(0.55, 0.86, 1.15) + vec3<f32>(0.0, 0.02, 0.07), 0.7);
     }
+    // bloom: gather bright pixels (sky, sun, highlights) in two rings around the fragment
+    let texel = vec2<f32>(1.0 / max(g.screen.x, 1.0), 1.0 / max(g.screen.y, 1.0));
+    var bloom = vec3<f32>(0.0);
+    for (var k = 0; k < 8; k = k + 1) {
+        let a = f32(k) * 0.785398 + 0.3;
+        let rad = select(3.0, 7.0, (k & 1) == 1);
+        let o = vec2<f32>(cos(a), sin(a)) * rad * texel * 1.6;
+        let s = textureSample(scene_tex, scene_sampler, uv + o).rgb;
+        let lum = max(s.r, max(s.g, s.b));
+        bloom += s * smoothstep(0.58, 0.95, lum);
+    }
+    bloom /= 8.0;
+    col = min(col + bloom * 0.42, vec3<f32>(1.0));
+    // unsharp mask for crisper pixels
+    let blur = (textureSample(scene_tex, scene_sampler, uv + vec2<f32>(texel.x, 0.0)).rgb
+        + textureSample(scene_tex, scene_sampler, uv - vec2<f32>(texel.x, 0.0)).rgb
+        + textureSample(scene_tex, scene_sampler, uv + vec2<f32>(0.0, texel.y)).rgb
+        + textureSample(scene_tex, scene_sampler, uv - vec2<f32>(0.0, texel.y)).rgb) * 0.25;
+    col = clamp(col + (col - blur) * 0.30, vec3<f32>(0.0), vec3<f32>(1.0));
     // saturation + gentle contrast
     let lum = dot(col, vec3<f32>(0.299, 0.587, 0.114));
     col = mix(vec3<f32>(lum), col, 1.14);
