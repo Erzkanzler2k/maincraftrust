@@ -116,6 +116,13 @@ pub mod t {
     pub const SPIDER_FACE: u8 = 137;
     pub const CREEPER_SKIN: u8 = 138;
     pub const CREEPER_FACE: u8 = 139;
+    // cave decoration & bats (row 8 cols 12-15, row 9 col 0-1)
+    pub const STALAGMITE: u8 = 140;
+    pub const STALACTITE: u8 = 141;
+    pub const GLOW_MUSHROOM: u8 = 142;
+    pub const CAVE_MUSHROOM: u8 = 143;
+    pub const CAVE_MOSS: u8 = 144;
+    pub const BAT_SKIN: u8 = 145;
 }
 
 pub type Rgba = [u8; 4];
@@ -876,6 +883,102 @@ pub fn build_atlas() -> Vec<u8> {
             }
             for x in 10..12 {
                 p.put(x, y, dark);
+            }
+        }
+    }
+    // 140 stalagmite (floor spike, rises from the bottom) / 141 stalactite (hangs from the top)
+    for (tile, hanging) in [(t::STALAGMITE, false), (t::STALACTITE, true)] {
+        let mut p = Painter { buf: &mut buf, tile };
+        p.clear();
+        for y in 0..TILE {
+            // v = 0 at the base (tile bottom or ceiling top depending on `hanging`), 1 at the tip
+            let dy = if hanging { y } else { 15 - y };
+            let v = dy as f32 / 15.0;
+            let half = ((1.0 - v) * 3.2).round() as i32; // 3 px half-width at base, 0 at the tip
+            if half <= 0 && v > 0.93 {
+                continue;
+            }
+            let cx = 8i32;
+            for x in (cx - half)..(cx + half + 1) {
+                if x < 0 || x > 15 {
+                    continue;
+                }
+                let c = if x < cx {
+                    [150, 148, 146]
+                } else if x > cx {
+                    [84, 82, 84]
+                } else {
+                    [116, 114, 114]
+                };
+                p.put(x as usize, y, shade(c, (p.noise(x as usize, y, 380) - 0.5) * 14.0));
+            }
+        }
+    }
+    // 142 glow mushroom (teal bioluminescent cap) / 143 cave mushroom (red-brown)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::GLOW_MUSHROOM };
+        p.clear();
+        for y in 9..16 {
+            p.put(7, y, [176, 212, 214, 255]);
+            p.put(8, y, [150, 190, 196, 255]);
+        }
+        for y in 5..10 {
+            let half = if y <= 6 { 2 } else if y <= 8 { 4 } else { 3 };
+            for x in (8 - half)..(8 + half) {
+                let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 8.0).powi(2)).sqrt();
+                let c = if d < 2.2 {
+                    [206, 255, 246, 255]
+                } else if d < 4.0 {
+                    [112, 236, 220, 255]
+                } else {
+                    [58, 164, 156, 255]
+                };
+                p.put(x, y, c);
+            }
+        }
+        // glow spots under the cap
+        for x in [5usize, 8, 11] {
+            p.put(x, 10, [150, 250, 236, 255]);
+        }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CAVE_MUSHROOM };
+        p.clear();
+        for y in 11..16 {
+            p.put(7, y, [222, 206, 176, 255]);
+            p.put(8, y, [196, 180, 152, 255]);
+        }
+        for y in 7..11 {
+            let half = if y <= 8 { 2 } else { 4 };
+            for x in (8 - half)..(8 + half) {
+                let c = if p.h(x, y, 381) % 5 == 0 { [232u8, 214, 184] } else { [158u8, 66, 48] };
+                p.put(x, y, shade(c, (p.noise(x, y, 382) - 0.5) * 10.0));
+            }
+        }
+    }
+    // 144 cave moss: low green tufts
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CAVE_MOSS };
+        p.clear();
+        for x in 0..TILE {
+            let h = 3 + (p.h(x, 0, 383) % 8) as usize;
+            let lean = if x % 4 == 1 && x < 14 { 1 } else { 0 };
+            for y in (TILE - h)..TILE {
+                let c = if y == TILE - h { [96, 150, 76] } else if (x + y) % 3 == 0 { [56, 102, 52] } else { [72, 124, 60] };
+                p.put(x + lean, y, shade(c, (p.noise(x, y, 384) - 0.5) * 12.0));
+            }
+        }
+    }
+    // 145 bat skin
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BAT_SKIN };
+        p.fill_noise([62, 50, 56], 18.0, 385);
+        for y in (0..TILE).step_by(4) {
+            for x in 0..TILE {
+                if (x + y) % 3 != 0 {
+                    let c = shade([48, 38, 44], (p.noise(x, y, 386) - 0.5) * 10.0);
+                    p.put(x, y, c);
+                }
             }
         }
     }

@@ -207,6 +207,8 @@ pub struct Renderer {
     spawn_timer: f32,
     /// timer for dungeon monster spawners near the player
     spawner_timer: f32,
+    /// timer for cave-dweller spawning in dark underground pockets near the player
+    cave_spawn_timer: f32,
     attack_cooldown: f32,
     visit_lock: f32,
     pool: WorkerPool,
@@ -833,6 +835,7 @@ impl Renderer {
             mob_rng: Rng::new(0x51ED5EED),
             spawn_timer: 0.0,
             spawner_timer: 0.0,
+            cave_spawn_timer: 0.0,
             attack_cooldown: 0.0,
             visit_lock: 0.0,
             pool,
@@ -1798,6 +1801,75 @@ impl Renderer {
     }
 
     /// Debug helper for MCR_VISIT: find a biome or landmark and place the player in front of it.
+    /// Debug helper (MCR_VISIT=cave): find a roomy underground pocket with cave decorations
+    /// near spawn. Returns the feet position inside it.
+    fn find_cave_view(&mut self) -> Option<(i32, i32, i32)> {
+        let spawn = self.world.spawn;
+        let (scx, scz) = (spawn.x.floor() as i32 >> 4, spawn.z.floor() as i32 >> 4);
+        let mut fallback: Option<(i32, i32, i32)> = None;
+        for r in 0..=6i32 {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dz.abs() != r {
+                        continue; // ring by ring from spawn
+                    }
+                    let (cx, cz) = (scx + dx, scz + dz);
+                    let (x0, z0) = (cx * 16, cz * 16);
+                    let mut loaded = false;
+                    for lx in 2..14i32 {
+                        for lz in 2..14i32 {
+                            let (x, z) = (x0 + lx, z0 + lz);
+                            let col = self.world.column_info(x, z);
+                            if matches!(col.biome, crate::world::Biome::Ocean | crate::world::Biome::Beach) || col.height < crate::world::SEA_LEVEL + 12 {
+                                continue;
+                            }
+                            let top_y = (col.height - 11).min(64);
+                            if top_y <= 12 {
+                                continue;
+                            }
+                            if !loaded {
+                                self.world.ensure_chunk(cx, cz);
+                                loaded = true;
+                            }
+                            for y in 12..top_y {
+                                let air = |wx: i32, wy: i32, wz: i32| self.world.get_block(wx, wy, wz) == AIR;
+                                let floor = self.world.get_block(x, y - 1, z);
+                                if !is_solid(floor) || is_liquid(floor) {
+                                    continue;
+                                }
+                                let roof = is_solid(self.world.get_block(x, y + 4, z)) || is_solid(self.world.get_block(x, y + 5, z));
+                                if !roof {
+                                    continue;
+                                }
+                                let roomy = air(x, y, z) && air(x, y + 1, z) && air(x, y + 2, z) && air(x, y + 3, z)
+                                    && air(x + 1, y, z) && air(x + 1, y + 1, z) && air(x, y, z + 1) && air(x, y + 1, z + 1);
+                                if !roomy {
+                                    continue;
+                                }
+                                let mut decor = 0;
+                                for ez in -4..=4i32 {
+                                    for ex in -4..=4i32 {
+                                        for ey in 0..=2i32 {
+                                            let b = self.world.get_block(x + ex, y + ey, z + ez);
+                                            if matches!(b, STALACTITE | STALAGMITE | GLOW_MUSHROOM | CAVE_MUSHROOM | CAVE_MOSS) {
+                                                decor += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                                if decor >= 3 {
+                                    return Some((x, y, z));
+                                }
+                                fallback.get_or_insert((x, y, z));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fallback
+    }
+
     fn visit(&mut self, what: &str) {
         let want = match what {
             "ocean" => Some(crate::world::Biome::Ocean),
@@ -1862,6 +1934,8 @@ impl Renderer {
                     }
                 }
             }
+        } else if what == "cave" {
+            target = self.find_cave_view();
         } else if let Some(biome) = want {
             let mut fallback: Option<(i32, i32, i32)> = None;
             'scan: for z in (-4200..=4200).step_by(20) {
@@ -1917,7 +1991,12 @@ impl Renderer {
                 self.world.ensure_chunk((px.floor() as i32 >> 4) + dx, (pz.floor() as i32 >> 4) + dz);
             }
         }
-        if what == "dungeon" {
+        if what == "cave" {
+            // stand inside a roomy decorated cave pocket, looking along -Z
+            self.player.pos = Vec3::new(tx as f32 + 0.5, ty as f32, tz as f32 + 0.5);
+            self.player.yaw = 0.0;
+            self.player.pitch = -0.05;
+        } else if what == "dungeon" {
             // stand by the south side of the room, looking straight across the spawner
             self.player.pos = Vec3::new(tx as f32 + 0.5, ty as f32 + 1.0, tz as f32 + 2.45);
             self.player.yaw = 0.0;
@@ -2335,6 +2414,12 @@ impl Renderer {
                 self.spawner_timer = 0.0;
                 self.tick_spawners();
             }
+            self.cave_spawn_timer += dt;
+            if self.cave_spawn_timer > 2.2 {
+                self.cave_spawn_timer = 0.0;
+                let Renderer { world, mobs, mob_rng, player, .. } = self;
+                mobs::try_spawn_cave(world, mobs, player.pos, mob_rng);
+            }
             self.world.tick_water(dt);
             self.world.tick_furnaces(dt);
             self.update_item_entities(dt);
@@ -2568,9 +2653,17 @@ impl Renderer {
                     if existing == AIR || is_plant(existing) || is_liquid(existing) {
                         let mut allowed = target.y >= 1 && target.y < crate::world::WORLD_HEIGHT as i32;
                         if is_plant(sel) {
-                            let below = self.world.get_block(target.x, target.y - 1, target.z);
-                            if !is_solid(below) || is_liquid(below) || is_plant(below) {
-                                allowed = false;
+                            if sel == STALACTITE {
+                                // ceiling spikes hang from a solid block above
+                                let above = self.world.get_block(target.x, target.y + 1, target.z);
+                                if !is_solid(above) || is_plant(above) {
+                                    allowed = false;
+                                }
+                            } else {
+                                let below = self.world.get_block(target.x, target.y - 1, target.z);
+                                if !is_solid(below) || is_liquid(below) || is_plant(below) {
+                                    allowed = false;
+                                }
                             }
                         }
                         if allowed && is_solid(sel) && self.block_intersects_player(target) {
@@ -2623,6 +2716,10 @@ impl Renderer {
         if is_plant(above) {
             self.world.set_block(pos.x, pos.y + 1, pos.z, AIR);
             self.world.notify_fluid(pos.x, pos.y + 1, pos.z);
+        }
+        if self.world.get_block(pos.x, pos.y - 1, pos.z) == STALACTITE {
+            // a hanging spike loses its ceiling anchor together with the block above it
+            self.world.set_block(pos.x, pos.y - 1, pos.z, AIR);
         }
         if !creative {
             if let Some(drop) = items::block_drop(id) {

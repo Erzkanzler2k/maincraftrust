@@ -18,6 +18,7 @@ pub enum MobKind {
     Skeleton,
     Spider,
     Creeper,
+    Bat,
 }
 
 impl MobKind {
@@ -30,6 +31,7 @@ impl MobKind {
             MobKind::Skeleton => 4,
             MobKind::Spider => 5,
             MobKind::Creeper => 6,
+            MobKind::Bat => 7,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -41,6 +43,7 @@ impl MobKind {
             4 => Some(MobKind::Skeleton),
             5 => Some(MobKind::Spider),
             6 => Some(MobKind::Creeper),
+            7 => Some(MobKind::Bat),
             _ => None,
         }
     }
@@ -56,6 +59,7 @@ impl MobKind {
             MobKind::Skeleton => 10.0,
             MobKind::Spider => 8.0,
             MobKind::Creeper => 10.0,
+            MobKind::Bat => 6.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -67,6 +71,7 @@ impl MobKind {
             MobKind::Skeleton => 0.32,
             MobKind::Spider => 0.7,
             MobKind::Creeper => 0.34,
+            MobKind::Bat => 0.22,
         }
     }
     pub fn height(self) -> f32 {
@@ -78,6 +83,7 @@ impl MobKind {
             MobKind::Skeleton => 1.85,
             MobKind::Spider => 0.6,
             MobKind::Creeper => 1.7,
+            MobKind::Bat => 0.45,
         }
     }
     pub fn speed(self) -> f32 {
@@ -89,6 +95,7 @@ impl MobKind {
             MobKind::Skeleton => 2.2,
             MobKind::Spider => 3.2,
             MobKind::Creeper => 2.1,
+            MobKind::Bat => 3.4,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -100,6 +107,7 @@ impl MobKind {
             MobKind::Skeleton => t::SKELETON_SKIN,
             MobKind::Spider => t::SPIDER_SKIN,
             MobKind::Creeper => t::CREEPER_SKIN,
+            MobKind::Bat => t::BAT_SKIN,
         }
     }
     pub fn name(self) -> &'static str {
@@ -111,6 +119,7 @@ impl MobKind {
             MobKind::Skeleton => "Skeleton",
             MobKind::Spider => "Spider",
             MobKind::Creeper => "Creeper",
+            MobKind::Bat => "Bat",
         }
     }
 }
@@ -205,6 +214,12 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
             bx(0.0, 0.74, 0.0, 0.48, 0.78, 0.3, t::CREEPER_SKIN, None, 0, 0.0),
             bx(0.0, 1.4, 0.0, 0.52, 0.52, 0.52, t::CREEPER_SKIN, Some(t::CREEPER_FACE), 0, 0.0),
         ],
+        MobKind::Bat => vec![
+            bx(0.0, 0.16, 0.0, 0.22, 0.2, 0.26, t::BAT_SKIN, None, 0, 0.0),
+            // two flat wings that flap around the body axis
+            bx(-0.32, 0.18, 0.0, 0.46, 0.05, 0.32, t::BAT_SKIN, None, 1, 0.0),
+            bx(0.32, 0.18, 0.0, 0.46, 0.05, 0.32, t::BAT_SKIN, None, 2, 0.0),
+        ],
     }
 }
 
@@ -229,6 +244,8 @@ pub struct Mob {
     pub fuse: f32,
     /// spider leap cooldown
     pub leap_timer: f32,
+    /// bats circle around this point (their spawn spot); not persisted
+    pub home: Vec3,
 }
 
 impl Mob {
@@ -251,6 +268,7 @@ impl Mob {
             shoot_timer: 0.8,
             fuse: 0.0,
             leap_timer: 1.0,
+            home: pos,
         }
     }
 
@@ -515,6 +533,73 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
         m.shoot_timer = (m.shoot_timer - dt).max(0.0);
         m.leap_timer = (m.leap_timer - dt).max(0.0);
 
+        if m.kind == MobKind::Bat {
+            if m.health <= 0.0 {
+                continue;
+            }
+            // bats hover in 3D around their home: flap, pick waypoints, steer and dodge blocks;
+            // when hit they dart away from the player for a few seconds
+            m.walking = true;
+            m.walk_phase += dt * 22.0;
+            let fleeing = m.flee_timer > 0.0;
+            m.wander_timer -= dt;
+            if m.wander_timer <= 0.0 {
+                m.wander_timer = 0.7 + rng.f32() * 1.5;
+                if fleeing {
+                    m.wander_dir = Vec3::new(m.pos.x - player_feet.x, 0.5, m.pos.z - player_feet.z).normalize_or_zero();
+                } else {
+                    let a = rng.f32() * std::f32::consts::TAU;
+                    let pitch = (rng.f32() - 0.5) * 1.2;
+                    m.wander_dir = Vec3::new(a.cos() * pitch.cos(), pitch.sin(), a.sin() * pitch.cos());
+                }
+            }
+            let from_home = m.pos - m.home;
+            if from_home.length() > 9.0 {
+                m.wander_dir = (-from_home + Vec3::new(0.0, 0.5, 0.0)).normalize_or_zero();
+            }
+            let want = m.wander_dir * if fleeing { 5.2 } else { m.kind.speed() };
+            let k = 1.0 - (-5.0 * dt).exp();
+            m.vel += (want - m.vel) * k;
+            let mut np = m.pos + m.vel * dt;
+            // keep a vertical pocket around the home height so bats neither sink nor climb out
+            let lo = m.home.y - 2.6;
+            let hi = m.home.y + 3.6;
+            if np.y < lo {
+                np.y = lo;
+                m.vel.y = m.vel.y.abs() * 0.6;
+            } else if np.y > hi {
+                np.y = hi;
+                m.vel.y = -m.vel.y.abs() * 0.6;
+            }
+            let hits_solid = |p: Vec3| -> bool {
+                let bx = p.x.floor() as i32;
+                let bz = p.z.floor() as i32;
+                let by = p.y.floor() as i32;
+                is_solid(world.get_block(bx, by, bz)) || is_solid(world.get_block(bx, by + 1, bz))
+            };
+            if hits_solid(np) {
+                np = m.pos + Vec3::new(0.0, m.vel.y * dt, 0.0);
+                if hits_solid(np) {
+                    np = m.pos;
+                }
+                m.wander_timer = 0.0;
+            }
+            m.pos = np;
+            let hv = (m.vel.x * m.vel.x + m.vel.z * m.vel.z).sqrt();
+            if hv > 0.15 {
+                let target_yaw = m.vel.x.atan2(m.vel.z);
+                let mut diff = target_yaw - m.yaw;
+                while diff > std::f32::consts::PI {
+                    diff -= std::f32::consts::TAU;
+                }
+                while diff < -std::f32::consts::PI {
+                    diff += std::f32::consts::TAU;
+                }
+                m.yaw += diff * (1.0 - (-8.0 * dt).exp());
+            }
+            continue;
+        }
+
         let hw = m.kind.half_width();
         let h = m.kind.height();
         let to_player = player_feet - m.pos;
@@ -528,8 +613,12 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
         let aggressive = m.kind.hostile() && !neutral;
 
         if aggressive {
-            // undead burn away in full daylight
-            if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton) && daylight > 0.85 && m.hurt_timer <= 0.0 {
+            // undead burn away in full daylight, but only when actually under the open sky
+            if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton)
+                && daylight > 0.85
+                && m.hurt_timer <= 0.0
+                && world.exposed_to_sky(m.pos.x.floor() as i32, m.pos.y.floor() as i32, m.pos.z.floor() as i32)
+            {
                 m.health -= dt * 3.0;
                 m.hurt_timer = 0.3;
             }
@@ -883,6 +972,71 @@ pub fn spawn_zombie_near(world: &World, mobs: &mut Vec<Mob>, rng: &mut Rng, cx: 
     false
 }
 
+/// Spawn a cave dweller (a bat, or a hostile mob by the usual night weights) in a dark
+/// underground pocket near the player. Returns true if something spawned.
+pub fn try_spawn_cave(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut Rng) -> bool {
+    let hostile = mobs.iter().filter(|m| m.kind.hostile()).count();
+    let bats = mobs.iter().filter(|m| m.kind == MobKind::Bat).count();
+    if hostile >= 8 && bats >= 4 {
+        return false;
+    }
+    let py = player_pos.y.floor() as i32;
+    for _ in 0..6 {
+        let ang = rng.f32() * std::f32::consts::TAU;
+        let r = 8.0 + rng.f32() * 16.0;
+        let x = player_pos.x.floor() as i32 + (ang.cos() * r) as i32;
+        let z = player_pos.z.floor() as i32 + (ang.sin() * r) as i32;
+        if !world.is_loaded(x, z) {
+            continue;
+        }
+        // walk the player's vertical band (in a random order) to find an underground pocket:
+        // two blocks of air over a solid floor with plenty of rock above (so it is a real cave)
+        let off = rng.int(17);
+        for k in 0..17 {
+            let y = py - 8 + ((off + k) % 17);
+            if !(6..=96).contains(&y) {
+                continue;
+            }
+            let surf = world.column_info(x, z).height;
+            if surf < y + 8 {
+                continue;
+            }
+            let floor = world.get_block(x, y - 1, z);
+            if !is_solid(floor) || is_liquid(floor) {
+                continue;
+            }
+            if world.get_block(x, y, z) != crate::block::AIR || world.get_block(x, y + 1, z) != crate::block::AIR {
+                continue;
+            }
+            let kind = if rng.f32() < 0.4 {
+                if bats >= 4 {
+                    continue;
+                }
+                MobKind::Bat
+            } else {
+                if hostile >= 8 {
+                    continue;
+                }
+                match rng.int(10) {
+                    0..=3 => MobKind::Zombie,
+                    4..=6 => MobKind::Skeleton,
+                    7..=8 => MobKind::Spider,
+                    _ => MobKind::Creeper,
+                }
+            };
+            let mut m = Mob::new(kind, Vec3::new(x as f32 + 0.5, y as f32 + 0.05, z as f32 + 0.5));
+            m.yaw = rng.f32() * std::f32::consts::TAU;
+            if kind == MobKind::Bat {
+                m.pos.y += 0.6;
+                m.home = m.pos + Vec3::new(0.0, 0.8, 0.0);
+            }
+            mobs.push(m);
+            return true;
+        }
+    }
+    false
+}
+
 /// Build vertices/indices for all mobs into the shared dynamic buffers.
 pub fn build_mob_mesh(mobs: &[Mob], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
     verts.clear();
@@ -985,7 +1139,7 @@ mod tests {
 
     #[test]
     fn mob_mesh_is_valid_for_all_kinds() {
-        for kind in [MobKind::Pig, MobKind::Sheep, MobKind::Cow, MobKind::Zombie, MobKind::Skeleton, MobKind::Spider, MobKind::Creeper] {
+        for kind in [MobKind::Pig, MobKind::Sheep, MobKind::Cow, MobKind::Zombie, MobKind::Skeleton, MobKind::Spider, MobKind::Creeper, MobKind::Bat] {
             let m = Mob::new(kind, Vec3::new(1.0, 70.0, 2.0));
             let mut v = Vec::new();
             let mut i = Vec::new();
@@ -1117,6 +1271,95 @@ mod tests {
             }
         }
         assert!(hit, "a provoked spider must chase and bite the player");
+    }
+
+    #[test]
+    fn bat_hovers_in_3d_around_home() {
+        let (mut world, gy) = flat_arena();
+        let mut bat = Mob::new(MobKind::Bat, Vec3::new(8.5, gy as f32 + 3.0, 8.5));
+        bat.home = bat.pos;
+        let home = bat.home;
+        let mut mobs = vec![bat];
+        let mut player = Player::new(Vec3::new(20.5, gy as f32 + 1.02, 20.5));
+        let mut rng = Rng::new(21);
+        let mut arrows = Vec::new();
+        let mut max_horiz = 0.0f32;
+        for _ in 0..240 {
+            let _ = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
+            if let Some(b) = mobs.first() {
+                let d = Vec3::new(b.pos.x - home.x, 0.0, b.pos.z - home.z).length();
+                max_horiz = max_horiz.max(d);
+                assert!(b.pos.y >= home.y - 3.0 && b.pos.y <= home.y + 4.5, "bat left its height pocket: y={}", b.pos.y);
+                assert!(d <= 11.0, "bat wandered too far from home: {d}");
+            }
+        }
+        assert_eq!(mobs.len(), 1, "bat must survive");
+        assert!(mobs[0].pos.y > gy as f32 + 1.5, "bat is not affected by gravity like a walking mob");
+        assert!(max_horiz > 0.6, "bat should actually fly around (moved {max_horiz})");
+    }
+
+    #[test]
+    fn sheltered_undead_do_not_burn_in_daylight() {
+        let (mut world, gy) = flat_arena();
+        // stone roof over the first skeleton; the second stands in the open
+        for z in 4..=9 {
+            for x in 4..=9 {
+                world.set_block(x, gy + 5, z, crate::block::STONE);
+            }
+        }
+        let mut a = Mob::new(MobKind::Skeleton, Vec3::new(6.5, gy as f32 + 1.02, 6.5));
+        let mut b = Mob::new(MobKind::Skeleton, Vec3::new(16.5, gy as f32 + 1.02, 16.5));
+        // keep both skeletons where they were placed: no shooting, no wandering, and a player
+        // just far enough that the open-air one does not back away while testing the sun
+        a.shoot_timer = 999.0;
+        b.shoot_timer = 999.0;
+        a.wander_timer = 999.0;
+        b.wander_timer = 999.0;
+        a.wander_dir = Vec3::ZERO;
+        b.wander_dir = Vec3::ZERO;
+        let mut mobs = vec![a, b];
+        // player far away so neither skeleton sees, chases or backs out from under the roof
+        let mut player = Player::new(Vec3::new(8.5, gy as f32 + 1.02, 60.0));
+        let mut rng = Rng::new(4);
+        let mut arrows = Vec::new();
+        for _ in 0..240 {
+            let _ = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
+        }
+        assert!(!world.exposed_to_sky(6, gy + 2, 6));
+        assert!(world.exposed_to_sky(16, gy + 2, 16));
+        let sheltered = mobs.iter().find(|m| m.pos.x < 10.0).expect("sheltered skeleton");
+        assert!((sheltered.health - MobKind::Skeleton.max_health()).abs() < 1e-3, "roofed skeleton must not burn: {}", sheltered.health);
+        let exposed = mobs.iter().find(|m| m.pos.x > 12.0);
+        assert!(exposed.map_or(true, |m| m.health < MobKind::Skeleton.max_health()), "open-air skeleton burns at noon");
+    }
+
+    #[test]
+    fn cave_spawner_finds_underground_pockets() {
+        // real terrain: generate chunks around spawn, then ask the cave spawner for dwellers
+        let mut w = World::new(42);
+        for dz in -3..=3 {
+            for dx in -3..=3 {
+                w.ensure_chunk(dx, dz);
+            }
+        }
+        // use a point deep underground near spawn as the player reference
+        let p = Vec3::new(8.5, 20.0, 8.5);
+        let mut mobs = Vec::new();
+        let mut rng = Rng::new(77);
+        let mut spawned = 0;
+        for _ in 0..60 {
+            if try_spawn_cave(&w, &mut mobs, p, &mut rng) {
+                spawned += 1;
+            }
+        }
+        assert!(spawned > 0, "cave spawner never found a pocket near the player");
+        assert!(mobs.iter().any(|m| m.kind == MobKind::Bat) || mobs.iter().any(|m| m.kind.hostile()));
+        for m in &mobs {
+            // every cave spawn stands/hovers underground in a solid-floored pocket
+            let (x, y, z) = (m.pos.x.floor() as i32, m.pos.y.floor() as i32, m.pos.z.floor() as i32);
+            let surf = w.column_info(x, z).height;
+            assert!(surf >= y + 6, "cave mob spawned too close to the surface at {x},{y},{z} (surface {surf})");
+        }
     }
 
     #[test]

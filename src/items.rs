@@ -233,7 +233,7 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::Zombie => vec![ItemStack::new(FOOD_ITEM_BASE + 6, n)],
         MobKind::Skeleton => vec![ItemStack::new(ITEM_BONE, n)],
         MobKind::Spider => vec![ItemStack::new(ITEM_STRING, n)],
-        MobKind::Creeper => vec![],
+        MobKind::Creeper | MobKind::Bat => vec![],
     }
 }
 

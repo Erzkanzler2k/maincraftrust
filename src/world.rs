@@ -335,9 +335,13 @@ impl World {
                     let fz = wz as f32;
                     let mut y = 4;
                     while y <= top_cave {
-                        let n1 = fbm3(fx * 0.042, y as f32 * 0.06, fz * 0.042, 2, s.wrapping_add(303));
-                        let n2 = perlin3(fx * 0.018, y as f32 * 0.032, fz * 0.018, s.wrapping_add(404));
-                        if n1 > 0.36 || n2 > 0.5 {
+                        let fy = y as f32;
+                        let n1 = fbm3(fx * 0.042, fy * 0.06, fz * 0.042, 2, s.wrapping_add(303));
+                        let n2 = perlin3(fx * 0.018, fy * 0.032, fz * 0.018, s.wrapping_add(404));
+                        // large caverns: broad 3D blobs that open into rooms 12-25 blocks across
+                        let cav = perlin3(fx * 0.028, fy * 0.052, fz * 0.028, s.wrapping_add(505))
+                            + perlin3(fx * 0.061, fy * 0.11, fz * 0.061, s.wrapping_add(506)) * 0.35;
+                        if n1 > 0.36 || n2 > 0.5 || cav > 0.52 {
                             let i = chunk_idx(lx, y as usize, lz);
                             if blocks[i] != BEDROCK {
                                 blocks[i] = AIR;
@@ -392,6 +396,9 @@ impl World {
                 }
             }
         }
+
+        // ---- cave dressing: spikes, mushrooms, moss, rubble and tiny puddles ----
+        self.place_cave_decor(blocks, cx, cz, x0, z0, &cols, s);
 
         // ---- underground structures: dungeons and abandoned mineshafts ----
         self.place_dungeons(blocks, cx, cz, x0, z0);
@@ -973,6 +980,99 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Cave dressing: stalagmites on cave floors, stalactites under ceilings, glowing and
+    /// ordinary mushrooms, moss tufts, gravel/dirt rubble patches and rare enclosed puddles.
+    fn place_cave_decor(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32, cols: &[(i32, Biome, f32); CHUNK_SIZE * CHUNK_SIZE], s: u32) {
+        let _ = (cx, cz);
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let (h, _, _) = cols[lz * CHUNK_SIZE + lx];
+                let wx = x0 + lx as i32;
+                let wz = z0 + lz as i32;
+                let top_y = (h - 5).min(WORLD_HEIGHT as i32 - 6);
+                let mut y = 5i32;
+                while y <= top_y {
+                    let i = chunk_idx(lx, y as usize, lz);
+                    if blocks[i] != AIR {
+                        y += 1;
+                        continue;
+                    }
+                    // require a solid ceiling within 20 blocks so this really is a cave pocket
+                    let mut ceil = -1;
+                    let mut yy = y + 1;
+                    while yy <= (y + 20).min(WORLD_HEIGHT as i32 - 1) {
+                        let b = blocks[chunk_idx(lx, yy as usize, lz)];
+                        if b != AIR && !is_plant(b) && !is_water(b) {
+                            ceil = yy;
+                            break;
+                        }
+                        yy += 1;
+                    }
+                    if ceil < 0 {
+                        y += 1;
+                        continue;
+                    }
+                    if y + 1 == ceil {
+                        // hanging stalactite right under the ceiling
+                        if hash3(wx, y, wz, s.wrapping_add(8100)) % 100 < 6 {
+                            blocks[i] = STALACTITE;
+                        }
+                        y += 1;
+                        continue;
+                    }
+                    let below = blocks[chunk_idx(lx, (y - 1) as usize, lz)];
+                    let above = blocks[chunk_idx(lx, (y + 1) as usize, lz)];
+                    if is_solid(below) && !is_plant(below) && above == AIR {
+                        let hv = hash3(wx, y, wz, s.wrapping_add(8200));
+                        let r = frand(hv);
+                        if y < 48 && r < 0.014 {
+                            blocks[i] = GLOW_MUSHROOM;
+                        } else if r < 0.05 {
+                            blocks[i] = STALAGMITE;
+                        } else if r < 0.10 {
+                            blocks[i] = if hv & 1 == 0 { CAVE_MUSHROOM } else { CAVE_MOSS };
+                        } else if r < 0.17 && y < 42 {
+                            // rubble / mossy patches on the cave floor
+                            let f = chunk_idx(lx, (y - 1) as usize, lz);
+                            if blocks[f] == STONE && perlin2(wx as f32 * 0.12, wz as f32 * 0.12, s.wrapping_add(8300)) > 0.02 {
+                                blocks[f] = if hv & 2 == 0 { GRAVEL } else { DIRT };
+                            }
+                        } else if r > 0.985 && (8..=36).contains(&y) && below == STONE {
+                            // rare puddle: an enclosed 1x1 dip on the cave floor
+                            let mut enclosed = true;
+                            for (dx, dz) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                                let nx = lx as i32 + dx;
+                                let nz = lz as i32 + dz;
+                                if !(0..CHUNK_SIZE as i32).contains(&nx)
+                                    || !(0..CHUNK_SIZE as i32).contains(&nz)
+                                    || blocks[chunk_idx(nx as usize, y as usize, nz as usize)] == AIR
+                                {
+                                    enclosed = false;
+                                    break;
+                                }
+                            }
+                            if enclosed {
+                                blocks[i] = WATER;
+                            }
+                        }
+                    }
+                    y += 1;
+                }
+            }
+        }
+    }
+
+    /// True if nothing solid (leaves count as cover) stands above (x, y, z) up to the sky.
+    pub fn exposed_to_sky(&self, x: i32, y: i32, z: i32) -> bool {
+        for yy in (y + 1).max(0)..WORLD_HEIGHT as i32 {
+            let b = self.get_block(x, yy, z);
+            if b != AIR && !is_water(b) && !is_plant(b) {
+                return false;
+            }
+        }
+        true
     }
 
     // ---------------- dungeons & abandoned mineshafts ----------------
@@ -2419,6 +2519,82 @@ mod tests {
         assert!(beams >= 8, "expected plank crossbeams along the corridors, got {beams}");
         assert!(posts >= 8, "expected log support posts, got {posts}");
         assert!(chests >= 1 && chest_ok, "expected at least one supported chest at a dead end, got {chests}");
+    }
+
+    #[test]
+    fn caves_have_caverns_and_decorations() {
+        let mut found: Option<(u32, i32, i32)> = None;
+        for seed in [42u32, 20261214, 7, 1, 99, 555, 1234, 31337] {
+            let w = World::new(seed);
+            'scan: for cz in -3..=3 {
+                for cx in -3..=3 {
+                    let mut all_land = true;
+                    for lz in [0, 15] {
+                        for lx in [0, 15] {
+                            let col = w.column_info(cx * 16 + lx, cz * 16 + lz);
+                            if matches!(col.biome, Biome::Ocean | Biome::Beach) || col.height < SEA_LEVEL + 6 {
+                                all_land = false;
+                            }
+                        }
+                    }
+                    if all_land {
+                        found = Some((seed, cx, cz));
+                        break 'scan;
+                    }
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let (seed, ccx, ccz) = found.expect("no land chunk region found");
+        let w = World::new(seed);
+        let (mut stalag, mut stalac, mut glow, mut shroom, mut moss, mut cave_air) = (0, 0, 0, 0, 0, 0);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let (cx, cz) = (ccx + dx, ccz + dz);
+                let ch = World::generate_chunk_standalone(seed, cx, cz, None);
+                for lz in 0..16usize {
+                    for lx in 0..16usize {
+                        let col = w.column_info(cx * 16 + lx as i32, cz * 16 + lz as i32);
+                        let top = (col.height - 4).max(6) as usize;
+                        for y in 5..top.min(WORLD_HEIGHT - 1) {
+                            match ch.blocks[chunk_idx(lx, y, lz)] {
+                                STALAGMITE => stalag += 1,
+                                STALACTITE => stalac += 1,
+                                GLOW_MUSHROOM => glow += 1,
+                                CAVE_MUSHROOM => shroom += 1,
+                                CAVE_MOSS => moss += 1,
+                                AIR if col.height as usize > y + 6 => cave_air += 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cave_air > 300, "expected underground caves/caverns, got {cave_air} underground air cells");
+        let total_decor = stalag + stalac + glow + shroom + moss;
+        assert!(
+            total_decor > 20,
+            "expected cave decorations, got {total_decor} (stalagmites {stalag}, stalactites {stalac}, glow {glow}, moss {moss})"
+        );
+        assert!(stalag > 0 && stalac > 0, "both floor stalagmites and ceiling stalactites should appear: {stalag}/{stalac}");
+        // cave decorations never reach the surface crust
+        let ch = World::generate_chunk_standalone(seed, ccx, ccz, None);
+        let mut shallow = 0;
+        for lz in 0..16usize {
+            for lx in 0..16usize {
+                let h = w.column_info(ccx * 16 + lx as i32, ccz * 16 + lz as i32).height as usize;
+                for y in h.saturating_sub(4)..WORLD_HEIGHT {
+                    let b = ch.blocks[chunk_idx(lx, y, lz)];
+                    if matches!(b, STALAGMITE | STALACTITE | GLOW_MUSHROOM | CAVE_MUSHROOM | CAVE_MOSS) {
+                        shallow += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(shallow, 0, "cave decorations must stay underground");
     }
 }
 

@@ -96,6 +96,12 @@ pub const FARMLAND: u8 = 66;
 // dungeon / mineshaft blocks
 pub const MOSSY_COBBLE: u8 = 67;
 pub const SPAWNER: u8 = 68;
+// cave decoration (cross-sprite plants)
+pub const STALAGMITE: u8 = 69;
+pub const STALACTITE: u8 = 70;
+pub const GLOW_MUSHROOM: u8 = 71;
+pub const CAVE_MUSHROOM: u8 = 72;
+pub const CAVE_MOSS: u8 = 73;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -122,7 +128,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 69;
+pub const BLOCK_COUNT: usize = 74;
 
 const fn flow_water() -> BlockDef {
     BlockDef {
@@ -201,6 +207,11 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: DIRT, ..cube("Farmland", t::FARMLAND_TOP, t::DIRT, t::DIRT, true, 0.5) },       // 66
     BlockDef { drop: MOSSY_COBBLE, ..cube("Mossy Cobblestone", t::MOSSY_COBBLE, t::MOSSY_COBBLE, t::MOSSY_COBBLE, true, 1.6) }, // 67
     BlockDef { drop: AIR, ..cube("Monster Spawner", t::SPAWNER, t::SPAWNER, t::SPAWNER, true, 3.0) }, // 68 (drops nothing)
+    plant("Stalagmite", t::STALAGMITE, AIR),                                             // 69
+    plant("Stalactite", t::STALACTITE, AIR),                                             // 70
+    plant("Glow Mushroom", t::GLOW_MUSHROOM, GLOW_MUSHROOM),                             // 71
+    plant("Cave Mushroom", t::CAVE_MUSHROOM, CAVE_MUSHROOM),                             // 72
+    plant("Cave Moss", t::CAVE_MOSS, CAVE_MOSS),                                         // 73
 ];
 
 #[inline]
