@@ -2468,6 +2468,10 @@ impl Renderer {
                         if allowed && is_solid(sel) && self.block_intersects_player(target) {
                             allowed = false;
                         }
+                        if allowed && !placement_supported(sel, h.id, h.normal) {
+                            allowed = false;
+                            self.toast = Some(("PLACE IT ON TOP OF A SOLID BLOCK".into(), 1.4));
+                        }
                         if allowed && self.world.set_block(target.x, target.y, target.z, sel) {
                             self.world.notify_fluid(target.x, target.y, target.z);
                             if !creative {
@@ -4098,9 +4102,36 @@ fn slot_interact(held: &mut Option<ItemStack>, slot: &mut Option<ItemStack>, rig
     }
 }
 
+/// Stations (chests, furnaces, crafting tables) only stand on the solid top face of a block.
+fn placement_supported(block: u8, hit_id: u8, hit_normal: IVec3) -> bool {
+    if !matches!(block, CHEST | FURNACE | CRAFTING_TABLE) {
+        return true;
+    }
+    let support = def(hit_id);
+    hit_normal == IVec3::new(0, 1, 0) && support.opaque && support.kind == crate::block::BlockKind::Cube
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stations_need_a_solid_top_support() {
+        let up = IVec3::new(0, 1, 0);
+        let side = IVec3::new(1, 0, 0);
+        assert!(placement_supported(CHEST, GRASS, up));
+        assert!(placement_supported(FURNACE, STONE, up));
+        assert!(placement_supported(CRAFTING_TABLE, OAK_PLANKS, up));
+        // no side faces, no underside, no leaves/glass/plants as support
+        assert!(!placement_supported(CHEST, GRASS, side));
+        assert!(!placement_supported(CHEST, GRASS, IVec3::new(0, -1, 0)));
+        assert!(!placement_supported(CHEST, OAK_LEAVES, up));
+        assert!(!placement_supported(FURNACE, GLASS, up));
+        assert!(!placement_supported(CRAFTING_TABLE, TALL_GRASS, up));
+        // ordinary building blocks are unaffected
+        assert!(placement_supported(DIRT, GRASS, side));
+        assert!(placement_supported(OAK_PLANKS, OAK_LOG, side));
+    }
 
     #[test]
     fn slot_interact_never_loses_items() {
