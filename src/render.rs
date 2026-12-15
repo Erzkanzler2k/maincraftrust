@@ -94,6 +94,7 @@ enum InvUi {
     None,
     Survival { table: bool },
     Furnace((i32, i32, i32)),
+    Chest((i32, i32, i32)),
     Creative,
 }
 
@@ -104,6 +105,7 @@ enum UiSlot {
     CraftSlot(usize),
     CraftOutput,
     FurnaceSlot(u8),
+    ChestSlot(u8),
     CreativeBlock(u8),
     SkinColor(u8, u8),
     SkinDone,
@@ -1015,6 +1017,53 @@ impl Renderer {
                             fs.cook_progress = 4.0;
                         }
                     }
+                    "chest" => {
+                        // place a chest in front and open it: its rolled village loot is shown in the UI
+                        let p = renderer.player.pos;
+                        let f = renderer.player.forward();
+                        let hdir = Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
+                        let tx = (p.x + hdir.x * 2.2).floor() as i32;
+                        let tz = (p.z + hdir.z * 2.2).floor() as i32;
+                        let ty = (p.y - 0.05).floor() as i32;
+                        renderer.world.set_block(tx, ty, tz, CHEST);
+                        renderer.open_inventory(InvUi::Chest((tx, ty, tz)));
+                    }
+                    "pond" => {
+                        // flat 9x9 pond of water sources in a cleared glade + an elevated look-down camera
+                        let px = renderer.player.pos.x.floor() as i32;
+                        let pz = renderer.player.pos.z.floor() as i32;
+                        let mut top = 0;
+                        for dz in -4..=4 {
+                            for dx in -4..=4 {
+                                top = top.max(renderer.world.column_info(px + dx, pz + dz).height);
+                            }
+                        }
+                        let wy = top + 1;
+                        for dz in -12..=12 {
+                            for dx in -12..=12 {
+                                let h = renderer.world.column_info(px + dx, pz + dz).height;
+                                // clear plants and trees above the water line
+                                for y in (wy + 2)..(wy + 16).min(crate::world::WORLD_HEIGHT as i32 - 1) {
+                                    renderer.world.set_block(px + dx, y, pz + dz, AIR);
+                                }
+                                if dx.abs() <= 4 && dz.abs() <= 4 {
+                                    for y in (h + 1)..=(wy + 1) {
+                                        renderer.world.set_block(px + dx, y, pz + dz, AIR);
+                                    }
+                                    // stack sources from the terrain up to a single flat surface at wy + 1
+                                    for y in (h + 1)..=wy {
+                                        renderer.world.set_block(px + dx, y, pz + dz, WATER);
+                                    }
+                                }
+                            }
+                        }
+                        renderer.player.pos = Vec3::new(px as f32 + 0.5, wy as f32 + 7.0, pz as f32 + 10.5);
+                        renderer.player.mode = GameMode::Creative;
+                        renderer.player.flying = true;
+                        renderer.player.yaw = 0.0;
+                        renderer.player.pitch = -0.62;
+                        renderer.update_chunks();
+                    }
                     "items" => {
                         let p = renderer.player.pos;
                         let f = renderer.player.forward();
@@ -1195,6 +1244,14 @@ impl Renderer {
         if let InvUi::Furnace(pos) = ui {
             self.world.furnaces.entry(pos).or_default();
         }
+        if let InvUi::Chest(pos) = ui {
+            // generated village chests roll their loot once, on first open; from then on the
+            // contents live in world.chests and are saved with the world
+            if !self.world.chests.contains_key(&pos) {
+                let loot = items::village_chest_loot(self.world.seed, pos.0, pos.1, pos.2);
+                self.world.chests.insert(pos, loot);
+            }
+        }
         self.inv_ui = ui;
         self.inventory_open = true;
         self.held_stack = None;
@@ -1340,6 +1397,7 @@ impl Renderer {
                     self.click_furnace_slot(k);
                 }
             }
+            UiSlot::ChestSlot(k) => self.click_chest_slot(k, right),
             UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
         }
     }
@@ -1462,6 +1520,14 @@ impl Renderer {
                 }
             }
         }
+    }
+
+    /// Click a chest slot: LMB takes/places/merges/swaps, RMB places a single item into an empty slot.
+    fn click_chest_slot(&mut self, k: u8, right: bool) {
+        let InvUi::Chest(pos) = self.inv_ui else { return };
+        let Some(chest) = self.world.chests.get_mut(&pos) else { return };
+        let Some(slot) = chest.slots.get_mut(k as usize) else { return };
+        slot_interact(&mut self.held_stack, slot, right);
     }
 
     fn click_furnace_slot(&mut self, k: u8) {
@@ -1731,6 +1797,15 @@ impl Renderer {
                     }
                 }
             }
+        } else if what == "village" {
+            'vregions: for rz in -16..=16 {
+                for rx in -16..=16 {
+                    if let Some((vx, vz, _)) = self.world.village_site(rx, rz) {
+                        target = Some((vx, self.world.column_info(vx, vz).height, vz));
+                        break 'vregions;
+                    }
+                }
+            }
         } else if let Some(biome) = want {
             let mut fallback: Option<(i32, i32, i32)> = None;
             'scan: for z in (-4200..=4200).step_by(20) {
@@ -1774,14 +1849,15 @@ impl Renderer {
             log::warn!("MCR_VISIT: nothing found for {what}");
             return;
         };
-        let dist = if what == "pyramid" { 20 } else if what == "tower" { 17 } else { 10 };
+        let dist = if what == "village" { 30 } else if what == "pyramid" { 20 } else if what == "tower" { 17 } else { 10 };
         let px = tx as f32 + 0.5;
         let pz = tz as f32 + 0.5 + dist as f32;
         let scenic = what != "pyramid" && what != "tower";
-        let py = ty as f32 + if scenic { 34.0 } else { 9.0 };
-        // make sure the area around the target is generated
-        for dz in -2..=2 {
-            for dx in -2..=2 {
+        let py = ty as f32 + if what == "village" { 18.0 } else if scenic { 34.0 } else { 9.0 };
+        // make sure the area around the target is generated (villages span several chunks)
+        let span = if what == "village" { 4 } else { 2 };
+        for dz in -span..=span {
+            for dx in -span..=span {
                 self.world.ensure_chunk((px.floor() as i32 >> 4) + dx, (pz.floor() as i32 >> 4) + dz);
             }
         }
@@ -1790,7 +1866,7 @@ impl Renderer {
         self.player.mode = GameMode::Creative;
         self.player.flying = true;
         self.player.yaw = 0.0;
-        self.player.pitch = if what == "pyramid" || what == "tower" { -0.12 } else { -0.62 };
+        self.player.pitch = if what == "pyramid" || what == "tower" { -0.12 } else if what == "village" { -0.42 } else { -0.62 };
         self.player.spawn = Vec3::new(px, py, pz);
         self.mobs.clear();
         self.visit_lock = 3.0;
@@ -2279,6 +2355,9 @@ impl Renderer {
                 } else if h.id == FURNACE {
                     self.open_inventory(InvUi::Furnace((h.block.x, h.block.y, h.block.z)));
                     rclick_used = true;
+                } else if h.id == CHEST {
+                    self.open_inventory(InvUi::Chest((h.block.x, h.block.y, h.block.z)));
+                    rclick_used = true;
                 }
             }
             if !rclick_used && !creative && self.place_cooldown <= 0.0 {
@@ -2411,6 +2490,15 @@ impl Renderer {
                 for st in [f.input, f.fuel, f.output].into_iter().flatten() {
                     self.scatter_item(c, st);
                 }
+            }
+        }
+        if id == CHEST {
+            // drop the stored contents; an unopened village chest still yields its rolled loot
+            let state = self.world.chests.remove(&(pos.x, pos.y, pos.z))
+                .unwrap_or_else(|| items::village_chest_loot(self.world.seed, pos.x, pos.y, pos.z));
+            let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.6, pos.z as f32 + 0.5);
+            for st in state.slots.into_iter().flatten() {
+                self.scatter_item(c, st);
             }
         }
         self.world.set_block(pos.x, pos.y, pos.z, AIR);
@@ -3505,6 +3593,56 @@ impl Renderer {
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
+    fn build_chest_ui(&mut self, w: f32, h: f32, u: f32, pos: (i32, i32, i32)) {
+        let chest = self.world.chests.get(&pos).copied().unwrap_or_default();
+        let slot = 40.0 * u;
+        let gap = 2.0 * u;
+        let step = slot + gap;
+        let pad = 14.0 * u;
+        let inv_w = 9.0 * step - gap;
+        let pw = inv_w + 2.0 * pad;
+        let title_h = 26.0 * u;
+        let chest_h = 3.0 * step - gap;
+        let inv_y_rel = title_h + chest_h + 16.0 * u;
+        let inv_h = 3.0 * step - gap;
+        let hot_gap = 10.0 * u;
+        let ph = pad + inv_y_rel + inv_h + hot_gap + slot + pad;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(px0 + pad, py0 + 11.0 * u, "CHEST", 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        let ix0 = px0 + pad;
+        // the chest's 3 x 9 grid
+        let cy0 = py0 + pad + title_h;
+        for r in 0..3 {
+            for c in 0..9 {
+                let k = r * 9 + c;
+                let x = ix0 + c as f32 * step;
+                let y = cy0 + r as f32 * step;
+                self.ui_slot(x, y, slot, slot, u, UiSlot::ChestSlot(k as u8), chest.slots[k], true);
+            }
+        }
+        // player inventory + hotbar so loot can be moved straight into the backpack
+        let inv_y = py0 + pad + inv_y_rel;
+        for r in 0..3 {
+            for c in 0..9 {
+                let i = 9 + r * 9 + c;
+                let x = ix0 + c as f32 * step;
+                let y = inv_y + r as f32 * step;
+                let st = self.player.inv.slots[i];
+                self.ui_slot(x, y, slot, slot, u, UiSlot::InvSlot(i), st, true);
+            }
+        }
+        let hy = inv_y + inv_h + hot_gap;
+        for c in 0..9 {
+            let x = ix0 + c as f32 * step;
+            let st = self.player.inv.slots[c];
+            self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
+        }
+        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   E / ESC: CLOSE";
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
     fn build_hud(&mut self, w: f32, h: f32) {
         let u = (h / 720.0).clamp(0.55, 3.0);
         self.hud.begin(w, h);
@@ -3617,6 +3755,7 @@ impl Renderer {
                 InvUi::Creative => self.build_creative_ui(w, h, u),
                 InvUi::Survival { table } => self.build_survival_ui(w, h, u, table),
                 InvUi::Furnace(pos) => self.build_furnace_ui(w, h, u, pos),
+                InvUi::Chest(pos) => self.build_chest_ui(w, h, u, pos),
                 InvUi::None => {}
             }
             // the stack currently held at the cursor
@@ -3923,6 +4062,74 @@ fn save_skin(s: &SkinColors) {
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Move the cursor-held stack into a UI slot: LMB takes/places/merges/swaps, RMB places one
+/// item into an empty slot. No branch ever drops items.
+fn slot_interact(held: &mut Option<ItemStack>, slot: &mut Option<ItemStack>, right: bool) {
+    match (*held, *slot) {
+        (None, cur) => {
+            *held = cur;
+            *slot = None;
+        }
+        (Some(h), None) => {
+            if right {
+                *slot = Some(ItemStack { id: h.id, count: 1, dur: h.dur });
+                let rest = h.count - 1;
+                *held = if rest == 0 { None } else { Some(ItemStack { id: h.id, count: rest, dur: h.dur }) };
+            } else {
+                *slot = Some(h);
+                *held = None;
+            }
+        }
+        (Some(mut h), Some(mut cur)) => {
+            let max = items::item_props(h.id).max_stack;
+            if h.id == cur.id && h.dur == cur.dur && max > 1 {
+                let put = max.saturating_sub(cur.count).min(h.count);
+                cur.count += put;
+                h.count -= put;
+                *slot = Some(cur);
+                *held = if h.count == 0 { None } else { Some(h) };
+            } else {
+                *slot = Some(h);
+                *held = Some(cur);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_interact_never_loses_items() {
+        let a = ItemStack::new(OAK_PLANKS as u16, 10);
+        let mut held = None;
+        let mut slot = Some(a);
+        slot_interact(&mut held, &mut slot, false); // take the whole stack
+        assert_eq!(held.map(|s| (s.id, s.count)), Some((OAK_PLANKS as u16, 10)));
+        assert!(slot.is_none());
+        // RMB places exactly one item into an empty slot
+        slot_interact(&mut held, &mut slot, true);
+        assert_eq!(slot.map(|s| (s.id, s.count)), Some((OAK_PLANKS as u16, 1)));
+        assert_eq!(held.map(|s| s.count), Some(9));
+        // LMB merges same items up to the max stack (64)
+        slot = Some(ItemStack::new(OAK_PLANKS as u16, 60));
+        slot_interact(&mut held, &mut slot, false);
+        assert_eq!(slot.map(|s| s.count), Some(64));
+        assert_eq!(held.map(|s| s.count), Some(5));
+        // LMB on a different stack swaps, keeping both stacks intact
+        slot = Some(ItemStack::new(COBBLE as u16, 5));
+        slot_interact(&mut held, &mut slot, false);
+        assert_eq!(held.map(|s| (s.id, s.count)), Some((COBBLE as u16, 5)));
+        assert_eq!(slot.map(|s| (s.id, s.count)), Some((OAK_PLANKS as u16, 5)));
+        // clicking an empty slot with an empty hand does nothing
+        let mut h2 = None;
+        let mut s2 = None;
+        slot_interact(&mut h2, &mut s2, false);
+        assert!(h2.is_none() && s2.is_none());
+    }
 }
 
 fn fog_color_for(sun: &Vec3, day: f32) -> [f32; 3] {

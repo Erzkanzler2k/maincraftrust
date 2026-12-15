@@ -90,6 +90,9 @@ pub const FLOW5: u8 = 61;
 pub const FLOW6: u8 = 62;
 pub const FLOW7: u8 = 63;
 pub const FALLING_WATER: u8 = 64;
+// village blocks
+pub const CHEST: u8 = 65;
+pub const FARMLAND: u8 = 66;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -116,7 +119,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 65;
+pub const BLOCK_COUNT: usize = 67;
 
 const fn flow_water() -> BlockDef {
     BlockDef {
@@ -191,6 +194,8 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     flow_water(), // 62 FLOW6
     flow_water(), // 63 FLOW7
     flow_water(), // 64 FALLING_WATER
+    BlockDef { drop: CHEST, ..cube("Chest", t::CHEST_TOP, t::CHEST_TOP, t::CHEST_SIDE, true, 1.3) }, // 65
+    BlockDef { drop: DIRT, ..cube("Farmland", t::FARMLAND_TOP, t::DIRT, t::DIRT, true, 0.5) },       // 66
 ];
 
 #[inline]
@@ -245,11 +250,15 @@ pub fn placeable() -> Vec<u8> {
     (1..BLOCK_COUNT as u8).filter(|&id| id != BEDROCK && def(id).kind != BlockKind::Liquid).collect()
 }
 
-/// Front face tile override (furnace has a distinct front on +Z / -Z).
+/// Front face tile override (furnace and chest have a distinct front on +Z / -Z).
 pub fn side_tile(id: u8, facing_pos_z: bool) -> u8 {
-    if id == FURNACE && facing_pos_z {
-        t::FURNACE_FRONT
-    } else {
-        def(id).side
+    if facing_pos_z {
+        if id == FURNACE {
+            return t::FURNACE_FRONT;
+        }
+        if id == CHEST {
+            return t::CHEST_FRONT;
+        }
     }
+    def(id).side
 }

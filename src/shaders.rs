@@ -1,4 +1,4 @@
-// WGSL shaders: terrain (opaque + water + wind + cloud shadows), sky, lines, HUD, post-processing.
+﻿// WGSL shaders: terrain (opaque + water + wind + cloud shadows), sky, lines, HUD, post-processing.
 
 pub const GLOBALS_WGSL: &str = r#"
 struct Globals {
@@ -144,8 +144,12 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
 /// Crisp texel lookup in the atlas water tile (tile 16 = col 0, row 1 of the 16x16 grid).
 /// Sampling texel centres keeps the 16x16 pixel pattern sharp even with a linear sampler.
 fn water_texel(ix: f32, iy: f32) -> vec3<f32> {
-    let tx = ix - 16.0 * floor(ix * 0.0625);
-    let ty = iy - 16.0 * floor(iy * 0.0625);
+    // snap to whole texels FIRST: fractional coordinates would slide the UV across the tile
+    // edge and the linear sampler would bleed in the neighbouring atlas tiles (grid seams)
+    let fx = floor(ix);
+    let fy = floor(iy);
+    let tx = fx - 16.0 * floor(fx * 0.0625);
+    let ty = fy - 16.0 * floor(fy * 0.0625);
     let uv = vec2<f32>(tx + 0.5, 16.0 + ty + 0.5) * 0.00390625;
     return textureSampleLevel(atlas, atlas_sampler, uv, 0.0).rgb;
 }
@@ -485,3 +489,6 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 "#;
+
+
+

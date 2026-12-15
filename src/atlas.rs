@@ -100,6 +100,11 @@ pub mod t {
     pub const PLAYER_SHIRT: u8 = 123;
     pub const PLAYER_PANTS: u8 = 124;
     pub const PLAYER_SHOES: u8 = 125;
+    // village blocks (row 7, cols 14-15 and row 8, cols 0-1)
+    pub const CHEST_SIDE: u8 = 126;
+    pub const CHEST_TOP: u8 = 127;
+    pub const CHEST_FRONT: u8 = 128;
+    pub const FARMLAND_TOP: u8 = 129;
 }
 
 pub type Rgba = [u8; 4];
@@ -620,6 +625,66 @@ pub fn build_atlas() -> Vec<u8> {
                 let n = (p.noise(x, y, 35) - 0.5) * 18.0;
                 let border = x == 0 || y == 0 || x == 15 || y == 15;
                 let c = if border { [86, 86, 88] } else { [118, 118, 120] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 126/127/128 chest side/top/front (warm wood with a dark frame and an iron latch)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CHEST_SIDE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 360) - 0.5) * 14.0;
+                let seam = x % 4 == 0 || y == 0 || y == 15 || x == 0 || x == 15;
+                let edge = x == 0 || x == 15 || y == 0 || y == 15;
+                let c = if edge { [104, 72, 38] } else if seam { [126, 90, 48] } else { [166, 122, 64] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CHEST_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 361) - 0.5) * 14.0;
+                let edge = x == 0 || x == 15 || y == 0 || y == 15;
+                let inner = x == 2 || x == 13 || y == 2 || y == 13;
+                let c = if edge { [104, 72, 38] } else if inner { [136, 98, 52] } else { [170, 126, 68] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CHEST_FRONT };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 362) - 0.5) * 14.0;
+                let lid = y == 5 || y == 6; // dark seam between lid and base
+                let edge = x == 0 || x == 15 || y == 0 || y == 15;
+                let seam = x % 4 == 0 && !lid;
+                let c = if edge { [104, 72, 38] } else if lid { [92, 64, 34] } else if seam { [126, 90, 48] } else { [166, 122, 64] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+        // iron latch straddling the lid seam
+        for y in 4..11 {
+            for x in 6..10 {
+                let c = if x == 6 || x == 9 || y == 4 || y == 10 { [150, 152, 158, 255] } else { [206, 208, 214, 255] };
+                p.put(x, y, c);
+            }
+        }
+        p.put(7, 8, [64, 66, 72, 255]);
+        p.put(8, 8, [64, 66, 72, 255]);
+    }
+    // 129 farmland top: dark tilled soil with furrows
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::FARMLAND_TOP };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = (p.noise(x, y, 363) - 0.5) * 12.0;
+                let furrow = x % 4 == 1;
+                let ridge = x % 4 == 3;
+                let c = if furrow { [70, 46, 28] } else if ridge { [118, 84, 52] } else { [96, 66, 40] };
                 p.put(x, y, shade(c, n));
             }
         }

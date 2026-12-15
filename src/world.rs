@@ -8,7 +8,7 @@ use std::io::Read;
 use glam::{IVec3, Vec3};
 
 use crate::block::*;
-use crate::items::FurnaceState;
+use crate::items::{ChestState, FurnaceState};
 use crate::noise::{fbm2, fbm3, frand, hash2, hash3, perlin2, perlin3, Rng};
 
 pub const CHUNK_SIZE: usize = 16;
@@ -122,6 +122,8 @@ pub struct World {
     pub water_timer: f32,
     /// placed furnaces and their smelting state, keyed by block position
     pub furnaces: HashMap<(i32, i32, i32), FurnaceState>,
+    /// opened chests (generated village chests are materialised on first open and stored here)
+    pub chests: HashMap<(i32, i32, i32), ChestState>,
 }
 
 impl World {
@@ -136,6 +138,7 @@ impl World {
             water_queued: HashSet::new(),
             water_timer: 0.0,
             furnaces: HashMap::new(),
+            chests: HashMap::new(),
         }
     }
 
@@ -765,10 +768,11 @@ impl World {
 
     fn place_structures(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
         let s = self.seed;
-        let rx0 = (x0 - 8).div_euclid(REGION);
-        let rx1 = (x0 + CHUNK_SIZE as i32 + 8).div_euclid(REGION);
-        let rz0 = (z0 - 8).div_euclid(REGION);
-        let rz1 = (z0 + CHUNK_SIZE as i32 + 8).div_euclid(REGION);
+        // wide padding: villages reach ~22 blocks out from their center
+        let rx0 = (x0 - 24).div_euclid(REGION);
+        let rx1 = (x0 + CHUNK_SIZE as i32 + 24).div_euclid(REGION);
+        let rz0 = (z0 - 24).div_euclid(REGION);
+        let rz1 = (z0 + CHUNK_SIZE as i32 + 24).div_euclid(REGION);
         for rz in rz0..=rz1 {
             for rx in rx0..=rx1 {
                 let hv = hash2(rx, rz, s.wrapping_add(6000));
@@ -782,6 +786,275 @@ impl World {
                         self.build_tower(blocks, cx, cz, wx, wz)
                     }
                     _ => {}
+                }
+                // villages only touch chunks inside their ~22 block footprint
+                if kind == 1
+                    && wx + 22 >= x0
+                    && wx - 22 < x0 + CHUNK_SIZE as i32
+                    && wz + 22 >= z0
+                    && wz - 22 < z0 + CHUNK_SIZE as i32
+                {
+                    if let Some((vx, vz, vhv)) = self.village_site(rx, rz) {
+                        self.build_village(blocks, cx, cz, vx, vz, vhv);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Village site for region cell (rx, rz): one region in four, on dry flat-ish plains or
+    /// savanna. Returns (center x, center z, layout hash). Shared by chunk generation, tests
+    /// and the MCR_VISIT=village debug hook.
+    pub fn village_site(&self, rx: i32, rz: i32) -> Option<(i32, i32, u32)> {
+        let hv = hash2(rx, rz, self.seed.wrapping_add(6000));
+        if (hv >> 16) % 4 != 1 {
+            return None;
+        }
+        let wx = rx * REGION + 24 + (hv % 96) as i32;
+        let wz = rz * REGION + 24 + ((hv >> 8) % 96) as i32;
+        for &(dx, dz) in &[(0, 0), (-20, -20), (20, -20), (-20, 20), (20, 20), (0, -20), (0, 20), (-20, 0), (20, 0)] {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 24 {
+                return None;
+            }
+            if !matches!(c.biome, Biome::Plains | Biome::Savanna) {
+                return None;
+            }
+        }
+        Some((wx, wz, hv))
+    }
+
+    /// Entire village layout is deterministic from (center, hash): roads, a roofed well, a tilled
+    /// crop plot and five houses, each with a chest (loot is rolled when a chest is first opened).
+    fn build_village(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, hv: u32) {
+        let savanna = self.column_info(wx, wz).biome == Biome::Savanna;
+        let mut rng = Rng::new((hv as u64) ^ 0x56494c4c41474501);
+        let path = GRAVEL;
+        // central well: 3x3 cobble rim around a water source, four oak posts and a plank roof
+        let gy = self.column_info(wx, wz).height;
+        for dz in -1..=1i32 {
+            for dx in -1..=1i32 {
+                let id = if dx == 0 && dz == 0 { WATER } else { COBBLE };
+                self.stamp(blocks, cx, cz, wx + dx, gy, wz + dz, id, true);
+                self.stamp(blocks, cx, cz, wx + dx, gy + 1, wz + dz, AIR, true);
+                self.stamp(blocks, cx, cz, wx + dx, gy + 2, wz + dz, AIR, true);
+            }
+        }
+        self.stamp(blocks, cx, cz, wx, gy - 1, wz, COBBLE, true);
+        for (dx, dz) in [(-1i32, -1i32), (1, -1), (-1, 1), (1, 1)] {
+            for y in 1..=3 {
+                self.stamp(blocks, cx, cz, wx + dx, gy + y, wz + dz, OAK_LOG, true);
+            }
+        }
+        for dz in -1..=1i32 {
+            for dx in -1..=1i32 {
+                self.stamp(blocks, cx, cz, wx + dx, gy + 4, wz + dz, OAK_PLANKS, true);
+            }
+        }
+        // cross roads, two blocks wide, following the ground
+        for z in -17..=17i32 {
+            if z.abs() > 2 {
+                self.stamp_path(blocks, cx, cz, wx - 1, wz + z, path);
+                self.stamp_path(blocks, cx, cz, wx, wz + z, path);
+            }
+        }
+        for x in -17..=17i32 {
+            if x.abs() > 2 {
+                self.stamp_path(blocks, cx, cz, wx + x, wz - 1, path);
+                self.stamp_path(blocks, cx, cz, wx + x, wz, path);
+            }
+        }
+        self.build_farm(blocks, cx, cz, wx + 11, wz + 4, savanna);
+        // (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
+        let houses: [(i32, i32, i32, i32, u8); 5] = [
+            (5, -15, 7, 5, 0),
+            (-13, -14, 5, 5, 1),
+            (-14, 6, 7, 5, 1),
+            (5, 7, 5, 5, 0),
+            (12, -7, 5, 5, 3),
+        ];
+        for &(ox, oz, w, d, door) in &houses {
+            let style = if savanna { 1 } else { rng.int(2) as u8 };
+            self.build_house(blocks, cx, cz, wx + ox, wz + oz, w, d, door, style);
+            let (dx, dz) = match door {
+                0 => (0, d / 2),
+                1 => (w - 1, d / 2),
+                _ => (w / 2, d - 1),
+            };
+            // connector from the doorstep to the nearest road
+            if door == 3 {
+                let (px, pz) = (wx + ox + dx, wz + oz + d);
+                self.village_path(blocks, cx, cz, px, pz, px, wz, path);
+            } else {
+                let px = if door == 0 { wx + ox - 1 } else { wx + ox + w };
+                let pz = wz + oz + dz;
+                self.village_path(blocks, cx, cz, px, pz, wx, pz, path);
+            }
+        }
+    }
+
+    /// Stamp a path block on the current surface if it is natural ground, clearing plants above.
+    fn stamp_path(&self, blocks: &mut [u8], cx: i32, cz: i32, gx: i32, gz: i32, path: u8) {
+        let lx = gx - cx * CHUNK_SIZE as i32;
+        let lz = gz - cz * CHUNK_SIZE as i32;
+        if !(0..CHUNK_SIZE as i32).contains(&lx) || !(0..CHUNK_SIZE as i32).contains(&lz) {
+            return;
+        }
+        let col = self.column_info(gx, gz);
+        if col.height <= SEA_LEVEL + 1 {
+            return;
+        }
+        let y = col.height as usize;
+        let i = chunk_idx(lx as usize, y, lz as usize);
+        if matches!(blocks[i], GRASS | SAVANNA_GRASS | DIRT | PODZOL | SNOW) {
+            blocks[i] = path;
+        }
+        // clear plants and any tree standing on the path cell
+        let mut yy = y + 1;
+        while yy < (y + 9).min(WORLD_HEIGHT) {
+            let j = chunk_idx(lx as usize, yy, lz as usize);
+            let b = blocks[j];
+            let wood_or_leaves = matches!(
+                b,
+                OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_LEAVES | BIRCH_LEAVES | CHERRY_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES
+            );
+            if wood_or_leaves || is_plant(b) {
+                blocks[j] = AIR;
+                yy += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn village_path(&self, blocks: &mut [u8], cx: i32, cz: i32, x1: i32, z1: i32, x2: i32, z2: i32, path: u8) {
+        let (mut x, mut z) = (x1, z1);
+        loop {
+            self.stamp_path(blocks, cx, cz, x, z, path);
+            if x == x2 && z == z2 {
+                break;
+            }
+            x += (x2 - x1).signum();
+            z += (z2 - z1).signum();
+        }
+    }
+
+    /// 5x5 tilled plot: farmland rows with a contained 1x3 water trench in the middle and crops.
+    fn build_farm(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, savanna: bool) {
+        let mut top = SEA_LEVEL;
+        for lz in 0..5 {
+            for lx in 0..5 {
+                top = top.max(self.column_info(wx + lx, wz + lz).height);
+            }
+        }
+        let fy = top;
+        for lz in 0..5 {
+            for lx in 0..5 {
+                let (gx, gz) = (wx + lx, wz + lz);
+                let g = self.column_info(gx, gz).height;
+                for y in (g + 1)..=fy {
+                    self.stamp(blocks, cx, cz, gx, y, gz, DIRT, true);
+                }
+                for y in (fy + 1)..=(fy + 3) {
+                    self.stamp(blocks, cx, cz, gx, y, gz, AIR, true);
+                }
+                // the trench stops one block short of both ends so all four neighbours are solid
+                let trench = lx == 2 && (1..=3).contains(&lz);
+                self.stamp(blocks, cx, cz, gx, fy, gz, if trench { WATER } else { FARMLAND }, true);
+                if !trench && lx != 2 && (lx + lz) % 2 == 0 {
+                    let crop = if savanna { DRY_GRASS } else { DANDELION };
+                    self.stamp(blocks, cx, cz, gx, fy + 1, gz, crop, false);
+                }
+            }
+        }
+    }
+
+    fn build_house(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, w: i32, d: i32, door_side: u8, style: u8) {
+        let (door_x, door_z) = match door_side {
+            0 => (0, d / 2),
+            1 => (w - 1, d / 2),
+            _ => (w / 2, d - 1),
+        };
+        let (out_dx, out_dz) = match door_side {
+            0 => (-1, 0),
+            1 => (1, 0),
+            _ => (0, 1),
+        };
+        let mut top = 0;
+        for lz in 0..d {
+            for lx in 0..w {
+                top = top.max(self.column_info(wx + lx, wz + lz).height);
+            }
+        }
+        // floor follows the ground just outside the door (so the sill meets the path) and never
+        // sinks more than 2 blocks below the highest corner of the footprint
+        let door_ground = self.column_info(wx + door_x + out_dx, wz + door_z + out_dz).height;
+        let fy = door_ground.max(top - 2);
+        let (upper, roof) = if style == 0 { (OAK_PLANKS, OAK_PLANKS) } else { (SANDSTONE, BRICKS) };
+        for lz in 0..d {
+            for lx in 0..w {
+                let (gx, gz) = (wx + lx, wz + lz);
+                let ground = self.column_info(gx, gz).height;
+                for y in (ground + 1)..=fy {
+                    self.stamp(blocks, cx, cz, gx, y, gz, COBBLE, true);
+                }
+                for y in (fy + 1)..=(fy + 9) {
+                    self.stamp(blocks, cx, cz, gx, y, gz, AIR, true);
+                }
+                let edge = lx == 0 || lx == w - 1 || lz == 0 || lz == d - 1;
+                let floor_id = if edge { COBBLE } else { OAK_PLANKS };
+                self.stamp(blocks, cx, cz, gx, fy, gz, floor_id, true);
+            }
+        }
+        // walls: cobble base course, planks/sandstone above, oak log corners and 1x2 glass windows
+        for ly in 1..=4i32 {
+            for lz in 0..d {
+                for lx in 0..w {
+                    let edge_x = lx == 0 || lx == w - 1;
+                    let edge_z = lz == 0 || lz == d - 1;
+                    if !edge_x && !edge_z {
+                        continue;
+                    }
+                    let corner = edge_x && edge_z;
+                    let mut id = if corner { OAK_LOG } else if ly == 1 { COBBLE } else { upper };
+                    if !corner && (ly == 2 || ly == 3) {
+                        let window = if edge_x { lz == 1 || lz == d - 2 } else { lx == 1 || lx == w - 2 };
+                        if window {
+                            id = GLASS;
+                        }
+                    }
+                    self.stamp(blocks, cx, cz, wx + lx, fy + ly, wz + lz, id, true);
+                }
+            }
+        }
+        // 1 wide, 2 high doorway and a porch column outside so the sill meets uneven ground
+        for ly in 1..=2 {
+            self.stamp(blocks, cx, cz, wx + door_x, fy + ly, wz + door_z, AIR, true);
+        }
+        let (ox, oz) = (wx + door_x + out_dx, wz + door_z + out_dz);
+        let og = self.column_info(ox, oz).height;
+        for y in (og + 1)..=fy {
+            self.stamp(blocks, cx, cz, ox, y, oz, COBBLE, true);
+        }
+        for y in (fy + 1)..=(fy + 3) {
+            self.stamp(blocks, cx, cz, ox, y, oz, AIR, true);
+        }
+        // furniture: a chest in the corner, crafting table at the back, furnace in long houses
+        self.stamp(blocks, cx, cz, wx + 1, fy + 1, wz + 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + w - 2, fy + 1, wz + d - 2, CRAFTING_TABLE, true);
+        if w >= 7 {
+            self.stamp(blocks, cx, cz, wx + w - 2, fy + 1, wz + 1, FURNACE, true);
+        }
+        // stepped hipped roof with a one block overhang
+        for y in (fy + 5)..=(fy + 9) {
+            let inset = y - (fy + 5) - 1;
+            let (x0, x1, z0, z1) = (inset, w - 1 - inset, inset, d - 1 - inset);
+            if x0 > x1 || z0 > z1 {
+                break;
+            }
+            for lz in z0..=z1 {
+                for lx in x0..=x1 {
+                    self.stamp(blocks, cx, cz, wx + lx, y, wz + lz, roof, true);
                 }
             }
         }
@@ -1211,7 +1484,7 @@ impl World {
     /// Serialize the whole save file into memory (writing to disk can then happen on a worker).
     pub fn encode_save(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave]) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"MCR3");
+        out.extend_from_slice(b"MCR4");
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.time.to_le_bytes());
         for v in [self.spawn.x, self.spawn.y, self.spawn.z] {
@@ -1243,6 +1516,14 @@ impl World {
             out.extend_from_slice(&z.to_le_bytes());
             state.write(&mut out);
         }
+        // chests (MCR4)
+        out.extend_from_slice(&(self.chests.len() as u32).to_le_bytes());
+        for (&(x, y, z), state) in &self.chests {
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+            out.extend_from_slice(&z.to_le_bytes());
+            state.write(&mut out);
+        }
         out
     }
 
@@ -1251,7 +1532,9 @@ impl World {
         fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
         let mut r = Cursor { data: &data, pos: 0 };
         let magic = r.take(4)?;
-        let version = if magic == b"MCR3" {
+        let version = if magic == b"MCR4" {
+            4
+        } else if magic == b"MCR3" {
             3
         } else if magic == b"MCR2" {
             2
@@ -1304,11 +1587,29 @@ impl World {
                 }
             }
         }
+        let mut chests = HashMap::new();
+        if version >= 4 {
+            if let Some(cnt) = r.take(4) {
+                let count = u32::from_le_bytes(cnt.try_into().ok()?).min(4096);
+                for _ in 0..count {
+                    let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    match ChestState::read(&mut r) {
+                        Some(st) => {
+                            chests.insert((x, y, z), st);
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
         let mut world = World::new(seed);
         world.time = time.rem_euclid(DAY_LENGTH);
         world.spawn = Vec3::new(sx, sy, sz);
         world.edits = edits;
         world.furnaces = furnaces;
+        world.chests = chests;
         Some((world, player, mobs))
     }
 
@@ -1632,6 +1933,10 @@ mod tests {
             burn_total: 80.0,
             cook_progress: 3.25,
         });
+        let mut chest = ChestState::default();
+        chest.slots[0] = Some(ItemStack::new(crate::block::OAK_PLANKS as u16, 9));
+        chest.slots[26] = Some(ItemStack::new(ITEM_DIAMOND, 1));
+        w.chests.insert((-7, 71, 4), chest);
         let mut p = Player::new(Vec3::new(8.5, 75.0, 8.5));
         p.health = 13.0;
         p.mode = GameMode::Creative;
@@ -1669,6 +1974,10 @@ mod tests {
         assert_eq!(f.fuel.map(|s| s.id), Some(crate::items::ITEM_COAL));
         assert_eq!(f.output.map(|s| (s.id, s.count)), Some((ITEM_IRON_INGOT, 2)));
         assert!((f.burn_time - 41.5).abs() < 1e-4 && (f.cook_progress - 3.25).abs() < 1e-4);
+        let c = w2.chests.get(&(-7, 71, 4)).expect("chest state must survive");
+        assert_eq!(c.slots[0].map(|s| (s.id, s.count)), Some((crate::block::OAK_PLANKS as u16, 9)));
+        assert_eq!(c.slots[26].map(|s| (s.id, s.count)), Some((ITEM_DIAMOND, 1)));
+        assert!(c.slots[1..26].iter().all(|s| s.is_none()));
         let _ = std::fs::remove_file(&path);
 
         // helper: old-format player block (MCR1/MCR2 layout: 9-byte hotbar, no inventory)
@@ -1754,5 +2063,80 @@ mod tests {
         }
         assert!(pyramid, "expected at least one desert pyramid region");
         assert!(tower, "expected at least one watchtower region");
+    }
+
+    #[test]
+    fn villages_generate_with_houses_chests_and_farm() {
+        // find a village on any of a few seeds (about one region in four is a candidate)
+        let mut found = None;
+        'seeds: for seed in [20261214u32, 42, 7, 1, 99, 31337, 555] {
+            let w = World::new(seed);
+            for rz in -14..=14 {
+                for rx in -14..=14 {
+                    if let Some((vx, vz, _)) = w.village_site(rx, rz) {
+                        found = Some((w, vx, vz));
+                        break 'seeds;
+                    }
+                }
+            }
+        }
+        let (mut w, vx, vz) = found.expect("no village site found in any scanned seed");
+        let (ccx, ccz) = (vx >> 4, vz >> 4);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                w.ensure_chunk(ccx + dx, ccz + dz);
+            }
+        }
+        let (mut chests, mut farmland, mut water, mut paths, mut tables, mut furnaces) = (0, 0, 0, 0, 0, 0);
+        let mut chest_ok = true;
+        for dz in -20..=20 {
+            for dx in -20..=20 {
+                for y in (SEA_LEVEL..WORLD_HEIGHT as i32 - 4).rev() {
+                    match w.get_block(vx + dx, y, vz + dz) {
+                        CHEST => {
+                            chests += 1;
+                            // every chest stands on a solid floor with air above it
+                            let below = w.get_block(vx + dx, y - 1, vz + dz);
+                            let above = w.get_block(vx + dx, y + 1, vz + dz);
+                            if !matches!(below, OAK_PLANKS | COBBLE) || !matches!(above, AIR | OAK_PLANKS | BRICKS) {
+                                chest_ok = false;
+                            }
+                            break;
+                        }
+                        FARMLAND => {
+                            farmland += 1;
+                            break;
+                        }
+                        GRAVEL => {
+                            paths += 1;
+                            break;
+                        }
+                        CRAFTING_TABLE => {
+                            tables += 1;
+                        }
+                        FURNACE => {
+                            furnaces += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let (x, z) = (vx + dx, vz + dz);
+                let gy = w.column_info(x, z).height;
+                if w.get_block(x, gy, z) == WATER {
+                    water += 1;
+                }
+            }
+        }
+        assert!(chests >= 5, "expected 5 house chests, got {chests}");
+        assert!(chest_ok, "a chest is not standing in a reachable spot");
+        assert!(farmland >= 12, "expected tilled farmland rows, got {farmland}");
+        assert!(water >= 1, "well or irrigation water missing");
+        assert!(paths >= 60, "expected village roads, got {paths}");
+        assert!(tables >= 4, "expected crafting tables in the houses, got {tables}");
+        assert!(furnaces >= 2, "expected furnaces in the long houses, got {furnaces}");
     }
 }

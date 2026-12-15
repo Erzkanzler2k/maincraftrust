@@ -128,7 +128,7 @@ pub fn item_props(id: u16) -> ItemProps {
 
 /// The block placed by a block item, if this item is a placeable block.
 pub fn block_of_item(id: u16) -> Option<u8> {
-    if (1..=56).contains(&id) {
+    if (1..BLOCK_COUNT as u16).contains(&id) {
         let b = id as u8;
         if def(b).kind != BlockKind::Liquid && b != BEDROCK {
             return Some(b);
@@ -632,6 +632,75 @@ impl FurnaceState {
     }
 }
 
+// ---- chests ----
+
+pub const CHEST_SIZE: usize = 27;
+
+#[derive(Clone, Copy)]
+pub struct ChestState {
+    pub slots: [Option<ItemStack>; CHEST_SIZE],
+}
+
+impl Default for ChestState {
+    fn default() -> Self {
+        Self { slots: [None; CHEST_SIZE] }
+    }
+}
+
+impl ChestState {
+    pub fn write(&self, out: &mut Vec<u8>) {
+        for s in self.slots.iter() {
+            write_stack(out, *s);
+        }
+    }
+    pub fn read(r: &mut Cursor) -> Option<Self> {
+        let mut chest = Self::default();
+        for s in chest.slots.iter_mut() {
+            *s = read_stack(r)?;
+        }
+        Some(chest)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.slots.iter().all(|s| s.is_none())
+    }
+}
+
+/// Deterministic village chest loot derived from the world seed and the chest position,
+/// materialised when the chest is first opened or broken (so generated chunks need no state).
+pub fn village_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, min: u8, max: u8) {
+        let count = if max <= min { min } else { min + rng.int((max - min) as i32 + 1) as u8 };
+        let mut stack = ItemStack::new(id, count.max(1));
+        if stack.count == 1 && stack.dur > 8 {
+            // found tools are a little worn, never below a usable durability
+            stack.dur -= rng.int(8) as u16;
+        }
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0xC4E57)) as u64) | 1);
+    let mut chest = ChestState::default();
+    put(&mut rng, &mut chest, FOOD_ITEM_BASE + 3, 2, 5); // steak
+    put(&mut rng, &mut chest, FOOD_ITEM_BASE + 1, 1, 3); // cooked porkchop
+    put(&mut rng, &mut chest, OAK_PLANKS as u16, 4, 12);
+    put(&mut rng, &mut chest, ITEM_STICK, 2, 6);
+    put(&mut rng, &mut chest, ITEM_COAL, 2, 6);
+    if rng.f32() < 0.7 { put(&mut rng, &mut chest, ITEM_IRON_INGOT, 1, 3); }
+    if rng.f32() < 0.5 { put(&mut rng, &mut chest, ITEM_GOLD_INGOT, 1, 2); }
+    if rng.f32() < 0.45 { put(&mut rng, &mut chest, ITEM_RAW_IRON, 1, 4); }
+    if rng.f32() < 0.3 { put(&mut rng, &mut chest, FOOD_ITEM_BASE, 1, 3); } // raw porkchop
+    if rng.f32() < 0.25 { put(&mut rng, &mut chest, tool_item(2, ToolKind::Pickaxe), 1, 1); }
+    if rng.f32() < 0.2 { put(&mut rng, &mut chest, ITEM_DIAMOND, 1, 1); }
+    chest
+}
+
 /// Stable id + count pair for the creative catalog (used by tests and UI).
 pub fn creative_blocks() -> Vec<u8> {
     placeable()
@@ -845,5 +914,53 @@ mod tests {
         assert_eq!(block_drop(OAK_LOG).unwrap().id, OAK_LOG as u16);
         assert!(block_drop(TALL_GRASS).is_none());
         assert!(block_drop(BEDROCK).is_none());
+    }
+
+    #[test]
+    fn chest_loot_is_deterministic_and_serializable() {
+        let a = village_chest_loot(1234, 10, 80, -5);
+        let b = village_chest_loot(1234, 10, 80, -5);
+        let mut filled = 0;
+        for i in 0..CHEST_SIZE {
+            assert_eq!(a.slots[i].map(|s| (s.id, s.count, s.dur)), b.slots[i].map(|s| (s.id, s.count, s.dur)));
+            if let Some(s) = a.slots[i] {
+                filled += 1;
+                let p = item_props(s.id);
+                assert!(s.count >= 1 && s.count <= p.max_stack, "bad count for {}: {}", p.name, s.count);
+                assert!(block_of_item(s.id).is_some() || p.tool.is_some() || p.food.is_some() || s.id >= ITEM_STICK, "loot id {}", s.id);
+            }
+        }
+        assert!(filled >= 6, "a chest should hold at least the staples, got {filled}");
+        // different chests (or seeds) roll different contents eventually
+        let mut differs = false;
+        for x in 0..8 {
+            let c = village_chest_loot(1234, x, 80, -5);
+            if (0..CHEST_SIZE).any(|i| c.slots[i].map(|s| (s.id, s.count)) != a.slots[i].map(|s| (s.id, s.count))) {
+                differs = true;
+                break;
+            }
+        }
+        assert!(differs, "loot must vary between chests");
+        // roundtrip through the save helpers
+        let mut out = Vec::new();
+        a.write(&mut out);
+        let mut cur = Cursor { data: &out, pos: 0 };
+        let back = ChestState::read(&mut cur).expect("chest read");
+        assert_eq!(out.len(), cur.pos);
+        for i in 0..CHEST_SIZE {
+            assert_eq!(back.slots[i].map(|s| (s.id, s.count, s.dur)), a.slots[i].map(|s| (s.id, s.count, s.dur)));
+        }
+        // truncation must fail cleanly, not panic
+        let mut cur = Cursor { data: &out[..out.len() - 3], pos: 0 };
+        assert!(ChestState::read(&mut cur).is_none());
+    }
+
+    #[test]
+    fn chest_is_a_placeable_block_item() {
+        assert_eq!(block_of_item(CHEST as u16), Some(CHEST));
+        assert_eq!(block_of_item(FARMLAND as u16), Some(FARMLAND));
+        assert!(placeable().contains(&CHEST) && placeable().contains(&FARMLAND));
+        assert_eq!(def(CHEST).drop, CHEST);
+        assert_eq!(def(FARMLAND).drop, DIRT);
     }
 }
