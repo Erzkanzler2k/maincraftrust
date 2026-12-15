@@ -560,6 +560,8 @@ impl Renderer {
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 12, shader_location: 1 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 20, shader_location: 2 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 24, shader_location: 3 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 28, shader_location: 4 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 32, shader_location: 5 },
             ],
         };
         let line_layout = wgpu::VertexBufferLayout {
@@ -1807,7 +1809,7 @@ impl Renderer {
         let spawn = self.world.spawn;
         let (scx, scz) = (spawn.x.floor() as i32 >> 4, spawn.z.floor() as i32 >> 4);
         let mut fallback: Option<(i32, i32, i32)> = None;
-        for r in 0..=6i32 {
+        for r in 0..=10i32 {
             for dz in -r..=r {
                 for dx in -r..=r {
                     if dx.abs() != r && dz.abs() != r {
@@ -1837,11 +1839,12 @@ impl Renderer {
                                 if !is_solid(floor) || is_liquid(floor) {
                                     continue;
                                 }
-                                let roof = is_solid(self.world.get_block(x, y + 4, z)) || is_solid(self.world.get_block(x, y + 5, z));
+                                // a solid roof a few blocks up marks a real cave pocket, not a shaft
+                                let roof = (4..=9).any(|up| is_solid(self.world.get_block(x, y + up, z)));
                                 if !roof {
                                     continue;
                                 }
-                                let roomy = air(x, y, z) && air(x, y + 1, z) && air(x, y + 2, z) && air(x, y + 3, z)
+                                let roomy = air(x, y, z) && air(x, y + 1, z) && air(x, y + 2, z)
                                     && air(x + 1, y, z) && air(x + 1, y + 1, z) && air(x, y, z + 1) && air(x, y + 1, z + 1);
                                 if !roomy {
                                     continue;
@@ -1857,7 +1860,7 @@ impl Renderer {
                                         }
                                     }
                                 }
-                                if decor >= 3 {
+                                if decor >= 2 {
                                     return Some((x, y, z));
                                 }
                                 fallback.get_or_insert((x, y, z));
@@ -1992,6 +1995,23 @@ impl Renderer {
             }
         }
         if what == "cave" {
+            // light the pocket with a couple of torches in front of the camera (screenshot check)
+            let mut placed = 0;
+            for dz in -9..=-2i32 {
+                for dx in [-3i32, 3] {
+                    if placed >= 2 {
+                        break;
+                    }
+                    let (gx, gz) = (tx + dx, tz + dz);
+                    if self.world.get_block(gx, ty, gz) == AIR
+                        && is_solid(self.world.get_block(gx, ty - 1, gz))
+                        && self.world.get_block(gx, ty + 1, gz) == AIR
+                    {
+                        self.world.set_block(gx, ty, gz, TORCH);
+                        placed += 1;
+                    }
+                }
+            }
             // stand inside a roomy decorated cave pocket, looking along -Z
             self.player.pos = Vec3::new(tx as f32 + 0.5, ty as f32, tz as f32 + 0.5);
             self.player.yaw = 0.0;
@@ -4197,6 +4217,8 @@ fn append_item_entities(entities: &[ItemEntity], verts: &mut Vec<Vertex>, indice
                     uv: mesh::tile_uv(tile, uv_set[k][0], uv_set[k][1]),
                     light: FACE_SHADE[d] * 1.05,
                     wave: 0.0,
+                    sky: 1.0,
+                    blk: 0.0,
                 });
             }
             indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
@@ -4230,6 +4252,8 @@ fn push_model_box(verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, center: [f32;
                 uv: mesh::tile_uv(tiles[d], uv_set[k][0], uv_set[k][1]),
                 light: FACE_SHADE[d],
                 wave: 0.0,
+                sky: 1.0,
+                blk: 0.0,
             });
         }
         indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);

@@ -25,12 +25,16 @@ struct VIn {
     @location(1) uv: vec2<f32>,
     @location(2) light: f32,
     @location(3) wave: f32,
+    @location(4) sky: f32,
+    @location(5) blk: f32,
 };
 struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) light: f32,
     @location(2) world: vec3<f32>,
+    @location(3) sky: f32,
+    @location(4) blk: f32,
 };
 
 @vertex
@@ -53,6 +57,8 @@ fn vs_terrain(v: VIn) -> VOut {
     o.uv = v.uv;
     o.light = v.light;
     o.world = p;
+    o.sky = v.sky;
+    o.blk = v.blk;
     return o;
 }
 
@@ -118,23 +124,30 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     }
     let daylight = g.params.w;
     let t = g.params.x;
-    let amb = 0.2 + 0.8 * daylight;
-    var col = c.rgb * (i.light * amb + 0.035);
-
-    // sun shadow map: soft PCF shadows from terrain, trees, structures and mobs
-    let sh = sun_shadow(i.world, 0.055);
-    col *= mix(0.42, 1.0, sh);
-
-    // warm sunrise / sunset light on lit faces
+    let sky = clamp(i.sky, 0.0, 1.0);
+    let blk = clamp(i.blk, 0.0, 1.0);
     let sun_y = g.sun_dir.y;
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
-    let warm = vec3<f32>(1.20, 0.88, 0.66);
-    col *= mix(vec3<f32>(1.0), warm, sunset * 0.6 * clamp(i.light, 0.0, 1.0));
 
+    // ---- sky light (sky level 0..15 baked into the vertex, 15 = open sky) ----
+    let sh = sun_shadow(i.world, 0.055);
+    let amb = 0.14 + 0.86 * daylight;
+    var sky_rgb = c.rgb * i.light * (sky * amb + 0.03);
+    // sun shadow map: soft PCF shadows from terrain, trees, structures and mobs
+    sky_rgb *= mix(0.42, 1.0, sh);
+    // warm sunrise / sunset light on lit faces
+    let warm = vec3<f32>(1.20, 0.88, 0.66);
+    sky_rgb *= mix(vec3<f32>(1.0), warm, sunset * 0.6 * clamp(i.light, 0.0, 1.0));
     // drifting cloud shadows that follow the sky clouds
     let n = cloud_fbm((i.world.xz + vec2<f32>(t * 1.4, t * 0.5)) * 0.006);
     let cloud_shadow = smoothstep(0.48, 0.68, n);
-    col *= mix(1.0, mix(1.0, 0.66, cloud_shadow), daylight * sh);
+    sky_rgb *= mix(1.0, mix(1.0, 0.66, cloud_shadow), daylight * sh * max(sky, 0.15));
+
+    // ---- block light (torches, glow mushrooms): warm, steady, ignored by sun and clouds ----
+    let flicker = 0.93 + 0.07 * sin(t * 9.0 + i.world.x * 3.1 + i.world.z * 2.7);
+    let torch_l = blk * blk * flicker;
+    let blk_rgb = c.rgb * i.light * torch_l * vec3<f32>(1.18, 0.90, 0.62) * 1.15;
+    var col = sky_rgb + blk_rgb;
 
     let d = distance(i.world, g.cam_pos.xyz);
     col = mix(col, g.fog_color.rgb, fog_amount(d));
@@ -173,8 +186,11 @@ fn fs_water(i: VOut) -> @location(0) vec4<f32> {
     let flat = mix(vec3<f32>(0.15, 0.38, 0.74), vec3<f32>(0.19, 0.44, 0.80), swell);
     var col = mix(flat, a * 1.12, detail * 0.75);
 
-    // lighting: day/night, sun shadow map, warm sunset tint
-    col *= 0.30 + 0.76 * daylight;
+    // lighting: day/night scaled by the sky light at the surface, plus warm block light;
+    // sun shadow map, warm sunset tint
+    let sky_l = clamp(i.sky, 0.0, 1.0);
+    let blk_l = clamp(i.blk, 0.0, 1.0);
+    col *= (0.30 + 0.76 * daylight) * (0.06 + 0.94 * sky_l) + blk_l * blk_l * vec3<f32>(1.05, 0.82, 0.58) * 0.8;
     let wsh = sun_shadow(i.world, 0.04);
     col *= mix(0.5, 1.0, wsh);
     let sun_y = g.sun_dir.y;

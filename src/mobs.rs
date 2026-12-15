@@ -1096,6 +1096,8 @@ pub fn build_mob_mesh(mobs: &[Mob], verts: &mut Vec<Vertex>, indices: &mut Vec<u
                         uv: tile_uv(tile, uv_set[k][0], uv_set[k][1]),
                         light: FACE_SHADE[d] * bright,
                         wave: 0.0,
+                        sky: 1.0,
+                        blk: 0.0,
                     });
                 }
                 indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);

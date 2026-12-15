@@ -123,6 +123,7 @@ pub mod t {
     pub const CAVE_MUSHROOM: u8 = 143;
     pub const CAVE_MOSS: u8 = 144;
     pub const BAT_SKIN: u8 = 145;
+    pub const TORCH: u8 = 146;
 }
 
 pub type Rgba = [u8; 4];
@@ -981,6 +982,26 @@ pub fn build_atlas() -> Vec<u8> {
                 }
             }
         }
+    }
+    // 146 torch: wooden stick with a bright flame tip (cross sprite)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::TORCH };
+        p.clear();
+        for y in 7..16 {
+            p.put(7, y, [136, 98, 54, 255]);
+            p.put(8, y, [168, 126, 72, 255]);
+        }
+        // flame: hot core, orange edges, a few embers around the tip
+        for y in 2..8 {
+            let half = if y == 2 { 0 } else if y <= 5 { 1 } else { 2 };
+            for x in (8 - half - 1)..(8 + half) {
+                let edge = x == 7 - half || x == 7 + half;
+                let c = if y <= 3 { [255, 236, 150, 255] } else if !edge { [255, 206, 96, 255] } else { [255, 138, 42, 255] };
+                p.put(x, y, c);
+            }
+        }
+        p.put(6, 1, [255, 170, 60, 255]);
+        p.put(10, 3, [255, 170, 60, 255]);
     }
     // 32 bookshelf
     {

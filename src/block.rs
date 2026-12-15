@@ -102,6 +102,8 @@ pub const STALACTITE: u8 = 70;
 pub const GLOW_MUSHROOM: u8 = 71;
 pub const CAVE_MUSHROOM: u8 = 72;
 pub const CAVE_MOSS: u8 = 73;
+/// light source (cross-sprite plant, emits block light 14)
+pub const TORCH: u8 = 74;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -128,7 +130,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 74;
+pub const BLOCK_COUNT: usize = 75;
 
 const fn flow_water() -> BlockDef {
     BlockDef {
@@ -212,6 +214,7 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     plant("Glow Mushroom", t::GLOW_MUSHROOM, GLOW_MUSHROOM),                             // 71
     plant("Cave Mushroom", t::CAVE_MUSHROOM, CAVE_MUSHROOM),                             // 72
     plant("Cave Moss", t::CAVE_MOSS, CAVE_MOSS),                                         // 73
+    plant("Torch", t::TORCH, TORCH),                                                     // 74
 ];
 
 #[inline]

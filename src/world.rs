@@ -1511,23 +1511,37 @@ impl World {
         let lz = (z & 15) as usize;
         let idx = chunk_idx(lx, y as usize, lz);
         let Some(chunk) = self.chunks.get_mut(&(cx, cz)) else { return false };
-        if chunk.blocks[idx] == id {
+        let old = chunk.blocks[idx];
+        if old == id {
             return false;
         }
         chunk.blocks[idx] = id;
         chunk.dirty = true;
         self.edits.entry((cx, cz)).or_default().insert(idx as u16, id);
-        if lx == 0 {
-            if let Some(n) = self.chunks.get_mut(&(cx - 1, cz)) { n.dirty = true; }
-        }
-        if lx == 15 {
-            if let Some(n) = self.chunks.get_mut(&(cx + 1, cz)) { n.dirty = true; }
-        }
-        if lz == 0 {
-            if let Some(n) = self.chunks.get_mut(&(cx, cz - 1)) { n.dirty = true; }
-        }
-        if lz == 15 {
-            if let Some(n) = self.chunks.get_mut(&(cx, cz + 1)) { n.dirty = true; }
+        // Lighting is baked into chunk meshes and computed per 3x3 chunk window: when an edit
+        // changes whether a cell blocks or emits light, every chunk in the 3x3 neighbourhood must
+        // rebuild (light reaches up to 14 blocks, so it can cross one chunk border). Water levels
+        // and plants-to-air edits don't affect light and keep the cheap border-only invalidation.
+        let light_cell = |b: u8| def(b).opaque || b == TORCH || b == GLOW_MUSHROOM;
+        if light_cell(old) != light_cell(id) {
+            for dcz in -1..=1 {
+                for dcx in -1..=1 {
+                    if let Some(n) = self.chunks.get_mut(&(cx + dcx, cz + dcz)) { n.dirty = true; }
+                }
+            }
+        } else {
+            if lx == 0 {
+                if let Some(n) = self.chunks.get_mut(&(cx - 1, cz)) { n.dirty = true; }
+            }
+            if lx == 15 {
+                if let Some(n) = self.chunks.get_mut(&(cx + 1, cz)) { n.dirty = true; }
+            }
+            if lz == 0 {
+                if let Some(n) = self.chunks.get_mut(&(cx, cz - 1)) { n.dirty = true; }
+            }
+            if lz == 15 {
+                if let Some(n) = self.chunks.get_mut(&(cx, cz + 1)) { n.dirty = true; }
+            }
         }
         true
     }

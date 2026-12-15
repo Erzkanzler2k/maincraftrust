@@ -436,6 +436,8 @@ pub fn recipes() -> &'static [Recipe] {
         v.push(Recipe { result: ItemStack::new(plank, 4), pattern: &["L"], key: key(vec![('L', AnyLog)]) });
         v.push(Recipe { result: ItemStack::new(ITEM_STICK, 4), pattern: &["P", "P"], key: key(vec![('P', Item(plank))]) });
         v.push(Recipe { result: ItemStack::new(CRAFTING_TABLE as u16, 1), pattern: &["PP", "PP"], key: key(vec![('P', Item(plank))]) });
+        // torch: a lump of coal on top of a stick (works in the 2x2 and 3x3 grids)
+        v.push(Recipe { result: ItemStack::new(TORCH as u16, 4), pattern: &["C", "S"], key: key(vec![('C', Item(ITEM_COAL)), ('S', Item(ITEM_STICK))]) });
         // crafting table (3x3) recipes
         v.push(Recipe { result: ItemStack::new(FURNACE as u16, 1), pattern: &["CCC", "C C", "CCC"], key: key(vec![('C', Item(COBBLE as u16))]) });
         let materials: [(u16, u8); 4] = [(plank, 0), (COBBLE as u16, 1), (ITEM_IRON_INGOT, 2), (ITEM_DIAMOND, 3)];
@@ -1036,6 +1038,31 @@ mod tests {
         assert!(placeable().contains(&CHEST) && placeable().contains(&FARMLAND));
         assert_eq!(def(CHEST).drop, CHEST);
         assert_eq!(def(FARMLAND).drop, DIRT);
+    }
+
+    #[test]
+    fn torch_recipe_gives_four_torches() {
+        let coal = Some(ItemStack::new(ITEM_COAL, 1));
+        let stick = Some(ItemStack::new(ITEM_STICK, 1));
+        let mut grid2 = [None; 9];
+        // 2x2 grids are dense row-major (index = row * 2 + col)
+        grid2[0] = coal; // coal above stick
+        grid2[2] = stick;
+        let idx = match_recipe(&grid2, 2).expect("2x2 torch recipe");
+        assert_eq!((recipes()[idx].result.id, recipes()[idx].result.count), (TORCH as u16, 4));
+        let mut grid3 = [None; 9];
+        grid3[4] = coal; // centered in the 3x3 grid
+        grid3[7] = stick;
+        let idx = match_recipe(&grid3, 3).expect("3x3 torch recipe");
+        assert_eq!((recipes()[idx].result.id, recipes()[idx].result.count), (TORCH as u16, 4));
+        // wrong order (stick above coal) does not match
+        let mut bad = [None; 9];
+        bad[0] = stick;
+        bad[2] = coal;
+        assert!(match_recipe(&bad, 2).is_none());
+        assert_eq!(item_props(TORCH as u16).name, "Torch");
+        assert!(placeable().contains(&TORCH));
+        assert_eq!(block_drop(TORCH).map(|s| s.id), Some(TORCH as u16));
     }
 
     #[test]
