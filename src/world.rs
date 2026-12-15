@@ -17,6 +17,8 @@ pub const SEA_LEVEL: i32 = 60;
 pub const DAY_LENGTH: f64 = 1200.0; // seconds for a full day/night cycle
 pub const SAVE_FILE: &str = "world.mcr";
 pub const REGION: i32 = 160; // landmark placement region size
+pub const DUNGEON_CELL: i32 = 112; // dungeon candidate grid
+pub const MINESHAFT_CELL: i32 = 64; // mineshaft hub grid
 
 #[inline]
 pub fn chunk_idx(x: usize, y: usize, z: usize) -> usize {
@@ -390,6 +392,10 @@ impl World {
                 }
             }
         }
+
+        // ---- underground structures: dungeons and abandoned mineshafts ----
+        self.place_dungeons(blocks, cx, cz, x0, z0);
+        self.place_mineshafts(blocks, cx, cz, x0, z0);
 
         // ---- trees ----
         self.place_trees(blocks, cx, cz, x0, z0, &cols);
@@ -967,6 +973,188 @@ impl World {
                 }
             }
         }
+    }
+
+    // ---------------- dungeons & abandoned mineshafts ----------------
+
+    /// Dungeon room candidate for cell (gx, gz) of the 112-block dungeon grid: ~40% of cells,
+    /// buried at least ~8 blocks under dry land. Returns the room center at floor level (y).
+    pub fn dungeon_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(7000));
+        if hv % 100 >= 40 {
+            return None;
+        }
+        let wx = gx * DUNGEON_CELL + 12 + ((hv >> 8) % 88) as i32;
+        let wz = gz * DUNGEON_CELL + 12 + ((hv >> 16) % 88) as i32;
+        let y = 12 + ((hv >> 24) % 26) as i32;
+        for &(dx, dz) in &[(0, 0), (-5, -5), (5, -5), (-5, 5), (5, 5)] {
+            let col = self.column_info(wx + dx, wz + dz);
+            if matches!(col.biome, Biome::Ocean | Biome::Beach) || col.height < (y + 12).max(SEA_LEVEL + 6) {
+                return None;
+            }
+        }
+        Some((wx, y, wz))
+    }
+
+    fn place_dungeons(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
+        let gx0 = (x0 - 4).div_euclid(DUNGEON_CELL);
+        let gx1 = (x0 + CHUNK_SIZE as i32 + 4).div_euclid(DUNGEON_CELL);
+        let gz0 = (z0 - 4).div_euclid(DUNGEON_CELL);
+        let gz1 = (z0 + CHUNK_SIZE as i32 + 4).div_euclid(DUNGEON_CELL);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, y, wz)) = self.dungeon_site(gx, gz) {
+                    self.build_dungeon(blocks, cx, cz, wx, y, wz);
+                }
+            }
+        }
+    }
+
+    /// 7x7x5 mossy-cobble room carved out of stone: 5x5x3 interior, a spawner in the middle and
+    /// two chests in opposite corners.
+    fn build_dungeon(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, base_y: i32, wz: i32) {
+        let s = self.seed.wrapping_add(7100);
+        for dz in -3..=3i32 {
+            for dx in -3..=3i32 {
+                let inner = dx.abs() <= 2 && dz.abs() <= 2;
+                for yy in 0..=4i32 {
+                    let id = if inner && (1..=3).contains(&yy) {
+                        AIR
+                    } else if hash3(wx + dx, base_y + yy, wz + dz, s) % 100 < 48 {
+                        MOSSY_COBBLE
+                    } else {
+                        COBBLE
+                    };
+                    self.stamp(blocks, cx, cz, wx + dx, base_y + yy, wz + dz, id, true);
+                }
+            }
+        }
+        self.stamp(blocks, cx, cz, wx, base_y + 1, wz, SPAWNER, true);
+        self.stamp(blocks, cx, cz, wx - 2, base_y + 1, wz - 2, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 2, base_y + 1, wz + 2, CHEST, true);
+    }
+
+    /// Abandoned mineshaft hub candidate in the 64-block grid: ~30% of cells, buried at
+    /// y 16..33. Returns the hub position (start of the 3x3 corridor cross).
+    pub fn mineshaft_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(8000));
+        if hv % 100 >= 30 {
+            return None;
+        }
+        let wx = gx * MINESHAFT_CELL + 24 + ((hv >> 8) % 16) as i32;
+        let wz = gz * MINESHAFT_CELL + 24 + ((hv >> 12) % 16) as i32;
+        let y = 16 + ((hv >> 16) % 18) as i32;
+        let col = self.column_info(wx + 1, wz + 1);
+        if col.height < y + 6 {
+            return None;
+        }
+        Some((wx, y, wz))
+    }
+
+    fn place_mineshafts(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
+        let gx0 = (x0 - 34).div_euclid(MINESHAFT_CELL);
+        let gx1 = (x0 + CHUNK_SIZE as i32 + 34).div_euclid(MINESHAFT_CELL);
+        let gz0 = (z0 - 34).div_euclid(MINESHAFT_CELL);
+        let gz1 = (z0 + CHUNK_SIZE as i32 + 34).div_euclid(MINESHAFT_CELL);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((hx, hy, hz)) = self.mineshaft_site(gx, gz) {
+                    let hv = hash2(gx, gz, self.seed.wrapping_add(8000));
+                    self.build_mineshaft(blocks, cx, cz, hx, hy, hz, hv);
+                }
+            }
+        }
+    }
+
+    /// Carve a corridor cell: only stone-family blocks become air, so water, caves and
+    /// already-carved tunnels stay intact.
+    fn carve_stone(&self, blocks: &mut [u8], cx: i32, cz: i32, gx: i32, gy: i32, gz: i32) {
+        let lx = gx - cx * CHUNK_SIZE as i32;
+        let lz = gz - cz * CHUNK_SIZE as i32;
+        if !(0..CHUNK_SIZE as i32).contains(&lx) || !(0..CHUNK_SIZE as i32).contains(&lz) || gy < 1 || gy >= WORLD_HEIGHT as i32 {
+            return;
+        }
+        let i = chunk_idx(lx as usize, gy as usize, lz as usize);
+        if matches!(blocks[i], STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | GRAVEL | DIRT) {
+            blocks[i] = AIR;
+        }
+    }
+
+    /// Cross-shaped mineshaft: a 3-wide, 3-high corridor along X and along Z (В±30 blocks from the
+    /// hub), plank crossbeams with log posts every 7 blocks and a chest at some dead ends.
+    fn build_mineshaft(&self, blocks: &mut [u8], cx: i32, cz: i32, hx: i32, hy: i32, hz: i32, hv: u32) {
+        let reach = 30i32;
+        // carve both corridors
+        for x in (hx - reach)..=(hx + reach) {
+            for z in hz..=hz + 2 {
+                for y in hy..=hy + 2 {
+                    self.carve_stone(blocks, cx, cz, x, y, z);
+                }
+            }
+        }
+        for z in (hz - reach)..=(hz + reach) {
+            for x in hx..=hx + 2 {
+                for y in hy..=hy + 2 {
+                    self.carve_stone(blocks, cx, cz, x, y, z);
+                }
+            }
+        }
+        // timber supports: two log posts and a plank crossbeam every 7 blocks, skipping the hub
+        let mut sx = hx - reach + 3;
+        while sx <= hx + reach - 2 {
+            if (sx - hx).abs() > 3 {
+                for post_z in [hz, hz + 2] {
+                    for y in hy..=hy + 1 {
+                        self.stamp(blocks, cx, cz, sx, y, post_z, OAK_LOG, false);
+                    }
+                }
+                for z in hz..=hz + 2 {
+                    self.stamp(blocks, cx, cz, sx, hy + 2, z, OAK_PLANKS, false);
+                }
+            }
+            sx += 7;
+        }
+        let mut sz = hz - reach + 3;
+        while sz <= hz + reach - 2 {
+            if (sz - hz).abs() > 3 {
+                for post_x in [hx, hx + 2] {
+                    for y in hy..=hy + 1 {
+                        self.stamp(blocks, cx, cz, post_x, y, sz, OAK_LOG, false);
+                    }
+                }
+                for x in hx..=hx + 2 {
+                    self.stamp(blocks, cx, cz, x, hy + 2, sz, OAK_PLANKS, false);
+                }
+            }
+            sz += 7;
+        }
+        // chests at (some) dead ends, guaranteed at least one per mineshaft
+        let flags = (hv >> 24) & 15;
+        let ends: [(i32, i32, u32); 4] = [
+            (hx - reach, hz + 1, 1),
+            (hx + reach, hz + 1, 2),
+            (hx + 1, hz - reach, 4),
+            (hx + 1, hz + reach, 8),
+        ];
+        let mut placed = 0;
+        for &(ex, ez, bit) in &ends {
+            if flags & bit != 0 || (placed == 0 && bit == 2) {
+                if self.is_air_at(blocks, cx, cz, ex, hy - 1, ez) {
+                    self.stamp(blocks, cx, cz, ex, hy - 1, ez, COBBLE, true);
+                }
+                self.stamp(blocks, cx, cz, ex, hy, ez, CHEST, true);
+                placed += 1;
+            }
+        }
+    }
+
+    fn is_air_at(&self, blocks: &[u8], cx: i32, cz: i32, gx: i32, gy: i32, gz: i32) -> bool {
+        let lx = gx - cx * CHUNK_SIZE as i32;
+        let lz = gz - cz * CHUNK_SIZE as i32;
+        if !(0..CHUNK_SIZE as i32).contains(&lx) || !(0..CHUNK_SIZE as i32).contains(&lz) || gy < 0 || gy >= WORLD_HEIGHT as i32 {
+            return false;
+        }
+        blocks[chunk_idx(lx as usize, gy as usize, lz as usize)] == AIR
     }
 
     fn build_house(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, w: i32, d: i32, door_side: u8, style: u8) {
@@ -2139,4 +2327,98 @@ mod tests {
         assert!(tables >= 4, "expected crafting tables in the houses, got {tables}");
         assert!(furnaces >= 2, "expected furnaces in the long houses, got {furnaces}");
     }
+
+    #[test]
+    fn dungeons_and_mineshafts_generate() {
+        let mut d_found = None;
+        let mut m_found = None;
+        for seed in [20261214u32, 42, 7, 1, 99, 31337, 555, 1234, 2024, 77] {
+            let w = World::new(seed);
+            for rz in -12..=12 {
+                for rx in -12..=12 {
+                    if d_found.is_none() {
+                        if let Some((dx, dy, dz)) = w.dungeon_site(rx, rz) {
+                            d_found = Some((seed, dx, dy, dz));
+                        }
+                    }
+                    if m_found.is_none() {
+                        if let Some((mx, my, mz)) = w.mineshaft_site(rx, rz) {
+                            m_found = Some((seed, mx, my, mz));
+                        }
+                    }
+                }
+            }
+            if d_found.is_some() && m_found.is_some() {
+                break;
+            }
+        }
+        // ---- dungeon ----
+        let (dseed, dx, dy, dz) = d_found.expect("no dungeon site found");
+        let mut w = World::new(dseed);
+        for cdz in -1..=1 {
+            for cdx in -1..=1 {
+                w.ensure_chunk((dx >> 4) + cdx, (dz >> 4) + cdz);
+            }
+        }
+        assert_eq!(w.get_block(dx, dy + 1, dz), SPAWNER, "spawner must sit in the middle of the room");
+        assert_eq!(w.get_block(dx - 2, dy + 1, dz - 2), CHEST, "dungeon chest 1");
+        assert_eq!(w.get_block(dx + 2, dy + 1, dz + 2), CHEST, "dungeon chest 2");
+        assert_eq!(w.get_block(dx + 1, dy + 1, dz + 1), AIR, "room interior must be open");
+        assert_eq!(w.get_block(dx, dy + 2, dz + 1), AIR);
+        assert!(matches!(w.get_block(dx, dy, dz), COBBLE | MOSSY_COBBLE), "room floor");
+        assert!(matches!(w.get_block(dx + 3, dy + 1, dz), COBBLE | MOSSY_COBBLE), "room wall");
+        assert!(matches!(w.get_block(dx, dy + 4, dz), COBBLE | MOSSY_COBBLE), "room ceiling");
+        assert_ne!(w.get_block(dx, dy + 5, dz), AIR, "dungeon must be buried under ground");
+        let mut mossy = 0;
+        for yy in 0..=4 {
+            for lz in -3..=3 {
+                for lx in -3..=3 {
+                    if w.get_block(dx + lx, dy + yy, dz + lz) == MOSSY_COBBLE {
+                        mossy += 1;
+                    }
+                }
+            }
+        }
+        assert!(mossy >= 15, "expected a mossy dungeon shell, got {mossy} mossy blocks");
+
+        // ---- mineshaft ----
+        let (mseed, mx, my, mz) = m_found.expect("no mineshaft site found");
+        let mut w = World::new(mseed);
+        for cdz in -2..=2 {
+            for cdx in -2..=2 {
+                w.ensure_chunk((mx >> 4) + cdx, (mz >> 4) + cdz);
+            }
+        }
+        assert_eq!(w.get_block(mx + 1, my + 1, mz + 1), AIR, "hub must be carved open");
+        for step in [6i32, 12, 20] {
+            assert_eq!(w.get_block(mx + 1 + step, my, mz + 1), AIR, "+X corridor floor layer at +{step}");
+            assert_eq!(w.get_block(mx + 1 + step, my + 1, mz + 1), AIR, "+X corridor middle at +{step}");
+            assert_eq!(w.get_block(mx + 1 + step, my + 2, mz + 1), AIR, "+X corridor top at +{step}");
+            assert_eq!(w.get_block(mx + 1, my + 1, mz + 1 + step), AIR, "+Z corridor middle at +{step}");
+            assert_eq!(w.get_block(mx - 1 - step, my + 1, mz + 1), AIR, "-X corridor middle at -{step}");
+        }
+        let (mut beams, mut posts, mut chests, mut chest_ok) = (0, 0, 0, true);
+        for lz in (mz - 31)..=(mz + 31) {
+            for lx in (mx - 31)..=(mx + 31) {
+                for ly in my..=(my + 2) {
+                    match w.get_block(lx, ly, lz) {
+                        OAK_PLANKS if ly == my + 2 => beams += 1,
+                        OAK_LOG if ly == my => posts += 1,
+                        CHEST if ly == my => {
+                            chests += 1;
+                            let below = w.get_block(lx, my - 1, lz);
+                            if below == AIR || crate::block::is_liquid(below) {
+                                chest_ok = false;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(beams >= 8, "expected plank crossbeams along the corridors, got {beams}");
+        assert!(posts >= 8, "expected log support posts, got {posts}");
+        assert!(chests >= 1 && chest_ok, "expected at least one supported chest at a dead end, got {chests}");
+    }
 }
+

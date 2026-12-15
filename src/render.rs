@@ -203,6 +203,8 @@ pub struct Renderer {
     pub mobs: Vec<Mob>,
     mob_rng: Rng,
     spawn_timer: f32,
+    /// timer for dungeon monster spawners near the player
+    spawner_timer: f32,
     attack_cooldown: f32,
     visit_lock: f32,
     pool: WorkerPool,
@@ -827,6 +829,7 @@ impl Renderer {
             mobs: Vec::new(),
             mob_rng: Rng::new(0x51ED5EED),
             spawn_timer: 0.0,
+            spawner_timer: 0.0,
             attack_cooldown: 0.0,
             visit_lock: 0.0,
             pool,
@@ -1248,7 +1251,7 @@ impl Renderer {
             // generated village chests roll their loot once, on first open; from then on the
             // contents live in world.chests and are saved with the world
             if !self.world.chests.contains_key(&pos) {
-                let loot = items::village_chest_loot(self.world.seed, pos.0, pos.1, pos.2);
+                let loot = items::generated_chest_loot(self.world.seed, pos.0, pos.1, pos.2);
                 self.world.chests.insert(pos, loot);
             }
         }
@@ -1806,6 +1809,24 @@ impl Renderer {
                     }
                 }
             }
+        } else if what == "dungeon" {
+            'dregions: for rz in -16..=16 {
+                for rx in -16..=16 {
+                    if let Some((dx, dy, dz)) = self.world.dungeon_site(rx, rz) {
+                        target = Some((dx, dy, dz));
+                        break 'dregions;
+                    }
+                }
+            }
+        } else if what == "mineshaft" {
+            'mregions: for rz in -16..=16 {
+                for rx in -16..=16 {
+                    if let Some((mx, my, mz)) = self.world.mineshaft_site(rx, rz) {
+                        target = Some((mx, my, mz));
+                        break 'mregions;
+                    }
+                }
+            }
         } else if let Some(biome) = want {
             let mut fallback: Option<(i32, i32, i32)> = None;
             'scan: for z in (-4200..=4200).step_by(20) {
@@ -1849,24 +1870,36 @@ impl Renderer {
             log::warn!("MCR_VISIT: nothing found for {what}");
             return;
         };
-        let dist = if what == "village" { 30 } else if what == "pyramid" { 20 } else if what == "tower" { 17 } else { 10 };
+        let dist = if what == "village" { 30 } else if what == "pyramid" { 20 } else if what == "tower" { 17 } else if what == "mineshaft" { 0 } else { 10 };
         let px = tx as f32 + 0.5;
         let pz = tz as f32 + 0.5 + dist as f32;
-        let scenic = what != "pyramid" && what != "tower";
+        let scenic = what != "pyramid" && what != "tower" && what != "dungeon" && what != "mineshaft";
         let py = ty as f32 + if what == "village" { 18.0 } else if scenic { 34.0 } else { 9.0 };
         // make sure the area around the target is generated (villages span several chunks)
-        let span = if what == "village" { 4 } else { 2 };
+        let span = if what == "village" { 4 } else if what == "mineshaft" { 3 } else { 2 };
         for dz in -span..=span {
             for dx in -span..=span {
                 self.world.ensure_chunk((px.floor() as i32 >> 4) + dx, (pz.floor() as i32 >> 4) + dz);
             }
         }
-        self.player.pos = Vec3::new(px, py, pz);
+        if what == "dungeon" {
+            // stand by the south side of the room, looking straight across the spawner
+            self.player.pos = Vec3::new(tx as f32 + 0.5, ty as f32 + 1.0, tz as f32 + 2.45);
+            self.player.yaw = 0.0;
+            self.player.pitch = -0.38;
+        } else if what == "mineshaft" {
+            // stand in the hub, looking down the +X corridor
+            self.player.pos = Vec3::new(tx as f32 + 1.5, ty as f32, tz as f32 + 1.5);
+            self.player.yaw = -std::f32::consts::FRAC_PI_2;
+            self.player.pitch = 0.0;
+        } else {
+            self.player.pos = Vec3::new(px, py, pz);
+            self.player.yaw = 0.0;
+            self.player.pitch = if what == "pyramid" || what == "tower" { -0.12 } else if what == "village" { -0.42 } else { -0.62 };
+        }
         self.player.vel = Vec3::ZERO;
         self.player.mode = GameMode::Creative;
         self.player.flying = true;
-        self.player.yaw = 0.0;
-        self.player.pitch = if what == "pyramid" || what == "tower" { -0.12 } else if what == "village" { -0.42 } else { -0.62 };
         self.player.spawn = Vec3::new(px, py, pz);
         self.mobs.clear();
         self.visit_lock = 3.0;
@@ -2256,6 +2289,11 @@ impl Renderer {
                 let Renderer { world, mobs, mob_rng, player, .. } = self;
                 mobs::try_spawn(world, mobs, player.pos, mob_rng, false);
             }
+            self.spawner_timer += dt;
+            if self.spawner_timer > 3.2 {
+                self.spawner_timer = 0.0;
+                self.tick_spawners();
+            }
             self.world.tick_water(dt);
             self.world.tick_furnaces(dt);
             self.update_item_entities(dt);
@@ -2296,6 +2334,35 @@ impl Renderer {
                 } else {
                     std::hint::spin_loop();
                 }
+            }
+        }
+    }
+
+    /// Monster spawners within 13 blocks of the player spawn a zombie next to themselves every
+    /// few seconds while the mob population is below the cap.
+    fn tick_spawners(&mut self) {
+        if self.mobs.len() >= 18 {
+            return;
+        }
+        let p = self.player.pos;
+        let (px, py, pz) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+        let mut found: Vec<(i32, i32, i32)> = Vec::new();
+        for sy in (py - 9).max(1)..=(py + 8).min(crate::world::WORLD_HEIGHT as i32 - 2) {
+            for sz in (pz - 13)..=(pz + 13) {
+                for sx in (px - 13)..=(px + 13) {
+                    if self.world.get_block(sx, sy, sz) == SPAWNER {
+                        let d2 = (sx as f32 + 0.5 - p.x).powi(2) + (sy as f32 + 0.5 - p.y).powi(2) + (sz as f32 + 0.5 - p.z).powi(2);
+                        if d2 <= 13.0 * 13.0 {
+                            found.push((sx, sy, sz));
+                        }
+                    }
+                }
+            }
+        }
+        for (sx, sy, sz) in found.into_iter().take(2) {
+            let Renderer { world, mobs, mob_rng, .. } = self;
+            if mobs::spawn_zombie_near(world, mobs, mob_rng, sx, sy, sz) {
+                self.spawn_particles_at(Vec3::new(sx as f32 + 0.5, sy as f32 + 0.7, sz as f32 + 0.5), atlas::t::SPAWNER, 6);
             }
         }
     }
@@ -2474,6 +2541,10 @@ impl Renderer {
                         }
                         if allowed && self.world.set_block(target.x, target.y, target.z, sel) {
                             self.world.notify_fluid(target.x, target.y, target.z);
+                            if sel == CHEST {
+                                // a player-placed chest starts empty (do not roll generated loot for it)
+                                self.world.chests.insert((target.x, target.y, target.z), items::ChestState::default());
+                            }
                             if !creative {
                                 self.consume_held(1);
                             }
@@ -2499,7 +2570,7 @@ impl Renderer {
         if id == CHEST {
             // drop the stored contents; an unopened village chest still yields its rolled loot
             let state = self.world.chests.remove(&(pos.x, pos.y, pos.z))
-                .unwrap_or_else(|| items::village_chest_loot(self.world.seed, pos.x, pos.y, pos.z));
+                .unwrap_or_else(|| items::generated_chest_loot(self.world.seed, pos.x, pos.y, pos.z));
             let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.6, pos.z as f32 + 0.5);
             for st in state.slots.into_iter().flatten() {
                 self.scatter_item(c, st);

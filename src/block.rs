@@ -93,6 +93,9 @@ pub const FALLING_WATER: u8 = 64;
 // village blocks
 pub const CHEST: u8 = 65;
 pub const FARMLAND: u8 = 66;
+// dungeon / mineshaft blocks
+pub const MOSSY_COBBLE: u8 = 67;
+pub const SPAWNER: u8 = 68;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -119,7 +122,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 67;
+pub const BLOCK_COUNT: usize = 69;
 
 const fn flow_water() -> BlockDef {
     BlockDef {
@@ -196,6 +199,8 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     flow_water(), // 64 FALLING_WATER
     BlockDef { drop: CHEST, ..cube("Chest", t::CHEST_TOP, t::CHEST_TOP, t::CHEST_SIDE, true, 1.3) }, // 65
     BlockDef { drop: DIRT, ..cube("Farmland", t::FARMLAND_TOP, t::DIRT, t::DIRT, true, 0.5) },       // 66
+    BlockDef { drop: MOSSY_COBBLE, ..cube("Mossy Cobblestone", t::MOSSY_COBBLE, t::MOSSY_COBBLE, t::MOSSY_COBBLE, true, 1.6) }, // 67
+    BlockDef { drop: AIR, ..cube("Monster Spawner", t::SPAWNER, t::SPAWNER, t::SPAWNER, true, 3.0) }, // 68 (drops nothing)
 ];
 
 #[inline]
@@ -247,7 +252,9 @@ pub fn flow_block(level: u8) -> u8 {
 
 /// Blocks the player can select in the inventory.
 pub fn placeable() -> Vec<u8> {
-    (1..BLOCK_COUNT as u8).filter(|&id| id != BEDROCK && def(id).kind != BlockKind::Liquid).collect()
+    (1..BLOCK_COUNT as u8)
+        .filter(|&id| id != BEDROCK && id != SPAWNER && def(id).kind != BlockKind::Liquid)
+        .collect()
 }
 
 /// Front face tile override (furnace and chest have a distinct front on +Z / -Z).

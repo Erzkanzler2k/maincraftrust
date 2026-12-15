@@ -609,6 +609,32 @@ pub fn try_spawn(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut
     spawned
 }
 
+/// Spawn one zombie beside a monster spawner block (dungeon spawners call this on a timer).
+pub fn spawn_zombie_near(world: &World, mobs: &mut Vec<Mob>, rng: &mut Rng, cx: i32, cy: i32, cz: i32) -> bool {
+    for _ in 0..12 {
+        let dx = rng.int(5) - 2;
+        let dz = rng.int(5) - 2;
+        if dx == 0 && dz == 0 {
+            continue;
+        }
+        let (x, z) = (cx + dx, cz + dz);
+        for y in (cy - 1)..=(cy + 1) {
+            let ground = world.get_block(x, y - 1, z);
+            if is_solid(ground)
+                && !is_liquid(ground)
+                && world.get_block(x, y, z) == crate::block::AIR
+                && world.get_block(x, y + 1, z) == crate::block::AIR
+            {
+                let mut m = Mob::new(MobKind::Zombie, Vec3::new(x as f32 + 0.5, y as f32 + 0.02, z as f32 + 0.5));
+                m.yaw = rng.f32() * std::f32::consts::TAU;
+                mobs.push(m);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Build vertices/indices for all mobs into the shared dynamic buffers.
 pub fn build_mob_mesh(mobs: &[Mob], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
     verts.clear();

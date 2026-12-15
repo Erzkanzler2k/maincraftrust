@@ -130,7 +130,7 @@ pub fn item_props(id: u16) -> ItemProps {
 pub fn block_of_item(id: u16) -> Option<u8> {
     if (1..BLOCK_COUNT as u16).contains(&id) {
         let b = id as u8;
-        if def(b).kind != BlockKind::Liquid && b != BEDROCK {
+        if def(b).kind != BlockKind::Liquid && b != BEDROCK && b != SPAWNER {
             return Some(b);
         }
     }
@@ -142,7 +142,7 @@ pub fn block_of_item(id: u16) -> Option<u8> {
 /// Preferred tool and the minimum pickaxe tier (None = hand works, tool is just faster).
 pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
     match block {
-        STONE | COBBLE | BRICKS | STONE_BRICKS | FURNACE | COAL_ORE => (Some(ToolKind::Pickaxe), Some(0)),
+        STONE | COBBLE | MOSSY_COBBLE | BRICKS | STONE_BRICKS | FURNACE | COAL_ORE | SPAWNER => (Some(ToolKind::Pickaxe), Some(0)),
         IRON_ORE | GOLD_ORE => (Some(ToolKind::Pickaxe), Some(1)),
         DIAMOND_ORE => (Some(ToolKind::Pickaxe), Some(2)),
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
@@ -209,8 +209,9 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
         GOLD_ORE => Some(ItemStack::new(ITEM_RAW_GOLD, 1)),
         DIAMOND_ORE => Some(ItemStack::new(ITEM_DIAMOND, 1)),
         _ => {
+            // AIR (e.g. spawner) and liquids drop nothing; every solid placeable block drops itself
             let d = def(block).drop;
-            if d != AIR && d != WATER && d < 57 {
+            if d != AIR && !is_water(d) && d < BLOCK_COUNT as u8 && d != BEDROCK {
                 Some(ItemStack::new(d as u16, 1))
             } else {
                 None
@@ -701,6 +702,50 @@ pub fn village_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
     chest
 }
 
+/// Dungeon / mineshaft chest loot: richer in metals and tools than a village chest.
+pub fn underground_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, min: u8, max: u8) {
+        let count = if max <= min { min } else { min + rng.int((max - min) as i32 + 1) as u8 };
+        let mut stack = ItemStack::new(id, count.max(1));
+        if stack.count == 1 && stack.dur > 12 {
+            stack.dur -= rng.int(12) as u16;
+        }
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0xD0D6E0)) as u64) | 1);
+    let mut chest = ChestState::default();
+    put(&mut rng, &mut chest, ITEM_COAL, 4, 10);
+    put(&mut rng, &mut chest, ITEM_IRON_INGOT, 2, 5);
+    put(&mut rng, &mut chest, ITEM_STICK, 3, 8);
+    put(&mut rng, &mut chest, FOOD_ITEM_BASE + 3, 2, 4); // steak
+    if rng.f32() < 0.75 { put(&mut rng, &mut chest, ITEM_GOLD_INGOT, 1, 3); }
+    if rng.f32() < 0.6 { put(&mut rng, &mut chest, ITEM_RAW_IRON, 2, 6); }
+    if rng.f32() < 0.45 { put(&mut rng, &mut chest, ITEM_RAW_GOLD, 1, 3); }
+    if rng.f32() < 0.3 { put(&mut rng, &mut chest, tool_item(1, ToolKind::Pickaxe), 1, 1); }
+    if rng.f32() < 0.25 { put(&mut rng, &mut chest, tool_item(2, ToolKind::Sword), 1, 1); }
+    if rng.f32() < 0.35 { put(&mut rng, &mut chest, ITEM_DIAMOND, 1, 2); }
+    if rng.f32() < 0.2 { put(&mut rng, &mut chest, GOLD_BLOCK as u16, 1, 2); }
+    chest
+}
+
+/// Loot for any generated chest that has no stored state yet: underground chests (dungeons,
+/// mineshafts) use the deeper table, surface ones (villages) the village table.
+pub fn generated_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    if y < 48 {
+        underground_chest_loot(seed, x, y, z)
+    } else {
+        village_chest_loot(seed, x, y, z)
+    }
+}
+
 /// Stable id + count pair for the creative catalog (used by tests and UI).
 pub fn creative_blocks() -> Vec<u8> {
     placeable()
@@ -953,6 +998,28 @@ mod tests {
         // truncation must fail cleanly, not panic
         let mut cur = Cursor { data: &out[..out.len() - 3], pos: 0 };
         assert!(ChestState::read(&mut cur).is_none());
+    }
+
+    #[test]
+    fn underground_loot_is_valid_and_depth_dependent() {
+        let v = generated_chest_loot(99, 5, 70, 5);
+        let d = generated_chest_loot(99, 5, 24, 5);
+        assert_eq!(v.slots[0].map(|s| s.id), village_chest_loot(99, 5, 70, 5).slots[0].map(|s| s.id));
+        assert!(d.slots.iter().any(|s| s.is_some()), "dungeon chest must not be empty");
+        assert!(d.slots.iter().all(|s| s.map_or(true, |st| st.count >= 1 && st.count <= item_props(st.id).max_stack)));
+        let ids_d: Vec<u16> = d.slots.iter().flatten().map(|s| s.id).collect();
+        assert!(ids_d.contains(&ITEM_COAL) && ids_d.contains(&ITEM_IRON_INGOT));
+        // deterministic for the same position
+        let d2 = underground_chest_loot(99, 5, 24, 5);
+        for i in 0..CHEST_SIZE {
+            assert_eq!(d.slots[i].map(|s| (s.id, s.count, s.dur)), d2.slots[i].map(|s| (s.id, s.count, s.dur)));
+        }
+        // mineshaft / dungeon blocks: drops and mining rules
+        assert_eq!(block_drop(MOSSY_COBBLE).map(|s| s.id), Some(MOSSY_COBBLE as u16));
+        assert!(block_drop(SPAWNER).is_none());
+        assert_eq!(block_of_item(SPAWNER as u16), None);
+        assert!(!placeable().contains(&SPAWNER) && placeable().contains(&MOSSY_COBBLE));
+        assert!(matches!(block_mining(SPAWNER), (Some(ToolKind::Pickaxe), Some(0))));
     }
 
     #[test]

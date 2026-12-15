@@ -105,6 +105,8 @@ pub mod t {
     pub const CHEST_TOP: u8 = 127;
     pub const CHEST_FRONT: u8 = 128;
     pub const FARMLAND_TOP: u8 = 129;
+    pub const MOSSY_COBBLE: u8 = 130;
+    pub const SPAWNER: u8 = 131;
 }
 
 pub type Rgba = [u8; 4];
@@ -686,6 +688,51 @@ pub fn build_atlas() -> Vec<u8> {
                 let ridge = x % 4 == 3;
                 let c = if furrow { [70, 46, 28] } else if ridge { [118, 84, 52] } else { [96, 66, 40] };
                 p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 130 mossy cobblestone: cobble cells with green moss creeping over the mortar
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::MOSSY_COBBLE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let row = y / 4;
+                let xo = if row % 2 == 0 { x } else { (x + 3) % 16 };
+                let cell = 96.0 + frand(hash2((xo / 4) as i32, row as i32, 364)) * 34.0;
+                let mortar = xo % 4 == 0 || y % 4 == 0;
+                let moss = p.noise(x / 2, y / 2, 365) > 0.52;
+                let n = (p.noise(x, y, 366) - 0.5) * 14.0;
+                let c = if moss {
+                    if mortar { [58u8, 92, 44] } else { [78u8, 118, 58] }
+                } else if mortar {
+                    [(cell * 0.65) as u8, (cell * 0.65) as u8, (cell * 0.67) as u8]
+                } else {
+                    [cell as u8, cell as u8, (cell + 2.0) as u8]
+                };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 131 monster spawner: dark iron cage with a glowing ember in the middle
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SPAWNER };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let frame = x < 2 || x > 13 || y < 2 || y > 13;
+                let bar = x % 4 == 2 || y % 4 == 2;
+                let n = (p.noise(x, y, 367) - 0.5) * 10.0;
+                let c = if frame { [46, 52, 62] } else if bar { [86, 96, 112] } else { [22, 26, 34] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+        // ember: orange glow in the centre behind the bars, kept dim
+        for y in 5..11 {
+            for x in 5..11 {
+                let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+                if d < 2.6 && !(x % 4 == 2 || y % 4 == 2) {
+                    let c = if d < 1.3 { [255, 170, 70, 255] } else { [196, 92, 34, 255] };
+                    p.put(x, y, c);
+                }
             }
         }
     }
