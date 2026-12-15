@@ -156,7 +156,9 @@ impl World {
         let mask = smoothstep(0.08, 0.5, cont);
         let ridge_n = perlin2(fx * 0.008, fz * 0.008, s.wrapping_add(23));
         let ridge = (1.0 - ridge_n.abs()).clamp(0.0, 1.0);
-        64.0 + cont * 22.0 + hills * (4.0 + 10.0 * mask) + mask * ridge * 30.0
+        // gentle rolling bumps everywhere so even lowlands are never a flat carpet
+        let rolling = perlin2(fx * 0.024, fz * 0.024, s.wrapping_add(31)) * 3.5;
+        64.0 + cont * 22.0 + hills * (5.5 + 11.0 * mask) + rolling + mask * ridge * 30.0
     }
 
     /// True if any column within ~18 blocks has terrain below sea level.
@@ -388,6 +390,8 @@ impl World {
 
         // ---- trees ----
         self.place_trees(blocks, cx, cz, x0, z0, &cols);
+        // ---- rare giant oaks ----
+        self.place_big_trees(blocks, cx, cz, x0, z0);
         // ---- big jungle trees ----
         self.place_jungle_trees(blocks, cx, cz, x0, z0);
         // ---- ice spikes (snowy plains) ----
@@ -411,14 +415,19 @@ impl World {
                 }
                 let hv = hash2(wx, wz, s.wrapping_add(7777));
                 let r = frand(hv);
+                // flower meadows: low-frequency patches where one flower colour dominates
+                let meadow = perlin2(wx as f32 * 0.02, wz as f32 * 0.02, s.wrapping_add(888));
+                let flower_patch = perlin2(wx as f32 * 0.017, wz as f32 * 0.017, s.wrapping_add(889));
                 match biome {
                     Biome::Plains if top == GRASS => {
-                        if r < 0.15 { blocks[above] = TALL_GRASS; }
-                        else if r < 0.175 { blocks[above] = if hv & 1 == 0 { POPPY } else { DANDELION }; }
+                        let bloom = smoothstep(0.05, 0.45, meadow);
+                        if r < 0.16 { blocks[above] = TALL_GRASS; }
+                        else if r < 0.17 + 0.4 * bloom { blocks[above] = if flower_patch > 0.0 { POPPY } else { DANDELION }; }
                     }
                     Biome::Forest if top == GRASS => {
-                        if r < 0.08 { blocks[above] = TALL_GRASS; }
-                        else if r < 0.1 { blocks[above] = if hv & 1 == 0 { POPPY } else { DANDELION }; }
+                        let bloom = smoothstep(0.12, 0.5, meadow);
+                        if r < 0.085 { blocks[above] = TALL_GRASS; }
+                        else if r < 0.09 + 0.32 * bloom { blocks[above] = if flower_patch > 0.0 { POPPY } else { DANDELION }; }
                     }
                     Biome::CherryGrove if top == GRASS => {
                         if r < 0.1 { blocks[above] = TALL_GRASS; }
@@ -487,13 +496,16 @@ impl World {
                 if col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 14 {
                     continue;
                 }
+                // low-frequency density field: dense woods alternate with glades and meadows
+                let den = perlin2(wx as f32 * 0.016, wz as f32 * 0.016, s.wrapping_add(880))
+                    + perlin2(wx as f32 * 0.045, wz as f32 * 0.045, s.wrapping_add(881)) * 0.4;
                 let prob = match col.biome {
-                    Biome::Forest => 0.58,
-                    Biome::Plains => 0.035,
-                    Biome::CherryGrove => 0.42,
-                    Biome::Savanna => 0.2,
+                    Biome::Forest => 0.8 * smoothstep(-0.3, 0.15, den),
+                    Biome::Plains => 0.03 + 0.2 * smoothstep(0.18, 0.55, den),
+                    Biome::CherryGrove => 0.45 * (0.5 + 0.5 * smoothstep(-0.3, 0.2, den)),
+                    Biome::Savanna => 0.24 * smoothstep(-0.35, 0.2, den),
                     Biome::Snowy => 0.05,
-                    Biome::Taiga => 0.5,
+                    Biome::Taiga => 0.68 * smoothstep(-0.35, 0.2, den),
                     Biome::Mountains => 0.1,
                     _ => 0.0,
                 };
@@ -565,26 +577,109 @@ impl World {
                         }
                     }
                     _ => {
-                        // oak / birch (forest, plains)
-                        let (trunk_id, leaf_id, trunk_h) = if kind % 4 == 0 {
-                            (BIRCH_LOG, BIRCH_LEAVES, 5 + (kind % 2) as i32)
-                        } else {
-                            (OAK_LOG, OAK_LEAVES, 4 + (kind % 3) as i32)
+                        // oak / birch: several crown shapes and birch patches so a forest
+                        // doesn't read as one flat green carpet from the air
+                        let birch_patch = perlin2(wx as f32 * 0.019, wz as f32 * 0.019, s.wrapping_add(882));
+                        let is_birch = if col.biome == Biome::Forest { birch_patch > 0.12 } else { kind % 4 == 0 };
+                        let (trunk_id, leaf_id) = if is_birch { (BIRCH_LOG, BIRCH_LEAVES) } else { (OAK_LOG, OAK_LEAVES) };
+                        let shapes: [&[(i32, i32, bool)]; 5] = [
+                            &[(-2, 2, true), (-1, 2, true), (0, 1, true), (1, 1, true)],               // classic round oak
+                            &[(-2, 2, true), (-1, 2, true), (0, 2, false), (1, 1, true), (2, 1, true)], // tall oak
+                            &[(-2, 2, false), (-1, 3, true), (0, 2, true), (1, 1, true)],              // wide old oak
+                            &[(-1, 2, true), (0, 2, false), (1, 1, true), (2, 1, true)],               // slender birch
+                            &[(0, 2, true), (1, 1, true)],                                             // small young tree
+                        ];
+                        let shape = if is_birch { 3usize } else { ((kind >> 4) % 5) as usize };
+                        let trunk_h = match shape {
+                            0 => 4 + (kind % 2) as i32,
+                            1 => 6 + (kind % 2) as i32,
+                            2 => 4 + (kind % 2) as i32,
+                            3 => 5 + (kind % 3) as i32,
+                            _ => 3,
                         };
                         for y in 1..=trunk_h {
                             self.stamp(blocks, cx, cz, wx, h + y, wz, trunk_id, true);
                         }
                         let t = top + trunk_h;
-                        for dy in -2i32..=1 {
-                            let y = t + dy;
-                            let rad: i32 = if dy <= -1 { 2 } else { 1 };
-                            for dz in -rad..=rad {
-                                for dx in -rad..=rad {
-                                    if rad == 2 && dx.abs() == 2 && dz.abs() == 2 { continue; }
-                                    if dy == 1 && dx != 0 && dz != 0 { continue; }
-                                    self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, leaf_id, false);
-                                }
+                        for &(dy, rad, round) in shapes[shape] {
+                            self.leaf_layer(blocks, cx, cz, wx, t + dy, wz, rad, round, leaf_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// One horizontal crown layer: `round` trims corners into a disc/plus, otherwise only the
+    /// exact square corners of wide layers are cut (classic blocky crown).
+    fn leaf_layer(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, y: i32, wz: i32, rad: i32, round: bool, leaf: u8) {
+        for dz in -rad..=rad {
+            for dx in -rad..=rad {
+                let d2 = dx * dx + dz * dz;
+                if round && d2 > rad * rad + (if rad >= 2 { 1 } else { 0 }) {
+                    continue;
+                }
+                if !round && rad >= 2 && dx.abs() == rad && dz.abs() == rad {
+                    continue;
+                }
+                self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, leaf, false);
+            }
+        }
+    }
+
+    /// Rare giant oaks: 2x2 trunks 8-11 blocks tall with a broad ragged multi-tier crown.
+    /// They break the uniform canopy height and stay visible from far away.
+    fn place_big_trees(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
+        let s = self.seed;
+        let cell = 13i32;
+        let gx0 = (x0 - 16).div_euclid(cell);
+        let gx1 = (x0 + CHUNK_SIZE as i32 + 8).div_euclid(cell);
+        let gz0 = (z0 - 16).div_euclid(cell);
+        let gz1 = (z0 + CHUNK_SIZE as i32 + 8).div_euclid(cell);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                let hv = hash2(gx, gz, s.wrapping_add(2600));
+                let wx = gx * cell + 2 + (hv % 9) as i32;
+                let wz = gz * cell + 2 + ((hv >> 4) % 9) as i32;
+                let col = self.column_info(wx, wz);
+                let grove = perlin2(wx as f32 * 0.012, wz as f32 * 0.012, s.wrapping_add(883));
+                if !matches!(col.biome, Biome::Forest | Biome::Taiga | Biome::Plains | Biome::CherryGrove)
+                    || col.height <= SEA_LEVEL + 1
+                    || col.height > WORLD_HEIGHT as i32 - 26
+                    || frand(hv >> 8) > 0.65 * smoothstep(-0.1, 0.45, grove)
+                {
+                    continue;
+                }
+                let h = col.height;
+                let mut hb = h;
+                for (dx, dz) in [(1, 0), (0, 1), (1, 1)] {
+                    hb = hb.min(self.column_info(wx + dx, wz + dz).height);
+                }
+                if hb <= SEA_LEVEL + 1 {
+                    continue;
+                }
+                let trunk_h = 8 + ((hv >> 12) % 4) as i32;
+                let t = h + trunk_h;
+                for y in (hb + 1)..=t {
+                    for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, OAK_LOG, true);
+                    }
+                }
+                for (dy, rad) in [(-4i32, 2i32), (-3, 3), (-2, 4), (-1, 4), (0, 3), (1, 2), (2, 1)] {
+                    let y = t + dy;
+                    for dz in -rad..=rad {
+                        for dx in -rad..=rad {
+                            let d2 = dx * dx + dz * dz;
+                            if d2 > rad * rad + 1 {
+                                continue;
                             }
+                            // ragged rim: drop some outer clumps so the silhouette is irregular
+                            if d2 > (rad - 1) * (rad - 1)
+                                && hash3(wx + dx, y, wz + dz, s.wrapping_add(2610)) % 5 == 0
+                            {
+                                continue;
+                            }
+                            self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, OAK_LEAVES, false);
                         }
                     }
                 }

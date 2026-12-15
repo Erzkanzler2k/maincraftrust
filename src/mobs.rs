@@ -554,27 +554,39 @@ pub fn try_spawn(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut
         if !world.is_loaded(x, z) {
             continue;
         }
-        let Some(gy) = world.highest_solid(x, z) else { continue };
-        if gy <= crate::world::SEA_LEVEL || gy >= 118 {
+        let Some(top_y) = world.highest_solid(x, z) else { continue };
+        if top_y <= crate::world::SEA_LEVEL || top_y >= 118 {
             continue;
         }
-        let ground = world.get_block(x, gy, z);
-        let above = world.get_block(x, gy + 1, z);
-        let above2 = world.get_block(x, gy + 2, z);
-        if above != crate::block::AIR || above2 != crate::block::AIR || is_liquid(ground) {
-            continue;
+        // leaves and canopies hide the real floor from highest_solid: walk down to the first
+        // standable surface (two blocks of air above a solid ground block) within a short reach
+        let ground_ok = |g: u8| matches!(
+            g,
+            crate::block::GRASS | crate::block::DIRT | crate::block::SAND | crate::block::SNOW
+                | crate::block::SAVANNA_GRASS | crate::block::PODZOL | crate::block::RED_SAND
+        );
+        let mut found = None;
+        let mut gy = top_y;
+        for _ in 0..24 {
+            if gy <= crate::world::SEA_LEVEL {
+                break;
+            }
+            let g = world.get_block(x, gy, z);
+            if g != crate::block::AIR
+                && !is_liquid(g)
+                && (want_hostile || ground_ok(g))
+                && world.get_block(x, gy + 1, z) == crate::block::AIR
+                && world.get_block(x, gy + 2, z) == crate::block::AIR
+            {
+                found = Some((gy, g));
+                break;
+            }
+            gy -= 1;
         }
+        let Some((gy, ground)) = found else { continue };
         let kind = if want_hostile {
             MobKind::Zombie
         } else {
-            let ground_name_ok = matches!(
-                ground,
-                crate::block::GRASS | crate::block::DIRT | crate::block::SAND | crate::block::SNOW
-                    | crate::block::SAVANNA_GRASS | crate::block::PODZOL | crate::block::RED_SAND
-            );
-            if !ground_name_ok {
-                continue;
-            }
             match rng.int(3) {
                 0 => MobKind::Pig,
                 1 => MobKind::Sheep,

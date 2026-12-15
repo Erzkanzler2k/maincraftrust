@@ -234,6 +234,8 @@ pub struct Renderer {
     frame_ms_max: f32,
     /// display refresh period (seconds) and the smoothed simulation step
     frame_period: f32,
+    /// true when presenting through a Mailbox swapchain (frame pacing is done on the CPU side)
+    pace_mailbox: bool,
     sim_hist: std::collections::VecDeque<f32>,
     last_sim_dt: f32,
     smoke_sim_dev_sum: f32,
@@ -306,18 +308,31 @@ impl Renderer {
             .map_err(|e| format!("request_device: {e}"))?;
 
         let caps = surface.get_capabilities(&adapter);
+        log::info!("present modes: {:?}", caps.present_modes);
         let format = caps
             .formats
             .iter()
             .copied()
             .find(|f| matches!(f, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm))
             .unwrap_or(caps.formats[0]);
+        // MCR_PRESENT: fifo (default) | relaxed | mailbox | immediate (silently falls back to fifo)
+        let want_mode = std::env::var("MCR_PRESENT").unwrap_or_default().to_ascii_lowercase();
+        let supported = |m: wgpu::PresentMode| caps.present_modes.contains(&m);
+        let present_mode = match want_mode.as_str() {
+            "relaxed" if supported(wgpu::PresentMode::FifoRelaxed) => wgpu::PresentMode::FifoRelaxed,
+            "mailbox" if supported(wgpu::PresentMode::Mailbox) => wgpu::PresentMode::Mailbox,
+            "immediate" if supported(wgpu::PresentMode::Immediate) => wgpu::PresentMode::Immediate,
+            // Mailbox + CPU pacing is the default: FIFO on Windows gave a bursty 6/6/36 ms
+            // present cadence that showed up as judder even at 60 fps.
+            _ if supported(wgpu::PresentMode::Mailbox) => wgpu::PresentMode::Mailbox,
+            _ => wgpu::PresentMode::Fifo,
+        };
         let mut config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width,
             height,
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode,
             desired_maximum_frame_latency: 1,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
@@ -840,6 +855,7 @@ impl Renderer {
             frame_ms_avg: 0.0,
             frame_ms_max: 0.0,
             frame_period,
+            pace_mailbox: present_mode == wgpu::PresentMode::Mailbox,
             sim_hist: std::collections::VecDeque::from(vec![frame_period; 30]),
             last_sim_dt: frame_period,
             smoke_sim_dev_sum: 0.0,
@@ -1761,7 +1777,8 @@ impl Renderer {
         let dist = if what == "pyramid" { 20 } else if what == "tower" { 17 } else { 10 };
         let px = tx as f32 + 0.5;
         let pz = tz as f32 + 0.5 + dist as f32;
-        let py = ty as f32 + 9.0;
+        let scenic = what != "pyramid" && what != "tower";
+        let py = ty as f32 + if scenic { 34.0 } else { 9.0 };
         // make sure the area around the target is generated
         for dz in -2..=2 {
             for dx in -2..=2 {
@@ -1773,7 +1790,7 @@ impl Renderer {
         self.player.mode = GameMode::Creative;
         self.player.flying = true;
         self.player.yaw = 0.0;
-        self.player.pitch = if what == "pyramid" || what == "tower" { -0.12 } else { -0.28 };
+        self.player.pitch = if what == "pyramid" || what == "tower" { -0.12 } else { -0.62 };
         self.player.spawn = Vec3::new(px, py, pz);
         self.mobs.clear();
         self.visit_lock = 3.0;
@@ -2009,6 +2026,7 @@ impl Renderer {
     // ---------------- per-frame update ----------------
 
     pub fn frame(&mut self, dt: f32) {
+        let frame_start = Instant::now();
         // frame-time statistics (last ~2 s at 60 Hz) for the F3 overlay and smoke tests
         let cur_ms = dt * 1000.0;
         self.frame_ms_hist.push_back(cur_ms);
@@ -2186,6 +2204,24 @@ impl Renderer {
             self.update_chunks();
         }
         self.render();
+        if self.pace_mailbox {
+            // Mailbox displays the newest presented frame at each vblank, so rendering at 93% of
+            // the refresh period keeps every vblank fresh without spinning at 400 fps.
+            let target = self.frame_period * 0.90;
+            loop {
+                let left = target - frame_start.elapsed().as_secs_f32();
+                if left <= 0.0 {
+                    break;
+                }
+                // Windows sleep wakes 1-2 ms late, so sleep only the bulk and spin the last few ms;
+                // overshooting the refresh period here would miss a vblank and bring the judder back
+                if left > 0.003 {
+                    std::thread::sleep(std::time::Duration::from_secs_f32(left - 0.0025));
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        }
     }
 
     fn build_input(&self) -> Input {
@@ -3891,7 +3927,7 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 
 fn fog_color_for(sun: &Vec3, day: f32) -> [f32; 3] {
     let sunset = smoothstep(-0.25, 0.05, sun.y) * smoothstep(0.35, 0.02, sun.y);
-    let hor_day = [0.64f32, 0.79, 0.95];
+    let hor_day = [0.50f32, 0.70, 0.94];
     let hor_night = [0.035f32, 0.045, 0.10];
     let mut c = [
         hor_night[0] + (hor_day[0] - hor_night[0]) * day,

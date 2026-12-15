@@ -238,9 +238,9 @@ fn fbm(p: vec2<f32>) -> f32 {
 }
 fn sky_tint(sun_y: f32, day: f32, dir_y: f32) -> vec3<f32> {
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
-    let zen_day = vec3<f32>(0.20, 0.42, 0.86);
+    let zen_day = vec3<f32>(0.17, 0.38, 0.86);
     let zen_night = vec3<f32>(0.010, 0.015, 0.045);
-    let hor_day = vec3<f32>(0.64, 0.79, 0.95);
+    let hor_day = vec3<f32>(0.50, 0.70, 0.94);
     let hor_night = vec3<f32>(0.035, 0.045, 0.10);
     var zen = mix(zen_night, zen_day, day);
     var hor = mix(hor_night, hor_day, day);
@@ -434,10 +434,10 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
         let o = vec2<f32>(cos(a), sin(a)) * rad * texel * 1.6;
         let s = textureSample(scene_tex, scene_sampler, uv + o).rgb;
         let lum = max(s.r, max(s.g, s.b));
-        bloom += s * smoothstep(0.56, 0.94, lum);
+        bloom += s * smoothstep(0.66, 1.02, lum);
     }
     bloom /= 12.0;
-    col = min(col + bloom * 0.5, vec3<f32>(1.0));
+    col = min(col + bloom * 0.45, vec3<f32>(1.0));
     // unsharp mask for crisper pixels
     let blur = (textureSample(scene_tex, scene_sampler, uv + vec2<f32>(texel.x, 0.0)).rgb
         + textureSample(scene_tex, scene_sampler, uv - vec2<f32>(texel.x, 0.0)).rgb

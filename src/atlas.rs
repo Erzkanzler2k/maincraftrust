@@ -210,6 +210,26 @@ fn fence_face(p: &mut Painter, skin: [u8; 3], accent: [u8; 3], salt: u32) {
     }
 }
 
+/// Clustered foliage: each 2x2 cell is a small leaf clump (highlight/mid/shadow tone) or a
+/// see-through gap, so crowns read as leafy masses instead of per-pixel television static.
+fn leaves(p: &mut Painter, hi: [u8; 3], mid: [u8; 3], lo: [u8; 3], salt: u32, hole_cells: u32) {
+    for y in 0..TILE {
+        for x in 0..TILE {
+            if p.h(x / 2, y / 2, salt) % 100 < hole_cells {
+                p.put(x, y, [0, 0, 0, 0]);
+                continue;
+            }
+            let clump = p.h(x / 2, y / 2, salt + 1) % 100;
+            let mut base = if clump < 30 { hi } else if clump < 72 { mid } else { lo };
+            // a few single bright specks inside clumps
+            if p.h(x, y, salt + 2) % 29 == 0 {
+                base = hi;
+            }
+            p.put(x, y, shade(base, (p.noise(x, y, salt + 3) - 0.5) * 12.0));
+        }
+    }
+}
+
 pub fn build_atlas() -> Vec<u8> {
     let mut buf = vec![0u8; SIZE * SIZE * 4];
 
@@ -370,20 +390,13 @@ pub fn build_atlas() -> Vec<u8> {
         }
     }
     // 11/15 leaves
-    for (tile, base, salt) in [(t::LEAVES, [54, 118, 40u8], 100u32), (t::BIRCH_LEAVES, [98, 150, 66u8], 200u32)] {
-        let mut p = Painter { buf: &mut buf, tile };
-        for y in 0..TILE {
-            for x in 0..TILE {
-                let h = p.noise(x, y, salt);
-                let hole = p.noise(x, y, salt + 1);
-                if hole < 0.22 {
-                    p.put(x, y, [0, 0, 0, 0]);
-                } else {
-                    let d = (h - 0.5) * 40.0;
-                    p.put(x, y, shade(base, d));
-                }
-            }
-        }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::LEAVES };
+        leaves(&mut p, [86, 154, 60], [58, 124, 44], [39, 92, 33], 100, 20);
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BIRCH_LEAVES };
+        leaves(&mut p, [148, 192, 98], [114, 164, 76], [88, 136, 60], 200, 18);
     }
     // 12 planks
     {
@@ -859,18 +872,7 @@ pub fn build_atlas() -> Vec<u8> {
     // cherry leaves
     {
         let mut p = Painter { buf: &mut buf, tile: t::CHERRY_LEAVES };
-        for y in 0..TILE {
-            for x in 0..TILE {
-                let h = p.noise(x, y, 824);
-                if p.noise(x, y, 825) < 0.2 {
-                    p.put(x, y, [0, 0, 0, 0]);
-                } else if h > 0.82 {
-                    p.put(x, y, shade([252, 198, 222], (p.noise(x, y, 826) - 0.5) * 12.0));
-                } else {
-                    p.put(x, y, shade([236, 148, 188], (h - 0.5) * 34.0));
-                }
-            }
-        }
+        leaves(&mut p, [252, 204, 226], [240, 160, 196], [218, 126, 170], 824, 14);
     }
     // jungle log side (mossy bark)
     {
@@ -904,35 +906,15 @@ pub fn build_atlas() -> Vec<u8> {
             }
         }
     }
-    // jungle leaves (dense)
+    // jungle leaves (dense, darker)
     {
         let mut p = Painter { buf: &mut buf, tile: t::JUNGLE_LEAVES };
-        for y in 0..TILE {
-            for x in 0..TILE {
-                let h = p.noise(x, y, 835);
-                if p.noise(x, y, 836) < 0.13 {
-                    p.put(x, y, [0, 0, 0, 0]);
-                } else {
-                    let c = if h > 0.8 { [86, 172, 62] } else { [50, 136, 44] };
-                    p.put(x, y, shade(c, (h - 0.5) * 30.0));
-                }
-            }
-        }
+        leaves(&mut p, [94, 180, 68], [56, 140, 46], [38, 108, 38], 835, 12);
     }
     // acacia (savanna) leaves
     {
         let mut p = Painter { buf: &mut buf, tile: t::ACACIA_LEAVES };
-        for y in 0..TILE {
-            for x in 0..TILE {
-                let h = p.noise(x, y, 837);
-                if p.noise(x, y, 838) < 0.2 {
-                    p.put(x, y, [0, 0, 0, 0]);
-                } else {
-                    let c = if h > 0.78 { [158, 172, 82] } else { [128, 146, 62] };
-                    p.put(x, y, shade(c, (h - 0.5) * 30.0));
-                }
-            }
-        }
+        leaves(&mut p, [164, 178, 88], [134, 152, 66], [106, 124, 52], 837, 18);
     }
     // dry grass plant
     {
