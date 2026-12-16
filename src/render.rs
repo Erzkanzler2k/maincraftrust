@@ -121,6 +121,8 @@ enum UiSlot {
     FurnaceSlot(u8),
     ChestSlot(u8),
     CreativeBlock(u8),
+    CreativeUp,
+    CreativeDown,
     TradeOffer(usize),
     CaravanOffer(usize),
     ArmorSlot(usize),
@@ -281,6 +283,16 @@ pub struct Renderer {
     meteor_day: i64,
     meteor_shower_left: u32,
     meteor_spawn_timer: f32,
+    /// creative catalog scroll offset (first visible row)
+    creative_scroll: usize,
+    /// chunk streaming scan throttle + last player chunk
+    chunk_scan_timer: f32,
+    last_chunk: Option<(i32, i32)>,
+    /// pressure plate refresh throttle
+    plate_timer: f32,
+    /// auto-perf cooldown and sustained-low-fps streak
+    auto_perf_cooldown: f32,
+    low_fps_streak: u32,
     /// skeleton arrows in flight (transient, not saved)
     arrows: Vec<mobs::Arrow>,
     right_click_pressed: bool,
@@ -1027,6 +1039,12 @@ impl Renderer {
             meteor_day: -1,
             meteor_shower_left: 0,
             meteor_spawn_timer: 0.0,
+            creative_scroll: 0,
+            chunk_scan_timer: 0.0,
+            last_chunk: None,
+            plate_timer: 0.0,
+            auto_perf_cooldown: 0.0,
+            low_fps_streak: 0,
             arrows: Vec::new(),
             right_click_pressed: false,
             break_need_hint: None,
@@ -1350,7 +1368,7 @@ impl Renderer {
                         renderer.player.flying = true;
                         renderer.player.yaw = 0.0;
                         renderer.player.pitch = -0.62;
-                        renderer.update_chunks();
+                        renderer.update_chunks(0.05);
                     }
                     "items" => {
                         let p = renderer.player.pos;
@@ -1468,6 +1486,12 @@ impl Renderer {
         self.caravan_offers.clear();
         self.meteors.clear();
         self.meteor_shower_left = 0;
+        self.creative_scroll = 0;
+        self.chunk_scan_timer = 0.0;
+        self.last_chunk = None;
+        self.plate_timer = 0.0;
+        self.auto_perf_cooldown = 2.0;
+        self.low_fps_streak = 0;
         self.debug = false;
         self.toast = None;
         self.loaded_from_save = false;
@@ -1813,6 +1837,9 @@ impl Renderer {
             }
         }
         self.inv_ui = ui;
+        if matches!(ui, InvUi::Creative) {
+            self.creative_scroll = 0;
+        }
         self.inventory_open = true;
         self.held_stack = None;
         self.craft_grid = [None; 9];
@@ -1990,9 +2017,20 @@ impl Renderer {
                 let sel = self.player.selected;
                 self.player.inv.slots[sel] = Some(ItemStack::new(b as u16, 64));
             }
+            UiSlot::CreativeUp => {
+                self.creative_scroll = self.creative_scroll.saturating_sub(4);
+            }
+            UiSlot::CreativeDown => {
+                self.creative_scroll = self.creative_scroll.saturating_add(4);
+            }
             UiSlot::InvSlot(i) => {
                 if !right {
-                    self.click_inv_slot(i);
+                    let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
+                    if shift && self.held_stack.is_none() {
+                        self.inv_quick_move(i);
+                    } else {
+                        self.click_inv_slot(i);
+                    }
                 }
             }
             UiSlot::CraftSlot(i) => self.click_craft_slot(i, right),
@@ -2008,8 +2046,22 @@ impl Renderer {
                     }
                 }
             }
-            UiSlot::ChestSlot(k) => self.click_chest_slot(k, right),
-            UiSlot::BackpackSlot(k) => self.click_backpack_slot(k, right),
+            UiSlot::ChestSlot(k) => {
+                let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
+                if shift && !right && self.held_stack.is_none() {
+                    self.chest_quick_move(k as usize);
+                } else {
+                    self.click_chest_slot(k, right);
+                }
+            }
+            UiSlot::BackpackSlot(k) => {
+                let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
+                if shift && !right && self.held_stack.is_none() {
+                    self.backpack_quick_move(k as usize);
+                } else {
+                    self.click_backpack_slot(k, right);
+                }
+            }
             UiSlot::TradeOffer(i) => self.click_trade_offer(i),
             UiSlot::CaravanOffer(i) => self.click_caravan_offer(i),
             UiSlot::ArmorSlot(k) => self.click_armor_slot(k, right),
@@ -2103,6 +2155,74 @@ impl Renderer {
         }
         self.ach_item(result.id);
         self.audio.play(Sfx::Craft, None);
+    }
+
+    /// Move a stack between the hotbar (0..9) and the 27-slot storage (9..36),
+    /// merging into matching stacks first (Shift+click).
+    fn inv_quick_move(&mut self, i: usize) {
+        if i >= items::INV_SIZE {
+            return;
+        }
+        let Some(mut st) = self.player.inv.slots[i].take() else { return };
+        let (from, to): (usize, usize) = if i < 9 { (9, 36) } else { (0, 9) };
+        let max = items::item_props(st.id).max_stack;
+        if max > 1 {
+            for j in from..to {
+                if st.count == 0 {
+                    break;
+                }
+                if let Some(s) = self.player.inv.slots[j].as_mut() {
+                    if s.id == st.id && s.dur == st.dur {
+                        let room = max.saturating_sub(s.count);
+                        let put = room.min(st.count);
+                        s.count += put;
+                        st.count -= put;
+                    }
+                }
+            }
+        }
+        if st.count > 0 {
+            for j in from..to {
+                if self.player.inv.slots[j].is_none() {
+                    self.player.inv.slots[j] = Some(st);
+                    st.count = 0;
+                    break;
+                }
+            }
+        }
+        if st.count > 0 {
+            self.player.inv.slots[i] = Some(st);
+        }
+    }
+
+    fn chest_quick_move(&mut self, k: usize) {
+        let InvUi::Chest(pos) = self.inv_ui else { return };
+        let Some(mut st) = self
+            .world
+            .chests
+            .get_mut(&pos)
+            .and_then(|c| c.slots.get_mut(k))
+            .and_then(|s| s.take())
+        else {
+            return;
+        };
+        if let Some(left) = self.player.inv.add(st) {
+            st = left;
+            if let Some(ch) = self.world.chests.get_mut(&pos) {
+                if let Some(slot) = ch.slots.get_mut(k) {
+                    *slot = Some(st);
+                }
+            }
+        }
+    }
+
+    fn backpack_quick_move(&mut self, k: usize) {
+        let Some(st) = self.player.backpack.get_mut(k).and_then(|s| s.take()) else { return };
+        if let Some(left) = self.player.inv.add(st) {
+            if let Some(slot) = self.player.backpack.get_mut(k) {
+                *slot = Some(left);
+            }
+        }
     }
 
     fn click_inv_slot(&mut self, i: usize) {
@@ -3110,6 +3230,14 @@ impl Renderer {
 
     pub fn on_scroll(&mut self, dy: f32) {
         if self.inventory_open {
+            if self.inv_ui == InvUi::Creative && dy != 0.0 {
+                let step = 3usize;
+                if dy < 0.0 {
+                    self.creative_scroll = self.creative_scroll.saturating_add(step);
+                } else {
+                    self.creative_scroll = self.creative_scroll.saturating_sub(step);
+                }
+            }
             return;
         }
         if !self.playing || dy == 0.0 {
@@ -3249,11 +3377,19 @@ impl Renderer {
             self.fps_frames = 0;
             let s = *self.audio.settings();
             if s.auto_perf && s.preset > 0 && self.fps > 1.0 && self.fps < 24.0 && self.loading.is_none() && !self.in_menu && self.playing {
-                let p = s.preset - 1;
-                self.apply_graphics_preset(p);
-                self.toast = Some((format!("AUTO PERF: {}", self.audio.settings().preset_name()), 2.0));
+                self.low_fps_streak += 1;
+                if self.low_fps_streak >= 2 && self.auto_perf_cooldown <= 0.0 {
+                    let p = s.preset - 1;
+                    self.apply_graphics_preset(p);
+                    self.auto_perf_cooldown = 6.0;
+                    self.low_fps_streak = 0;
+                    self.toast = Some((format!("AUTO PERF: {}", self.audio.settings().preset_name()), 2.0));
+                }
+            } else {
+                self.low_fps_streak = 0;
             }
         }
+        self.auto_perf_cooldown = (self.auto_perf_cooldown - dt).max(0.0);
         self.place_cooldown = (self.place_cooldown - dt).max(0.0);
         if let Some((_, t)) = &mut self.toast {
             *t -= dt;
@@ -3265,7 +3401,7 @@ impl Renderer {
         self.fade = (self.fade - dt * 1.8).max(0.0);
         if self.loading.is_some() {
             self.loading.as_mut().unwrap().timer += dt;
-            self.update_chunks();
+            self.update_chunks(dt);
             let (target, loaded, meshed) = self.chunk_progress();
             let ready = loaded >= target && meshed >= target;
             let timer = self.loading.as_ref().unwrap().timer;
@@ -3657,21 +3793,25 @@ impl Renderer {
                     mobs::try_spawn_end(world, mobs, player.pos, mob_rng);
                 }
             }
-            // pressure plates follow entity feet cells; repeaters run their delayed timers
-            let mut occupied: Vec<(i32, i32, i32)> = Vec::with_capacity(4 + self.mobs.len() + self.villagers.len());
-            occupied.push((self.player.pos.x.floor() as i32, self.player.pos.y.floor() as i32, self.player.pos.z.floor() as i32));
-            for m in &self.mobs {
-                occupied.push((m.pos.x.floor() as i32, m.pos.y.floor() as i32, m.pos.z.floor() as i32));
-            }
-            for v in &self.villagers {
-                occupied.push((v.pos.x.floor() as i32, v.pos.y.floor() as i32, v.pos.z.floor() as i32));
+            // pressure plates follow entity feet cells (throttled to ~12 Hz); repeaters run their delayed timers
+            self.plate_timer += dt;
+            if self.plate_timer >= 0.08 {
+                self.plate_timer = 0.0;
+                let mut occupied: Vec<(i32, i32, i32)> = Vec::with_capacity(4 + self.mobs.len() + self.villagers.len());
+                occupied.push((self.player.pos.x.floor() as i32, self.player.pos.y.floor() as i32, self.player.pos.z.floor() as i32));
+                for m in &self.mobs {
+                    occupied.push((m.pos.x.floor() as i32, m.pos.y.floor() as i32, m.pos.z.floor() as i32));
+                }
+                for v in &self.villagers {
+                    occupied.push((v.pos.x.floor() as i32, v.pos.y.floor() as i32, v.pos.z.floor() as i32));
+                }
+                self.world.update_pressure_plates(&occupied);
             }
             self.world.tick_observers(dt);
             let tnt_blasts = self.world.tick_tnt(dt);
             for bp in tnt_blasts {
                 self.apply_tnt_blast(bp);
             }
-            self.world.update_pressure_plates(&occupied);
             self.world.tick_redstone(dt);
             self.world.resolve_redstone_if_dirty();
             self.world.tick_water(dt);
@@ -3808,7 +3948,7 @@ impl Renderer {
             }
         }
         if self.loading.is_none() {
-            self.update_chunks();
+            self.update_chunks(dt);
         }
         self.update_epochs();
         self.update_audio(dt);
@@ -4858,43 +4998,54 @@ impl Renderer {
         self.particles.retain(|p| p.life > 0.0);
     }
 
-    fn update_chunks(&mut self) {
+    fn update_chunks(&mut self, dt: f32) {
         let pcx = self.player.pos.x.div_euclid(CHUNK_SIZE as f32) as i32;
         let pcz = self.player.pos.z.div_euclid(CHUNK_SIZE as f32) as i32;
         let r = self.render_dist;
         let keep = r + 2;
-        if self.world.chunks.len() > 64 {
-            self.world.chunks.retain(|&(cx, cz), _| (cx - pcx).abs() <= keep && (cz - pcz).abs() <= keep);
-            self.gpu_chunks.retain(|&(cx, cz), _| (cx - pcx).abs() <= keep && (cz - pcz).abs() <= keep);
-        }
+        // chunk bookkeeping (unload far chunks + scan for missing ones) is throttled:
+        // running the full grid scan + sort + retain every frame was pure overhead
+        let cur_chunk = (pcx, pcz);
+        let moved = self.last_chunk != Some(cur_chunk);
+        self.chunk_scan_timer -= dt;
+        let do_scan = moved || self.chunk_scan_timer <= 0.0;
+        if do_scan {
+            let interval = if self.loading.is_some() { 0.05 } else { 0.15 };
+            self.chunk_scan_timer = interval;
+            self.last_chunk = Some(cur_chunk);
+            if self.world.chunks.len() > 64 {
+                self.world.chunks.retain(|&(cx, cz), _| (cx - pcx).abs() <= keep && (cz - pcz).abs() <= keep);
+                self.gpu_chunks.retain(|&(cx, cz), _| (cx - pcx).abs() <= keep && (cz - pcz).abs() <= keep);
+            }
 
-        // 1) request generation of missing chunks (nearest first, bounded in-flight queue)
-        const MAX_GEN_INFLIGHT: usize = 10;
-        let mut missing: Vec<(i32, i32, i32)> = Vec::new();
-        for dz in -r..=r {
-            for dx in -r..=r {
-                if dx * dx + dz * dz > r * r + 1 {
-                    continue;
-                }
-                let (cx, cz) = (pcx + dx, pcz + dz);
-                if !self.world.chunks.contains_key(&(cx, cz)) && !self.gen_inflight.contains(&(cx, cz)) {
-                    missing.push((dx * dx + dz * dz, cx, cz));
+            // 1) request generation of missing chunks (nearest first, bounded in-flight queue)
+            const MAX_GEN_INFLIGHT: usize = 10;
+            let mut missing: Vec<(i32, i32, i32)> = Vec::new();
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dz * dz > r * r + 1 {
+                        continue;
+                    }
+                    let (cx, cz) = (pcx + dx, pcz + dz);
+                    if !self.world.chunks.contains_key(&(cx, cz)) && !self.gen_inflight.contains(&(cx, cz)) {
+                        missing.push((dx * dx + dz * dz, cx, cz));
+                    }
                 }
             }
-        }
-        missing.sort_unstable();
-        for &(_, cx, cz) in &missing {
-            if self.gen_inflight.len() >= MAX_GEN_INFLIGHT {
-                break;
+            missing.sort_unstable();
+            for &(_, cx, cz) in &missing {
+                if self.gen_inflight.len() >= MAX_GEN_INFLIGHT {
+                    break;
+                }
+                self.gen_inflight.insert((cx, cz));
+                self.pool.submit_gen(stream::GenJob {
+                    world: self.world_id,
+                    cx,
+                    cz,
+                    seed: self.world.seed,
+                    edits: self.world.edits.get(&(cx, cz)).cloned(),
+                });
             }
-            self.gen_inflight.insert((cx, cz));
-            self.pool.submit_gen(stream::GenJob {
-                world: self.world_id,
-                cx,
-                cz,
-                seed: self.world.seed,
-                edits: self.world.edits.get(&(cx, cz)).cloned(),
-            });
         }
 
         // 2) collect generated chunks (bounded per frame so uploads never spike)
@@ -5754,7 +5905,7 @@ impl Renderer {
         y += 28.0 * u;
         self.sound_slider(bx, y, bw, "MUSIC", VolumeChannel::Music, u);
         y += 34.0 * u;
-        self.hud.text_centered(w * 0.5, y, "GRAPHICS  -  POTATO MODE FOR OLD PCs", 1.15 * u, rgba(0.85, 0.90, 0.97, 0.9));
+        self.hud.text_centered(w * 0.5, y, &format!("GRAPHICS  -  {} FPS  -  POTATO MODE FOR OLD PCs", self.fps.round() as i32), 1.15 * u, rgba(0.85, 0.90, 0.97, 0.9));
         let gbh = 24.0 * u;
         y += 22.0 * u;
         let gtxt = rgba(0.92, 0.95, 1.0, 0.95);
@@ -5942,7 +6093,7 @@ impl Renderer {
         }
         // graphics: presets + live performance controls
         let gy = y + 4.0 * u;
-        self.hud.text_centered(w * 0.5, gy, "GRAPHICS  -  POTATO MODE FOR OLD PCs", 1.1 * u, rgba(0.85, 0.90, 0.97, 0.9));
+        self.hud.text_centered(w * 0.5, gy, &format!("GRAPHICS  -  {} FPS", self.fps.round() as i32), 1.1 * u, rgba(0.85, 0.90, 0.97, 0.9));
         let gbh = 19.0 * u;
         let mut grow = gy + 16.0 * u;
         let gtxt = rgba(0.92, 0.95, 1.0, 0.95);
@@ -6122,23 +6273,50 @@ impl Renderer {
     fn build_creative_ui(&mut self, w: f32, h: f32, u: f32) {
         let blocks = placeable();
         let cols = 9usize;
-        let rows = (blocks.len() + cols - 1) / cols;
+        let total_rows = (blocks.len() + cols - 1) / cols;
         let islot = 42.0 * u;
         let igap = 2.0 * u;
+        let step = islot + igap;
         let pad = 14.0 * u;
-        let pw = cols as f32 * (islot + igap) - igap + 2.0 * pad;
-        let ph = rows as f32 * (islot + igap) - igap + 26.0 * u + 2.0 * pad;
+        // keep the catalog inside the window: scrollable page of rows that always fits
+        let max_rows = (((h * 0.68) / step).floor() as usize).clamp(4, 12);
+        let vis_rows = total_rows.min(max_rows);
+        let max_scroll = total_rows.saturating_sub(vis_rows);
+        if self.creative_scroll > max_scroll {
+            self.creative_scroll = max_scroll;
+        }
+        let start_row = self.creative_scroll;
+        let pw = cols as f32 * step - igap + 2.0 * pad;
+        let ph = vis_rows as f32 * step - igap + 26.0 * u + 2.0 * pad;
         let px0 = (w - pw) * 0.5;
         let py0 = (h - ph) * 0.5;
         self.mc_panel(px0, py0, pw, ph, u);
         self.hud.text(px0 + pad, py0 + 12.0 * u, "CREATIVE INVENTORY", 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
-        for (idx, &id) in blocks.iter().enumerate() {
-            let sx = px0 + pad + (idx % cols) as f32 * (islot + igap);
-            let sy = py0 + 28.0 * u + (idx / cols) as f32 * (islot + igap);
+        if total_rows > vis_rows {
+            let bw = 54.0 * u;
+            let bh = 22.0 * u;
+            let by = py0 + 8.0 * u;
+            self.pause_mini(px0 + pw - pad - bw * 2.0 - 6.0 * u, by, bw, bh, "PREV", UiSlot::CreativeUp, u);
+            self.pause_mini(px0 + pw - pad - bw, by, bw, bh, "NEXT", UiSlot::CreativeDown, u);
+            self.hud.text(
+                px0 + pw - pad - bw * 2.0 - 12.0 * u,
+                by + 5.0 * u,
+                &format!("{}-{} / {}", start_row * cols + 1, ((start_row + vis_rows) * cols).min(blocks.len()), blocks.len()),
+                0.9 * u,
+                rgba(0.30, 0.30, 0.34, 1.0),
+            );
+        }
+        let start = start_row * cols;
+        let end = ((start_row + vis_rows) * cols).min(blocks.len());
+        for idx in start..end {
+            let id = blocks[idx];
+            let rel = idx - start;
+            let sx = px0 + pad + (rel % cols) as f32 * step;
+            let sy = py0 + 28.0 * u + (rel / cols) as f32 * step;
             self.ui_slot(sx, sy, islot, islot, u, UiSlot::CreativeBlock(id), Some(ItemStack::new(id as u16, 64)), true);
         }
         let hint = format!(
-            "CLICK A BLOCK TO PUT 64 INTO HOTBAR SLOT {}   -   N: SWITCH TO SURVIVAL   -   E / ESC: CLOSE",
+            "CLICK: 64 TO SLOT {}   -   WHEEL / PREV / NEXT: SCROLL   -   N: SURVIVAL   -   E / ESC: CLOSE",
             self.player.selected + 1
         );
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, &hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
@@ -6250,7 +6428,7 @@ impl Renderer {
             let st = self.player.inv.slots[c];
             self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
         }
-        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   E / ESC: CLOSE";
+        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   SHIFT+LMB: QUICK MOVE   -   E / ESC: CLOSE";
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
@@ -6329,7 +6507,7 @@ impl Renderer {
             let st = self.player.inv.slots[c];
             self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
         }
-        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   E / ESC: CLOSE";
+        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   SHIFT+LMB: QUICK MOVE   -   E / ESC: CLOSE";
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
@@ -6373,7 +6551,7 @@ impl Renderer {
             let st = self.player.inv.slots[c];
             self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
         }
-        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   R: SORT   -   E / ESC: CLOSE";
+        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   SHIFT+LMB: QUICK MOVE   -   R: SORT   -   E / ESC: CLOSE";
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
@@ -6423,7 +6601,7 @@ impl Renderer {
             let st = self.player.inv.slots[c];
             self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
         }
-        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   E / ESC: CLOSE";
+        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   SHIFT+LMB: QUICK MOVE   -   E / ESC: CLOSE";
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
@@ -6441,6 +6619,10 @@ impl Renderer {
         self.caravan_offers.clear();
         self.meteors.clear();
         self.meteor_shower_left = 0;
+        self.creative_scroll = 0;
+        self.chunk_scan_timer = 0.0;
+        self.last_chunk = None;
+        self.plate_timer = 0.0;
         self.arrows.clear();
         self.mobs.clear();
         self.villagers.clear();

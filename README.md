@@ -316,6 +316,22 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   дальность +0.5, прочность 600.
 - У Ancient Golem, Raider и Golem Hammer свои звуки/анимации/полоска прочности.
 
+## Полировка и оптимизация
+
+- **Креативный каталог со скроллом**: панель больше не уезжает за пределы окна — показывается
+  до 12 строк блоков (адаптивно по высоте экрана), листание колесом мыши (по 3 строки) и
+  кнопками `PREV` / `NEXT` (по 4 строки), в заголовке счётчик `1-99 / 148`.
+- **Shift+клик — быстрый перенос**: в инвентаре перекладывает стак между хотбаром и рюкзаком
+  (с доливкой в подходящие стаки), в сундуке/бочке — из сундука в инвентарь, в рюкзаке — из
+  рюкзака в инвентарь (остаток возвращается на место, ничего не теряется).
+- **Плавный авто-перф**: понижение пресета только после двух подряд низких замеров FPS (<24)
+  и с паузой 6 с между шагами — без дёрганого «прыжка» через все пресеты за секунду.
+- **Меньше нагрузки на кадр**: поиск/выгрузка чанков и `retain` по картам чанков выполняются
+  с троттлингом (каждые 0.15 с или при смене чанка игроком, 0.05 с на загрузке), вместо
+  каждого кадра; обновление нажимных плит — ~12 Гц вместо 60; занятые клетки для плит
+  собираются только в момент обновления.
+- В шапке графики в паузе и настройках теперь показывается текущий **FPS**.
+
 ## Структуры и события
 
 **Новые структуры**
@@ -1079,8 +1095,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization)
 ```
 
 ## Чего пока нет
