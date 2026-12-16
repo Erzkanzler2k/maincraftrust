@@ -3757,7 +3757,7 @@ impl Renderer {
                     self.open_inventory(InvUi::Furnace((h.block.x, h.block.y, h.block.z)));
                     self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
                     rclick_used = true;
-                } else if h.id == CHEST {
+                } else if h.id == CHEST || h.id == BARREL {
                     self.open_inventory(InvUi::Chest((h.block.x, h.block.y, h.block.z)));
                     self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
                     rclick_used = true;
@@ -3955,8 +3955,8 @@ impl Renderer {
                                 };
                                 self.world.set_component_facing(target.x, target.y, target.z, dir_idx);
                             }
-                            if sel == CHEST {
-                                // a player-placed chest starts empty (do not roll generated loot for it)
+                            if sel == CHEST || sel == BARREL {
+                                // player-placed chests/barrels start empty (no generated chest loot)
                                 self.world.chests.insert((target.x, target.y, target.z), items::ChestState::default());
                             }
                             let pc = Vec3::new(target.x as f32 + 0.5, target.y as f32 + 0.5, target.z as f32 + 0.5);
@@ -3984,7 +3984,7 @@ impl Renderer {
                 }
             }
         }
-        if id == CHEST {
+        if id == CHEST || id == BARREL {
             // drop the stored contents; an unopened village chest still yields its rolled loot
             let state = self.world.chests.remove(&(pos.x, pos.y, pos.z))
                 .unwrap_or_else(|| self.generated_chest_loot_at((pos.x, pos.y, pos.z)));
@@ -6312,7 +6312,7 @@ fn slot_interact(held: &mut Option<ItemStack>, slot: &mut Option<ItemStack>, rig
 
 /// Stations (chests, furnaces, crafting tables) only stand on the solid top face of a block.
 fn placement_supported(block: u8, hit_id: u8, hit_normal: IVec3) -> bool {
-    if !matches!(block, CHEST | FURNACE | CRAFTING_TABLE) {
+    if !matches!(block, CHEST | BARREL | FURNACE | CRAFTING_TABLE) {
         return true;
     }
     let support = def(hit_id);

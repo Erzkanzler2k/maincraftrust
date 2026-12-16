@@ -156,6 +156,13 @@ pub const PRISMARINE: u8 = 114;
 pub const SEA_LANTERN: u8 = 115;
 pub const COPPER_ORE: u8 = 116;
 pub const ROPE_LADDER: u8 = 117;
+pub const OAK_STAIRS: u8 = 118;
+pub const OAK_SLAB: u8 = 119;
+pub const OAK_FENCE: u8 = 120;
+pub const OAK_TRAPDOOR: u8 = 121;
+pub const GLASS_PANE: u8 = 122;
+pub const BARREL: u8 = 123;
+pub const TABLE: u8 = 124;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -182,7 +189,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 118;
+pub const BLOCK_COUNT: usize = 125;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -341,6 +348,13 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: SEA_LANTERN, ..cube("Sea Lantern", t::SEA_LANTERN, t::SEA_LANTERN, t::SEA_LANTERN, true, 0.3) },    // 115
     BlockDef { drop: COPPER_ORE, ..cube("Copper Ore", t::COPPER_ORE, t::COPPER_ORE, t::COPPER_ORE, true, 2.2) },           // 116
     plant("Rope Ladder", t::ROPE_LADDER, ROPE_LADDER),                                                                    // 117
+    BlockDef { drop: OAK_STAIRS, ..cube("Oak Stairs", t::OAK_STAIRS, t::PLANKS, t::OAK_STAIRS, true, 1.0) },          // 118
+    BlockDef { drop: OAK_SLAB, ..cube("Oak Slab", t::OAK_SLAB, t::OAK_SLAB, t::OAK_SLAB, true, 0.8) },                    // 119
+    BlockDef { drop: OAK_FENCE, ..cube("Oak Fence", t::OAK_FENCE, t::OAK_FENCE, t::OAK_FENCE, true, 0.6) },               // 120
+    BlockDef { drop: OAK_TRAPDOOR, ..cube("Oak Trapdoor", t::OAK_TRAPDOOR, t::OAK_TRAPDOOR, t::OAK_TRAPDOOR, true, 0.7) },// 121
+    BlockDef { drop: GLASS_PANE, ..cube("Glass Pane", t::GLASS_PANE, t::GLASS_PANE, t::GLASS_PANE, false, 0.3) },          // 122
+    BlockDef { drop: BARREL, ..cube("Barrel", t::BARREL, t::BARREL, t::BARREL, true, 0.9) },                              // 123
+    BlockDef { drop: TABLE, ..cube("Table", t::TABLE, t::PLANKS, t::TABLE, true, 0.8) },                              // 124
 ];
 
 #[inline]

@@ -205,6 +205,13 @@ pub mod t {
     pub const LANTERN: u8 = 232;
     pub const ROPE_LADDER: u8 = 233;
     pub const BACKPACK: u8 = 234;
+    pub const OAK_STAIRS: u8 = 235;
+    pub const OAK_SLAB: u8 = 236;
+    pub const OAK_FENCE: u8 = 237;
+    pub const OAK_TRAPDOOR: u8 = 238;
+    pub const GLASS_PANE: u8 = 239;
+    pub const BARREL: u8 = 240;
+    pub const TABLE: u8 = 241;
 }
 
 pub type Rgba = [u8; 4];
@@ -2668,6 +2675,83 @@ pub fn build_atlas() -> Vec<u8> {
             }
         }
         for y in 4..=8 { p.put(7, y, [116, 80, 42, 255]); p.put(8, y, [116, 80, 42, 255]); }
+    }
+    // 235 oak stairs: planks with a stepped shadow
+    for (tile, kind) in [(t::OAK_STAIRS, 0u8), (t::OAK_SLAB, 1), (t::OAK_TRAPDOOR, 2)] {
+        let mut p = Painter { buf: &mut buf, tile };
+        p.clear();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let line = y % 4 == 0 || (x + (y / 4) * 3) % 8 == 0;
+                let plank = if line { [118, 86, 48] } else { [170, 132, 78] };
+                let c = match kind {
+                    0 => if y < 5 { [196, 156, 94] } else if x + y < 10 { [118, 86, 48] } else { plank },
+                    1 => if y >= 8 { [118, 86, 48] } else if y == 0 { [196, 156, 94] } else { plank },
+                    _ => if x < 2 || y < 2 || x > 13 || y > 13 || x == 7 || y == 7 { [118, 86, 48] } else { plank },
+                };
+                p.put(x, y, [c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+    // 237 fence: posts and rails
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::OAK_FENCE };
+        p.clear();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let post = (2..=5).contains(&x) || (10..=13).contains(&x);
+                let rail = (3..=4).contains(&y) || (11..=12).contains(&y);
+                if post || rail {
+                    let c = if post && x % 3 == 0 { [118, 86, 48, 255] } else { [170, 132, 78, 255] };
+                    p.put(x, y, c);
+                }
+            }
+        }
+    }
+    // 239 glass pane: transparent centre with pale frame
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::GLASS_PANE };
+        p.clear();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                if x < 2 || y < 2 || x > 13 || y > 13 {
+                    p.put(x, y, [214, 236, 244, 220]);
+                } else if (x + y) % 9 == 0 {
+                    p.put(x, y, [222, 242, 250, 90]);
+                }
+            }
+        }
+    }
+    // 240 barrel: vertical staves with iron hoops
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BARREL };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let hoop = y == 2 || y == 3 || y == 12 || y == 13;
+                let stave = x % 4 == 0;
+                let c = if hoop { [92, 94, 102] } else if stave { [102, 72, 42] } else { [148, 108, 64] };
+                p.put(x, y, [c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+    // 241 table: tabletop with legs
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::TABLE };
+        p.clear();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let top = y < 5;
+                let leg = (y >= 5) && ((2..=4).contains(&x) || (11..=13).contains(&x));
+                if top {
+                    let c = if y == 0 { [198, 158, 96, 255] } else if y == 4 { [118, 86, 48, 255] } else { [170, 132, 78, 255] };
+                    p.put(x, y, c);
+                } else if leg {
+                    p.put(x, y, [132, 98, 54, 255]);
+                } else {
+                    p.put(x, y, [0, 0, 0, 0]);
+                }
+            }
+        }
     }
     // ---- player skin (120..125), default Steve colours; repainted live by the character editor ----
     paint_player_tiles(&mut buf, &SkinColors::default());

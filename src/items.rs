@@ -304,6 +304,8 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
+        OAK_STAIRS | OAK_SLAB | OAK_FENCE | OAK_TRAPDOOR | BARREL | TABLE => (Some(ToolKind::Axe), None),
+        GLASS_PANE => (Some(ToolKind::Pickaxe), None),
         GRASS | DIRT | SAND | RED_SAND | GRAVEL | SNOW | PODZOL | SAVANNA_GRASS | SANDSTONE | MUD => (Some(ToolKind::Shovel), None),
         _ => (None, None),
     }
@@ -883,6 +885,26 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(ITEM_BACKPACK, 1),
             pattern: &["PPP", "PCP", "PPP"],
             key: key(vec![('P', Item(plank)), ('C', Item(CHEST as u16))]),
+        });
+        // furniture and building blocks
+        v.push(Recipe { result: ItemStack::new(OAK_STAIRS as u16, 4), pattern: &["P  ", "PP ", "PPP"], key: key(vec![('P', Item(plank))]) });
+        v.push(Recipe { result: ItemStack::new(OAK_SLAB as u16, 6), pattern: &["PPP"], key: key(vec![('P', Item(plank))]) });
+        v.push(Recipe {
+            result: ItemStack::new(OAK_FENCE as u16, 3),
+            pattern: &["PSP", "PSP"],
+            key: key(vec![('P', Item(plank)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe { result: ItemStack::new(OAK_TRAPDOOR as u16, 2), pattern: &["PPP", "PPP"], key: key(vec![('P', Item(plank))]) });
+        v.push(Recipe { result: ItemStack::new(GLASS_PANE as u16, 16), pattern: &["GGG", "GGG"], key: key(vec![('G', Item(GLASS as u16))]) });
+        v.push(Recipe {
+            result: ItemStack::new(BARREL as u16, 1),
+            pattern: &["PPP", "P P", "PPP"],
+            key: key(vec![('P', Item(plank))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(TABLE as u16, 1),
+            pattern: &["PPP", " S ", "S S"],
+            key: key(vec![('P', Item(plank)), ('S', Item(ITEM_STICK))]),
         });
         crate::mods::append_recipes(&mut v);
         v
@@ -1937,6 +1959,35 @@ mod tests {
         assert!(ids.windows(2).all(|w| w[0] <= w[1]), "sorted ids: {ids:?}");
         assert_eq!(inv.slots.iter().flatten().map(|s| s.count as u32).sum::<u32>(), 126);
         assert!(inv.slots[5..].iter().all(|s| s.is_none()), "stacks compacted at the front");
+    }
+
+
+    #[test]
+    fn furniture_blocks_recipes_props_and_barrel_storage() {
+        let planks = OAK_PLANKS as u16;
+        let p3 = |cells: &[(usize, usize, u16)]| grid_from(3, cells);
+        let stairs = p3(&[(0,0,planks),(0,1,planks),(1,1,planks),(0,2,planks),(1,2,planks),(2,2,planks)]);
+        assert_eq!(result_of(&stairs, 3).unwrap().count, 4);
+        let slab = p3(&[(0,0,planks),(1,0,planks),(2,0,planks)]);
+        let sres = result_of(&slab, 3).unwrap();
+        assert_eq!((sres.id, sres.count), (OAK_SLAB as u16, 6));
+        let fence = p3(&[(0,0,planks),(1,0,ITEM_STICK),(2,0,planks),(0,1,planks),(1,1,ITEM_STICK),(2,1,planks)]);
+        assert_eq!(result_of(&fence, 3).unwrap().id, OAK_FENCE as u16);
+        let trap = p3(&[(0,0,planks),(1,0,planks),(2,0,planks),(0,1,planks),(1,1,planks),(2,1,planks)]);
+        assert_eq!(result_of(&trap, 3).unwrap().id, OAK_TRAPDOOR as u16);
+        let pane = p3(&[(0,0,GLASS as u16),(1,0,GLASS as u16),(2,0,GLASS as u16),(0,1,GLASS as u16),(1,1,GLASS as u16),(2,1,GLASS as u16)]);
+        let pres = result_of(&pane, 3).unwrap();
+        assert_eq!((pres.id, pres.count), (GLASS_PANE as u16, 16));
+        let barrel = p3(&[(0,0,planks),(1,0,planks),(2,0,planks),(0,1,planks),(2,1,planks),(0,2,planks),(1,2,planks),(2,2,planks)]);
+        assert_eq!(result_of(&barrel, 3).unwrap().id, BARREL as u16);
+        let table = p3(&[(0,0,planks),(1,0,planks),(2,0,planks),(1,1,ITEM_STICK),(0,2,ITEM_STICK),(2,2,ITEM_STICK)]);
+        assert_eq!(result_of(&table, 3).unwrap().id, TABLE as u16);
+        for b in [OAK_STAIRS, OAK_SLAB, OAK_FENCE, OAK_TRAPDOOR, GLASS_PANE, BARREL, TABLE] {
+            let p = item_props(b as u16);
+            assert_ne!(p.name, "UNKNOWN");
+            assert_eq!(block_of_item(b as u16), Some(b));
+            assert_eq!(block_drop(b).map(|s| s.id), Some(b as u16));
+        }
     }
 
 }

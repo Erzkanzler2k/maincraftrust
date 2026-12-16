@@ -13,8 +13,8 @@ use crate::items::{self, Ingredient, ItemProps, ItemStack, Recipe};
 use crate::noise::Rng;
 
 pub const MOD_ITEM_BASE: u16 = 400;
-pub const MOD_TILE_BASE: u8 = 235;
-pub const MAX_MOD_ITEMS: usize = 21;
+pub const MOD_TILE_BASE: u8 = 242;
+pub const MAX_MOD_ITEMS: usize = 14;
 const STATE_FILE: &str = "state.txt";
 
 #[derive(Clone, Debug)]
@@ -336,7 +336,7 @@ pub fn load_from_dir(dir: &str) {
                 continue;
             }
             if st.items.len() >= MAX_MOD_ITEMS {
-                errors.push("too many mod items (max 21)".to_string());
+                errors.push("too many mod items (max 14)".to_string());
                 break;
             }
             let tile = MOD_TILE_BASE + st.items.len() as u8;
