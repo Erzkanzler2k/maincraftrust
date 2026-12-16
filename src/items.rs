@@ -27,6 +27,21 @@ pub const ITEM_WATER_BUCKET: u16 = 243;
 pub const ITEM_LAVA_BUCKET: u16 = 244;
 pub const ITEM_BOW: u16 = 245;
 pub const ITEM_ARROW: u16 = 246;
+pub const ITEM_RAW_COPPER: u16 = 247;
+pub const ITEM_COPPER_INGOT: u16 = 248;
+pub const ITEM_SPEAR: u16 = 249;
+/// extended tool ids (copper tier 4, obsidian tier 5)
+pub const TOOL_EXT_BASE: u16 = 262;
+pub const ITEM_HAMMER: u16 = 270;
+pub const ITEM_SHIELD: u16 = 271;
+pub const ITEM_COMPASS: u16 = 272;
+pub const ITEM_CLOCK: u16 = 273;
+pub const ITEM_LANTERN: u16 = 274;
+pub const ITEM_BACKPACK: u16 = 275;
+pub const SPEAR_DURABILITY: u16 = 180;
+pub const HAMMER_DURABILITY: u16 = 320;
+pub const SHIELD_DURABILITY: u16 = 336;
+pub const LANTERN_LIGHT_RADIUS: f32 = 13.0;
 /// armor ids: ARMOR_ITEM_BASE + tier * 4 + kind (0 helmet, 1 chestplate, 2 leggings, 3 boots)
 pub const ARMOR_ITEM_BASE: u16 = 250;
 
@@ -78,9 +93,20 @@ pub fn armor_durability(tier: u8, kind: u8) -> u16 {
 pub const TOOL_ITEM_BASE: u16 = 210;
 pub const FOOD_ITEM_BASE: u16 = 230;
 
-pub const TIER_NAMES: [&str; 4] = ["WOODEN", "STONE", "IRON", "DIAMOND"];
-pub const TIER_SPEED: [f32; 4] = [2.0, 4.0, 6.0, 8.0];
-pub const TIER_DURABILITY: [u32; 4] = [60, 132, 251, 1561];
+pub const TIER_NAMES: [&str; 6] = ["WOODEN", "STONE", "IRON", "DIAMOND", "COPPER", "OBSIDIAN"];
+pub const TIER_SPEED: [f32; 6] = [2.0, 4.0, 6.0, 8.0, 5.0, 10.0];
+pub const TIER_DURABILITY: [u32; 6] = [60, 132, 251, 1561, 190, 2200];
+
+/// Mining progress rank: copper sits between stone and iron for tool requirements.
+pub fn tier_rank(tier: u8) -> u8 {
+    match tier {
+        4 => 2, // copper
+        2 => 3, // iron
+        3 => 4, // diamond
+        5 => 5, // obsidian
+        other => other,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ToolKind {
@@ -110,7 +136,11 @@ impl ToolKind {
 }
 
 pub fn tool_item(tier: u8, kind: ToolKind) -> u16 {
-    TOOL_ITEM_BASE + tier as u16 * 4 + kind as u16
+    if tier < 4 {
+        TOOL_ITEM_BASE + tier as u16 * 4 + kind as u16
+    } else {
+        TOOL_EXT_BASE + (tier.min(5) as u16 - 4) * 4 + kind as u16
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -129,6 +159,12 @@ impl ItemStack {
             armor_durability(tier, kind)
         } else if id == ITEM_BOW {
             BOW_DURABILITY
+        } else if id == ITEM_SPEAR {
+            SPEAR_DURABILITY
+        } else if id == ITEM_HAMMER {
+            HAMMER_DURABILITY
+        } else if id == ITEM_SHIELD {
+            SHIELD_DURABILITY
         } else {
             0
         };
@@ -153,8 +189,21 @@ pub fn tool_info(id: u16) -> Option<(ToolKind, u8)> {
     if (TOOL_ITEM_BASE..TOOL_ITEM_BASE + 16).contains(&id) {
         let k = (id - TOOL_ITEM_BASE) as u8;
         Some((ToolKind::from_u8(k % 4), k / 4))
+    } else if (TOOL_EXT_BASE..TOOL_EXT_BASE + 8).contains(&id) {
+        let k = (id - TOOL_EXT_BASE) as u8;
+        Some((ToolKind::from_u8(k % 4), 4 + k / 4))
     } else {
         None
+    }
+}
+
+pub fn tool_tile(tier: u8, kind: ToolKind) -> u8 {
+    if tier < 4 {
+        t::TOOL_BASE + tier * 4 + kind as u8
+    } else if tier == 4 {
+        t::COPPER_TOOL_BASE + kind as u8
+    } else {
+        t::OBSIDIAN_TOOL_BASE + kind as u8
     }
 }
 
@@ -163,14 +212,17 @@ pub fn item_props(id: u16) -> ItemProps {
         let d = def(id as u8);
         return ItemProps { name: d.name, tile: d.top, max_stack: 64, tool: None, food: None };
     }
+    if let Some(p) = crate::mods::mod_item_props(id) {
+        return p;
+    }
     if let Some((kind, tier)) = tool_info(id) {
         let name = match kind {
-            ToolKind::Pickaxe => ["WOODEN PICKAXE", "STONE PICKAXE", "IRON PICKAXE", "DIAMOND PICKAXE"][tier as usize],
-            ToolKind::Axe => ["WOODEN AXE", "STONE AXE", "IRON AXE", "DIAMOND AXE"][tier as usize],
-            ToolKind::Shovel => ["WOODEN SHOVEL", "STONE SHOVEL", "IRON SHOVEL", "DIAMOND SHOVEL"][tier as usize],
-            ToolKind::Sword => ["WOODEN SWORD", "STONE SWORD", "IRON SWORD", "DIAMOND SWORD"][tier as usize],
+            ToolKind::Pickaxe => ["WOODEN PICKAXE", "STONE PICKAXE", "IRON PICKAXE", "DIAMOND PICKAXE", "COPPER PICKAXE", "OBSIDIAN PICKAXE"][tier as usize],
+            ToolKind::Axe => ["WOODEN AXE", "STONE AXE", "IRON AXE", "DIAMOND AXE", "COPPER AXE", "OBSIDIAN AXE"][tier as usize],
+            ToolKind::Shovel => ["WOODEN SHOVEL", "STONE SHOVEL", "IRON SHOVEL", "DIAMOND SHOVEL", "COPPER SHOVEL", "OBSIDIAN SHOVEL"][tier as usize],
+            ToolKind::Sword => ["WOODEN SWORD", "STONE SWORD", "IRON SWORD", "DIAMOND SWORD", "COPPER SWORD", "OBSIDIAN SWORD"][tier as usize],
         };
-        return ItemProps { name, tile: t::TOOL_BASE + tier * 4 + kind as u8, max_stack: 1, tool: Some((kind, tier)), food: None };
+        return ItemProps { name, tile: tool_tile(tier, kind), max_stack: 1, tool: Some((kind, tier)), food: None };
     }
     if (FOOD_ITEM_BASE..FOOD_ITEM_BASE + 7).contains(&id) {
         let idx = (id - FOOD_ITEM_BASE) as usize;
@@ -214,6 +266,15 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_BUCKET => ItemProps { name: "BUCKET", tile: t::BUCKET, max_stack: 1, tool: None, food: None },
         ITEM_WATER_BUCKET => ItemProps { name: "WATER BUCKET", tile: t::WATER_BUCKET, max_stack: 1, tool: None, food: None },
         ITEM_LAVA_BUCKET => ItemProps { name: "LAVA BUCKET", tile: t::LAVA_BUCKET, max_stack: 1, tool: None, food: None },
+        ITEM_RAW_COPPER => ItemProps { name: "RAW COPPER", tile: t::RAW_COPPER, max_stack: 64, tool: None, food: None },
+        ITEM_COPPER_INGOT => ItemProps { name: "COPPER INGOT", tile: t::COPPER_INGOT, max_stack: 64, tool: None, food: None },
+        ITEM_SPEAR => ItemProps { name: "SPEAR", tile: t::SPEAR, max_stack: 1, tool: None, food: None },
+        ITEM_HAMMER => ItemProps { name: "HAMMER", tile: t::HAMMER, max_stack: 1, tool: None, food: None },
+        ITEM_SHIELD => ItemProps { name: "SHIELD", tile: t::SHIELD, max_stack: 1, tool: None, food: None },
+        ITEM_COMPASS => ItemProps { name: "COMPASS", tile: t::COMPASS, max_stack: 1, tool: None, food: None },
+        ITEM_CLOCK => ItemProps { name: "CLOCK", tile: t::CLOCK, max_stack: 1, tool: None, food: None },
+        ITEM_LANTERN => ItemProps { name: "LANTERN", tile: t::LANTERN, max_stack: 1, tool: None, food: None },
+        ITEM_BACKPACK => ItemProps { name: "BACKPACK", tile: t::BACKPACK, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -235,7 +296,7 @@ pub fn block_of_item(id: u16) -> Option<u8> {
 pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
     match block {
         STONE | COBBLE | MOSSY_COBBLE | BRICKS | STONE_BRICKS | FURNACE | COAL_ORE | SPAWNER => (Some(ToolKind::Pickaxe), Some(0)),
-        IRON_ORE | GOLD_ORE => (Some(ToolKind::Pickaxe), Some(1)),
+        IRON_ORE | GOLD_ORE | COPPER_ORE => (Some(ToolKind::Pickaxe), Some(1)),
         DIAMOND_ORE | REDSTONE_ORE => (Some(ToolKind::Pickaxe), Some(2)),
         NETHER_QUARTZ_ORE => (Some(ToolKind::Pickaxe), Some(0)),
         NETHER_BRICK => (Some(ToolKind::Pickaxe), Some(0)),
@@ -269,7 +330,7 @@ pub fn break_time(block: u8, held: Option<ItemStack>) -> Option<f32> {
     match kind {
         Some(ToolKind::Pickaxe) => match min_tier {
             Some(req) => match tool {
-                Some((ToolKind::Pickaxe, t)) if t >= req => Some(base / TIER_SPEED[t as usize]),
+                Some((ToolKind::Pickaxe, t)) if tier_rank(t) >= tier_rank(req) => Some(base / TIER_SPEED[t as usize]),
                 _ => None,
             },
             None => match tool {
@@ -290,10 +351,66 @@ pub fn break_time(block: u8, held: Option<ItemStack>) -> Option<f32> {
 }
 
 pub fn attack_damage(held: Option<ItemStack>) -> f32 {
-    match held.and_then(|s| tool_info(s.id)) {
-        Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5][t as usize],
-        Some((_, t)) => [3.0, 3.5, 4.0, 4.5][t as usize],
-        None => 2.0,
+    match held.map(|s| s.id) {
+        Some(ITEM_SPEAR) => 6.0,
+        Some(ITEM_HAMMER) => 7.5,
+        _ => match held.and_then(|s| tool_info(s.id)) {
+            Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
+            Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
+            None => 2.0,
+        },
+    }
+}
+
+/// Melee swing cooldown (seconds) for the held item.
+pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
+    match held.map(|s| s.id) {
+        Some(ITEM_HAMMER) => 0.78,
+        Some(ITEM_SPEAR) => 0.55,
+        _ => 0.42,
+    }
+}
+
+/// Extra melee reach in blocks granted by the held weapon (spear pokes further).
+pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
+    match held.map(|s| s.id) {
+        Some(ITEM_SPEAR) => 1.5,
+        _ => 0.0,
+    }
+}
+
+/// True for tools/weapons that can wear out on use.
+pub fn is_durable_held(id: u16) -> bool {
+    tool_info(id).is_some() || matches!(id, ITEM_SPEAR | ITEM_HAMMER)
+}
+
+/// 8-way compass label for a direction vector (Minecraft convention: -Z is north, +X is east).
+pub fn compass_direction(dx: f32, dz: f32) -> &'static str {
+    if dx.abs() < 1e-4 && dz.abs() < 1e-4 {
+        return "HERE";
+    }
+    let mut ang = dx.atan2(-dz).to_degrees();
+    if ang < 0.0 {
+        ang += 360.0;
+    }
+    let idx = (((ang + 22.5) / 45.0).floor() as i32).rem_euclid(8) as usize;
+    ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][idx]
+}
+
+/// "DAY 3 07:30" style clock label from world time.
+pub fn clock_label(time: f64, day_len: f64) -> String {
+    let day = (time / day_len).floor() as i64;
+    let hours = (time.rem_euclid(day_len) / day_len) * 24.0;
+    format!("DAY {}  {:02}:{:02}", day, hours as i32, (hours.fract() * 60.0) as i32)
+}
+
+/// Wear one point of durability off the held stack, returning true if it broke.
+pub fn wear_held(stack: &mut ItemStack) -> bool {
+    if stack.dur > 0 {
+        stack.dur -= 1;
+        stack.dur == 0
+    } else {
+        false
     }
 }
 
@@ -301,6 +418,7 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
     match block {
         COAL_ORE => Some(ItemStack::new(ITEM_COAL, 1)),
         IRON_ORE => Some(ItemStack::new(ITEM_RAW_IRON, 1)),
+        COPPER_ORE => Some(ItemStack::new(ITEM_RAW_COPPER, 1)),
         GOLD_ORE => Some(ItemStack::new(ITEM_RAW_GOLD, 1)),
         DIAMOND_ORE => Some(ItemStack::new(ITEM_DIAMOND, 1)),
         REDSTONE_ORE => Some(ItemStack::new(ITEM_REDSTONE_DUST, 3)),
@@ -326,7 +444,7 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
 
 pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
     let n = 1 + rng.int(2) as u8;
-    match kind {
+    let mut out = match kind {
         MobKind::Pig => vec![ItemStack::new(FOOD_ITEM_BASE, n)],
         MobKind::Cow => vec![ItemStack::new(FOOD_ITEM_BASE + 2, n)],
         MobKind::Sheep => vec![ItemStack::new(FOOD_ITEM_BASE + 4, n), ItemStack::new(WOOL_WHITE as u16, 1)],
@@ -337,7 +455,11 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::WitherSkeleton => vec![ItemStack::new(ITEM_BONE, n), ItemStack::new(ITEM_COAL, 1)],
         MobKind::IronGolem => vec![ItemStack::new(ITEM_IRON_INGOT, 1 + rng.int(2) as u8)],
         MobKind::Creeper | MobKind::Bat | MobKind::Wolf | MobKind::Horse => vec![],
-    }
+    };
+    let target = kind.name().to_ascii_lowercase().replace(' ', "_");
+    out.extend(crate::mods::roll_loot(&target, rng));
+    out.extend(crate::mods::roll_loot("all_mobs", rng));
+    out
 }
 
 // ---- inventory ----
@@ -460,6 +582,11 @@ impl Inventory {
 
     pub fn is_empty(&self) -> bool {
         self.slots.iter().all(|s| s.is_none()) && self.armor.iter().all(|s| s.is_none())
+    }
+
+    /// Index of the first working shield carried in the inventory.
+    pub fn shield_slot(&self) -> Option<usize> {
+        self.slots.iter().position(|s| s.map_or(false, |st| st.id == ITEM_SHIELD && st.dur > 0))
     }
 
     pub fn write(&self, out: &mut Vec<u8>) {
@@ -669,6 +796,54 @@ pub fn recipes() -> &'static [Recipe] {
                 key: key(m),
             });
         }
+        // copper (tier 4) and obsidian (tier 5) tool sets
+        for (mat, tier) in [(ITEM_COPPER_INGOT, 4u8), (OBSIDIAN as u16, 5u8)] {
+            let m = vec![('M', Item(mat)), ('S', Item(ITEM_STICK))];
+            v.push(Recipe { result: ItemStack::new(tool_item(tier, ToolKind::Pickaxe), 1), pattern: &["MMM", " S ", " S "], key: key(m.clone()) });
+            v.push(Recipe { result: ItemStack::new(tool_item(tier, ToolKind::Axe), 1), pattern: &["MM", "MS", " S"], key: key(m.clone()) });
+            v.push(Recipe { result: ItemStack::new(tool_item(tier, ToolKind::Shovel), 1), pattern: &["M", "S", "S"], key: key(m.clone()) });
+            v.push(Recipe { result: ItemStack::new(tool_item(tier, ToolKind::Sword), 1), pattern: &["M", "M", "S"], key: key(m) });
+        }
+        // spear: iron head over two sticks; hammer: 3 iron + 2 sticks
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_SPEAR, 1),
+            pattern: &["  I", " S ", "S  "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_HAMMER, 1),
+            pattern: &["III", "SSS", " S "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STICK))]),
+        });
+        // shield: iron core framed with planks
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_SHIELD, 1),
+            pattern: &["PIP", "PPP", " P "],
+            key: key(vec![('P', Item(plank)), ('I', Item(ITEM_IRON_INGOT))]),
+        });
+        // compass: iron + redstone; clock: gold + redstone; lantern: iron + torch
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_COMPASS, 1),
+            pattern: &[" I ", "IRI", " I "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_CLOCK, 1),
+            pattern: &[" G ", "GRG", " G "],
+            key: key(vec![('G', Item(ITEM_GOLD_INGOT)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_LANTERN, 1),
+            pattern: &[" I ", "ITI", " I "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('T', Item(TORCH as u16))]),
+        });
+        // rope ladder: string lattice -> 4 placeable rope ladders
+        v.push(Recipe {
+            result: ItemStack::new(ROPE_LADDER as u16, 4),
+            pattern: &[" S ", "SSS", " S "],
+            key: key(vec![('S', Item(ITEM_STRING))]),
+        });
+        crate::mods::append_recipes(&mut v);
         v
     })
 }
@@ -757,6 +932,7 @@ pub fn smelt_result(id: u16) -> Option<u16> {
     match id {
         x if x == ITEM_RAW_IRON => Some(ITEM_IRON_INGOT),
         x if x == ITEM_RAW_GOLD => Some(ITEM_GOLD_INGOT),
+        x if x == ITEM_RAW_COPPER => Some(ITEM_COPPER_INGOT),
         x if x == SAND as u16 => Some(GLASS as u16),
         x if x == COBBLE as u16 => Some(STONE as u16),
         x if x == FOOD_ITEM_BASE => Some(FOOD_ITEM_BASE + 1),
@@ -916,6 +1092,7 @@ pub fn village_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
     if rng.f32() < 0.3 { put(&mut rng, &mut chest, FOOD_ITEM_BASE, 1, 3); } // raw porkchop
     if rng.f32() < 0.25 { put(&mut rng, &mut chest, tool_item(2, ToolKind::Pickaxe), 1, 1); }
     if rng.f32() < 0.2 { put(&mut rng, &mut chest, ITEM_DIAMOND, 1, 1); }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count, st.count); }
     chest
 }
 
@@ -950,6 +1127,7 @@ pub fn underground_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
     if rng.f32() < 0.25 { put(&mut rng, &mut chest, tool_item(2, ToolKind::Sword), 1, 1); }
     if rng.f32() < 0.35 { put(&mut rng, &mut chest, ITEM_DIAMOND, 1, 2); }
     if rng.f32() < 0.2 { put(&mut rng, &mut chest, GOLD_BLOCK as u16, 1, 2); }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count, st.count); }
     chest
 }
 
@@ -979,6 +1157,7 @@ pub fn treasure_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
     if rng.f32() < 0.5 { put(&mut rng, &mut chest, ITEM_BONE, 1, 3); }
     if rng.f32() < 0.35 { put(&mut rng, &mut chest, ITEM_RAW_GOLD, 1, 4); }
     if rng.f32() < 0.25 { put(&mut rng, &mut chest, GOLD_BLOCK as u16, 1, 2); }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count, st.count); }
     chest
 }
 
@@ -1604,6 +1783,88 @@ mod tests {
         }
         assert_eq!(item_props(GEODE_SHELL as u16).name, "Geode Shell");
         assert_eq!(item_props(AMETHYST_BLOCK as u16).name, "Block of Amethyst");
+    }
+
+
+    #[test]
+    fn copper_obsidian_tools_weapons_utilities_and_recipes() {
+        // copper ore -> raw copper -> ingot -> copper tools; obsidian tools are tier 5
+        assert_eq!(block_drop(COPPER_ORE).map(|s| s.id), Some(ITEM_RAW_COPPER));
+        assert_eq!(smelt_result(ITEM_RAW_COPPER), Some(ITEM_COPPER_INGOT));
+        assert!(break_time(COPPER_ORE, Some(ItemStack::new(tool_item(1, ToolKind::Pickaxe), 1))).is_some());
+        assert!(break_time(COPPER_ORE, Some(ItemStack::new(tool_item(0, ToolKind::Pickaxe), 1))).is_none());
+        for (tier, name, dur) in [(4u8, "COPPER", 190u16), (5u8, "OBSIDIAN", 2200u16)] {
+            for (kind, label) in [
+                (ToolKind::Pickaxe, "PICKAXE"),
+                (ToolKind::Axe, "AXE"),
+                (ToolKind::Shovel, "SHOVEL"),
+                (ToolKind::Sword, "SWORD"),
+            ] {
+                let id = tool_item(tier, kind);
+                assert_eq!(tool_info(id), Some((kind, tier)));
+                assert_eq!(item_props(id).name, format!("{} {}", name, label).leak());
+                assert_eq!(ItemStack::new(id, 1).dur, dur);
+            }
+        }
+        // copper cannot mine diamond ore / obsidian; obsidian can; diamond still mines obsidian
+        let copper_pick = Some(ItemStack::new(tool_item(4, ToolKind::Pickaxe), 1));
+        let iron_pick = Some(ItemStack::new(tool_item(2, ToolKind::Pickaxe), 1));
+        let dia_pick = Some(ItemStack::new(tool_item(3, ToolKind::Pickaxe), 1));
+        let obby_pick = Some(ItemStack::new(tool_item(5, ToolKind::Pickaxe), 1));
+        assert!(break_time(IRON_ORE, copper_pick).is_some());
+        assert!(break_time(DIAMOND_ORE, copper_pick).is_none());
+        assert!(break_time(DIAMOND_ORE, iron_pick).is_some());
+        assert!(break_time(OBSIDIAN, copper_pick).is_none());
+        assert!(break_time(OBSIDIAN, dia_pick).is_some());
+        assert!(break_time(OBSIDIAN, obby_pick).is_some());
+        // weapons
+        assert_eq!(ItemStack::new(ITEM_SPEAR, 1).dur, SPEAR_DURABILITY);
+        assert_eq!(ItemStack::new(ITEM_HAMMER, 1).dur, HAMMER_DURABILITY);
+        assert_eq!(ItemStack::new(ITEM_SHIELD, 1).dur, SHIELD_DURABILITY);
+        assert!((attack_damage(Some(ItemStack::new(ITEM_SPEAR, 1))) - 6.0).abs() < 1e-5);
+        assert!(attack_damage(Some(ItemStack::new(ITEM_HAMMER, 1))) > attack_damage(Some(ItemStack::new(ITEM_SPEAR, 1))));
+        assert!(attack_damage(Some(ItemStack::new(tool_item(5, ToolKind::Sword), 1))) > attack_damage(Some(ItemStack::new(tool_item(3, ToolKind::Sword), 1))));
+        assert!(attack_cooldown(Some(ItemStack::new(ITEM_HAMMER, 1))) > attack_cooldown(None));
+        assert!(attack_reach_bonus(Some(ItemStack::new(ITEM_SPEAR, 1))) > 0.0);
+        assert_eq!(attack_reach_bonus(None), 0.0);
+        // utility helpers
+        assert_eq!(compass_direction(0.0, -10.0), "N");
+        assert_eq!(compass_direction(10.0, 0.0), "E");
+        assert_eq!(compass_direction(0.0, 10.0), "S");
+        assert_eq!(compass_direction(-10.0, 0.0), "W");
+        assert_eq!(clock_label(0.0, 100.0), "DAY 0  00:00");
+        assert_eq!(clock_label(150.0, 100.0), "DAY 1  12:00");
+        // recipes: copper/obsidian tools, weapons, shield, compass, clock, lantern, rope ladder
+        for (tier, mat) in [(4u8, ITEM_COPPER_INGOT), (5u8, OBSIDIAN as u16)] {
+            let pick = grid_from(3, &[(0, 0, mat), (1, 0, mat), (2, 0, mat), (1, 1, ITEM_STICK), (1, 2, ITEM_STICK)]);
+            assert_eq!(result_of(&pick, 3).unwrap().id, tool_item(tier, ToolKind::Pickaxe));
+            let sword = grid_from(3, &[(2, 0, mat), (2, 1, mat), (2, 2, ITEM_STICK)]);
+            assert_eq!(result_of(&sword, 3).unwrap().id, tool_item(tier, ToolKind::Sword));
+        }
+        let spear = grid_from(3, &[(2, 0, ITEM_IRON_INGOT), (1, 1, ITEM_STICK), (0, 2, ITEM_STICK)]);
+        assert_eq!(result_of(&spear, 3).unwrap().id, ITEM_SPEAR);
+        let hammer = grid_from(3, &[(0, 0, ITEM_IRON_INGOT), (1, 0, ITEM_IRON_INGOT), (2, 0, ITEM_IRON_INGOT), (0, 1, ITEM_STICK), (1, 1, ITEM_STICK), (2, 1, ITEM_STICK), (1, 2, ITEM_STICK)]);
+        assert_eq!(result_of(&hammer, 3).unwrap().id, ITEM_HAMMER);
+        let planks = OAK_PLANKS as u16;
+        let shield = grid_from(3, &[(0, 0, planks), (1, 0, ITEM_IRON_INGOT), (2, 0, planks), (0, 1, planks), (1, 1, planks), (2, 1, planks), (1, 2, planks)]);
+        assert_eq!(result_of(&shield, 3).unwrap().id, ITEM_SHIELD);
+        let compass = grid_from(3, &[(1, 0, ITEM_IRON_INGOT), (0, 1, ITEM_IRON_INGOT), (1, 1, ITEM_REDSTONE_DUST), (2, 1, ITEM_IRON_INGOT), (1, 2, ITEM_IRON_INGOT)]);
+        assert_eq!(result_of(&compass, 3).unwrap().id, ITEM_COMPASS);
+        let clock = grid_from(3, &[(1, 0, ITEM_GOLD_INGOT), (0, 1, ITEM_GOLD_INGOT), (1, 1, ITEM_REDSTONE_DUST), (2, 1, ITEM_GOLD_INGOT), (1, 2, ITEM_GOLD_INGOT)]);
+        assert_eq!(result_of(&clock, 3).unwrap().id, ITEM_CLOCK);
+        let lantern = grid_from(3, &[(1, 0, ITEM_IRON_INGOT), (0, 1, ITEM_IRON_INGOT), (1, 1, TORCH as u16), (2, 1, ITEM_IRON_INGOT), (1, 2, ITEM_IRON_INGOT)]);
+        assert_eq!(result_of(&lantern, 3).unwrap().id, ITEM_LANTERN);
+        let ladder = grid_from(3, &[(1, 0, ITEM_STRING), (0, 1, ITEM_STRING), (1, 1, ITEM_STRING), (2, 1, ITEM_STRING), (1, 2, ITEM_STRING)]);
+        let lr = result_of(&ladder, 3).unwrap();
+        assert_eq!((lr.id, lr.count), (ROPE_LADDER as u16, 4));
+        // item properties sane
+        for id in [ITEM_RAW_COPPER, ITEM_COPPER_INGOT, ITEM_SPEAR, ITEM_HAMMER, ITEM_SHIELD, ITEM_COMPASS, ITEM_CLOCK, ITEM_LANTERN] {
+            let p = item_props(id);
+            assert_ne!(p.name, "UNKNOWN");
+            assert!(p.tile >= t::RAW_COPPER && p.tile <= t::BACKPACK);
+        }
+        assert_eq!(item_props(ITEM_SHIELD).max_stack, 1);
+        assert_eq!(item_props(ITEM_COPPER_INGOT).max_stack, 64);
     }
 
 }

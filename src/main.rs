@@ -4,6 +4,7 @@ mod hud;
 mod items;
 mod mesh;
 mod mobs;
+mod mods;
 mod noise;
 mod player;
 mod render;
@@ -125,6 +126,7 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    crate::mods::init();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Poll);

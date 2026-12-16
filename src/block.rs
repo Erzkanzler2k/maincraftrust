@@ -154,6 +154,8 @@ pub const AMETHYST_BLOCK: u8 = 113;
 // ocean monument blocks
 pub const PRISMARINE: u8 = 114;
 pub const SEA_LANTERN: u8 = 115;
+pub const COPPER_ORE: u8 = 116;
+pub const ROPE_LADDER: u8 = 117;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -180,7 +182,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 116;
+pub const BLOCK_COUNT: usize = 118;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -337,6 +339,8 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: AMETHYST_BLOCK, ..cube("Block of Amethyst", t::AMETHYST_BLOCK, t::AMETHYST_BLOCK, t::AMETHYST_BLOCK, true, 1.5) }, // 113
     BlockDef { drop: PRISMARINE, ..cube("Prismarine", t::PRISMARINE, t::PRISMARINE, t::PRISMARINE, true, 1.5) },          // 114
     BlockDef { drop: SEA_LANTERN, ..cube("Sea Lantern", t::SEA_LANTERN, t::SEA_LANTERN, t::SEA_LANTERN, true, 0.3) },    // 115
+    BlockDef { drop: COPPER_ORE, ..cube("Copper Ore", t::COPPER_ORE, t::COPPER_ORE, t::COPPER_ORE, true, 2.2) },           // 116
+    plant("Rope Ladder", t::ROPE_LADDER, ROPE_LADDER),                                                                    // 117
 ];
 
 #[inline]

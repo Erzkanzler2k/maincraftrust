@@ -86,6 +86,7 @@ enum UiAction {
     SaveToMenu,
     OpenSkin,
     OpenWorlds,
+    OpenMods,
 }
 
 struct LoadingState {
@@ -127,6 +128,10 @@ enum UiSlot {
     GraphicsMsaaUp,
     GraphicsRdDown,
     GraphicsRdUp,
+    ModToggle(usize),
+    ModUp(usize),
+    ModDown(usize),
+    ModsBack,
 }
 
 /// A dropped item lying in the world.
@@ -213,6 +218,7 @@ pub struct Renderer {
     in_skin_editor: bool,
     /// worlds menu (save slots) state
     in_worlds_menu: bool,
+    in_mods_menu: bool,
     current_slot: usize,
     world_slots: Vec<Option<crate::world::SaveMeta>>,
     worlds_delete_armed: Option<usize>,
@@ -484,6 +490,7 @@ impl Renderer {
         // ---- atlas texture (player skin tiles painted with the chosen colours) ----
         let skin_loaded = load_skin();
         let mut atlas_data = atlas::build_atlas();
+        atlas::paint_mod_tiles(&mut atlas_data);
         atlas::paint_player_tiles(&mut atlas_data, &skin_loaded);
         let atlas_tex_owned = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
@@ -936,6 +943,7 @@ impl Renderer {
             atlas_tex: atlas_tex_owned,
             in_skin_editor: false,
             in_worlds_menu: false,
+            in_mods_menu: false,
             current_slot,
             world_slots: Vec::new(),
             worlds_delete_armed: None,
@@ -1463,6 +1471,17 @@ impl Renderer {
         }
     }
 
+    fn click_mods_slot(&mut self, slot: UiSlot) {
+        self.audio.play(Sfx::UiClick, None);
+        match slot {
+            UiSlot::ModToggle(i) => crate::mods::toggle(i),
+            UiSlot::ModUp(i) => crate::mods::move_entry(i, -1),
+            UiSlot::ModDown(i) => crate::mods::move_entry(i, 1),
+            UiSlot::ModsBack => self.in_mods_menu = false,
+            _ => {}
+        }
+    }
+
     fn click_pause_slot(&mut self, slot: UiSlot) {
         let msaa = self.audio.settings().graphics_msaa();
         let rd = self.audio.settings().graphics_rd();
@@ -1535,7 +1554,13 @@ impl Renderer {
             UiAction::OpenWorlds => {
                 self.refresh_world_slots();
                 self.in_worlds_menu = true;
+                self.in_mods_menu = false;
                 self.worlds_delete_armed = None;
+            }
+            UiAction::OpenMods => {
+                self.in_mods_menu = true;
+                self.in_worlds_menu = false;
+                self.in_skin_editor = false;
             }
         }
     }
@@ -1689,7 +1714,7 @@ impl Renderer {
         let i = self.player.selected.min(8);
         let mut broke = false;
         if let Some(s) = self.player.inv.slots[i].as_mut() {
-            if items::tool_info(s.id).is_some() && s.dur > 0 {
+            if items::is_durable_held(s.id) && s.dur > 0 {
                 s.dur = s.dur.saturating_sub(amount);
                 if s.dur == 0 {
                     broke = true;
@@ -2595,6 +2620,10 @@ impl Renderer {
                         self.in_worlds_menu = false;
                         self.worlds_delete_armed = None;
                     }
+                } else if self.in_mods_menu {
+                    if code == KeyCode::Escape || code == KeyCode::Backspace {
+                        self.in_mods_menu = false;
+                    }
                 } else {
                     match code {
                         KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => self.enter_play(),
@@ -2602,7 +2631,12 @@ impl Renderer {
                         KeyCode::KeyW => {
                             self.refresh_world_slots();
                             self.in_worlds_menu = true;
+                            self.in_mods_menu = false;
                             self.worlds_delete_armed = None;
+                        }
+                        KeyCode::KeyO => {
+                            self.in_mods_menu = true;
+                            self.in_worlds_menu = false;
                         }
                         _ => {}
                     }
@@ -2711,6 +2745,17 @@ impl Renderer {
                         .map(|s| s.4);
                     if let Some(kind) = hit {
                         self.click_worlds_slot(kind);
+                    }
+                } else if self.in_mods_menu {
+                    let (mx, my) = self.cursor_pos;
+                    let hit = self
+                        .ui_slots
+                        .iter()
+                        .rev()
+                        .find(|(x, y, w, h, _)| mx >= *x && mx <= *x + *w && my >= *y && my <= *y + *h)
+                        .map(|s| s.4);
+                    if let Some(kind) = hit {
+                        self.click_mods_slot(kind);
                     }
                 } else if let Some(action) = self.menu_hover {
                     self.activate_ui(action);
@@ -3506,7 +3551,7 @@ impl Renderer {
         // nearest mob under the crosshair
         let mut mob_hit: Option<(usize, f32)> = None;
         for (i, m) in self.mobs.iter().enumerate() {
-            if let Some(t) = mobs::ray_mob(m, eye, dir, PLAYER_REACH) {
+            if let Some(t) = mobs::ray_mob(m, eye, dir, PLAYER_REACH + items::attack_reach_bonus(held)) {
                 if mob_hit.map_or(true, |(_, bd)| t < bd) {
                     mob_hit = Some((i, t));
                 }
@@ -3514,7 +3559,7 @@ impl Renderer {
         }
         let mut villager_hit: Option<(usize, f32)> = None;
         for (i, v) in self.villagers.iter().enumerate() {
-            if let Some(t) = villagers::ray_villager(v, eye, dir, PLAYER_REACH) {
+            if let Some(t) = villagers::ray_villager(v, eye, dir, PLAYER_REACH + items::attack_reach_bonus(held)) {
                 if villager_hit.map_or(true, |(_, bd)| t < bd) {
                     villager_hit = Some((i, t));
                 }
@@ -3725,7 +3770,7 @@ impl Renderer {
         // ---- attack a villager under the crosshair ----
         if self.mouse_left && villager_is_target && self.attack_cooldown <= 0.0 {
             if let Some((idx, t)) = villager_hit {
-                self.attack_cooldown = 0.42;
+                self.attack_cooldown = items::attack_cooldown(held);
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
                 let dmg = items::attack_damage(held) + self.mob_rng.f32() * 0.5;
@@ -3741,7 +3786,7 @@ impl Renderer {
                 self.world.add_reputation(village, villagers::REP_HIT_LOSS);
                 self.spawn_particles_at(point, atlas::t::WOOL_WHITE + 1, 8);
                 self.audio.play(Sfx::VillagerHurt, Some(point));
-                if held.and_then(|s| items::tool_info(s.id)).is_some() && !creative {
+                if held.map_or(false, |s| items::is_durable_held(s.id)) && !creative {
                     if self.damage_held_tool(1) {
                         self.audio.play(Sfx::ToolBreak, None);
                     }
@@ -3752,7 +3797,7 @@ impl Renderer {
         // ---- attack the mob under the crosshair ----
         if self.mouse_left && mob_is_target && self.attack_cooldown <= 0.0 {
             if let Some((idx, t)) = mob_hit {
-                self.attack_cooldown = 0.42;
+                self.attack_cooldown = items::attack_cooldown(held);
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
                 let dmg = items::attack_damage(held) + self.mob_rng.f32() * 0.5;
@@ -3771,7 +3816,7 @@ impl Renderer {
                 }
                 self.spawn_particles_at(point, tile, 9);
                 self.audio.play(Sfx::MobHurt(mob_kind), Some(point));
-                if held.and_then(|s| items::tool_info(s.id)).is_some() && !creative {
+                if held.map_or(false, |s| items::is_durable_held(s.id)) && !creative {
                     if self.damage_held_tool(1) {
                         self.audio.play(Sfx::ToolBreak, None);
                     }
@@ -3840,6 +3885,15 @@ impl Renderer {
                                 // ceiling spikes hang from a solid block above
                                 let above = self.world.get_block(target.x, target.y + 1, target.z);
                                 if !is_solid(above) || is_plant(above) {
+                                    allowed = false;
+                                }
+                            } else if sel == ROPE_LADDER {
+                                // ladders may stand on ground or hang against any solid wall
+                                let below = self.world.get_block(target.x, target.y - 1, target.z);
+                                let wall = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
+                                    is_solid(self.world.get_block(target.x + dx, target.y, target.z + dz))
+                                });
+                                if (!is_solid(below) || is_liquid(below) || is_plant(below)) && !wall {
                                     allowed = false;
                                 }
                             } else {
@@ -4280,7 +4334,12 @@ impl Renderer {
                 if nether { 0.0 } else { 1.0 }, // shadow map enabled
             ],
             shadow_vp: shadow_vp.to_cols_array_2d(),
-            dim: [if nether { 1.0 } else { 0.0 }, precip, flash, 0.0],
+            dim: [
+                if nether { 1.0 } else { 0.0 },
+                precip,
+                flash,
+                if self.player.held().map_or(false, |s| s.id == items::ITEM_LANTERN) { 1.0 } else { 0.0 },
+            ],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
         // sun shadow camera: orthographic box around the player, snapped to whole blocks to avoid shimmer
@@ -4711,6 +4770,8 @@ impl Renderer {
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "WORLDS", UiAction::OpenWorlds, u, false);
         by += bh + gap;
+        self.ui_button(bx, by, bw, bh, "MODS", UiAction::OpenMods, u, false);
+        by += bh + gap;
         self.ui_button(bx, by, bw, bh, "CHARACTER", UiAction::OpenSkin, u, false);
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "QUIT", UiAction::Quit, u, false);
@@ -4722,7 +4783,7 @@ impl Renderer {
             1.15 * u,
             rgba(0.88, 0.92, 0.97, 0.85),
         );
-        self.hud.text_centered(w * 0.5, h - 28.0 * u, "V0.2  -  ENTER: PLAY  -  N: NEW WORLD  -  W: WORLDS  -  M: MUTE", 1.1 * u, rgba(0.70, 0.74, 0.80, 0.80));
+        self.hud.text_centered(w * 0.5, h - 28.0 * u, "V0.2  -  ENTER: PLAY  -  N: NEW WORLD  -  W: WORLDS  -  O: MODS  -  M: MUTE", 1.1 * u, rgba(0.70, 0.74, 0.80, 0.80));
     }
 
     /// Character editor: live 3D preview on the left, colour swatches for skin/hair/shirt/pants/shoes.
@@ -4852,6 +4913,55 @@ impl Renderer {
         let tw = Hud::text_width(label, sc) - sc;
         self.hud.text(x + (w - tw) * 0.5, y + (h - 7.0 * sc) * 0.5, label, sc, rgba(1.0, 1.0, 1.0, 0.95));
         self.ui_slots.push((x, y, w, h, slot));
+    }
+
+    fn build_mods_hud(&mut self, w: f32, h: f32, u: f32) {
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.06, 0.68));
+        self.draw_logo(w * 0.5, h * 0.06, "MODS", 4.2 * u);
+        let dir = crate::mods::mods_directory();
+        self.hud.text_centered(w * 0.5, h * 0.15, &format!("FOLDER: {}/   (mod.json in subfolders or single *.json)", dir), 1.05 * u, rgba(0.78, 0.82, 0.88, 0.85));
+        let entries = crate::mods::entries();
+        let rw = 900.0 * u;
+        let px0 = w * 0.5 - rw * 0.5;
+        let row_h = 52.0 * u;
+        let gap = 7.0 * u;
+        let mut y = h * 0.20;
+        if entries.is_empty() {
+            self.hud.text_centered(w * 0.5, y + 20.0 * u, "NO MODS FOUND - CREATE mods/my_mod/mod.json", 1.35 * u, rgba(0.86, 0.88, 0.92, 0.9));
+            y += 52.0 * u;
+        }
+        for (i, e) in entries.iter().enumerate() {
+            self.hud.rect(px0, y, rw, row_h, rgba(0.05, 0.06, 0.08, 0.82));
+            self.hud.frame(
+                px0, y, rw, row_h, 1.0 * u,
+                if e.error.is_some() { rgba(0.95, 0.38, 0.32, 0.95) } else if e.enabled { rgba(0.62, 0.85, 0.42, 0.85) } else { rgba(1.0, 1.0, 1.0, 0.22) },
+            );
+            self.hud.text(px0 + 10.0 * u, y + 6.0 * u, &format!("{}  v{}  ({})", e.name, e.version, e.id), 1.35 * u, rgba(1.0, 0.94, 0.70, 0.95));
+            let meta = if let Some(err) = &e.error {
+                format!("ERROR: {}", err)
+            } else {
+                let mut m = format!("{} ITEMS  {} RECIPES  {} LOOT", e.item_count, e.recipe_count, e.loot_count);
+                if !e.description.is_empty() { m.push_str("  -  "); m.push_str(&e.description); }
+                m
+            };
+            let col = if e.error.is_some() { rgba(1.0, 0.62, 0.55, 0.95) } else { rgba(0.82, 0.86, 0.92, 0.85) };
+            self.hud.text(px0 + 10.0 * u, y + 25.0 * u, &meta, 0.95 * u, col);
+            let bw2 = 92.0 * u;
+            let bh2 = 30.0 * u;
+            let by2 = y + (row_h - bh2) * 0.5;
+            if e.error.is_none() {
+                self.worlds_button(px0 + rw - 10.0 * u - bw2, by2, bw2, bh2, if e.enabled { "DISABLE" } else { "ENABLE" }, UiSlot::ModToggle(i), u);
+                self.worlds_button(px0 + rw - 10.0 * u - bw2 * 2.0 - 6.0 * u, by2, 34.0 * u, bh2, "^", UiSlot::ModUp(i), u);
+                self.worlds_button(px0 + rw - 10.0 * u - bw2 * 2.0 - 6.0 * u - 40.0 * u, by2, 34.0 * u, bh2, "v", UiSlot::ModDown(i), u);
+                let state = if e.enabled { "ENABLED" } else { "DISABLED" };
+                self.hud.text(px0 + rw - 10.0 * u - bw2 * 2.0 - 100.0 * u, y + 16.0 * u, state, 1.05 * u, if e.enabled { rgba(0.68, 0.95, 0.50, 0.95) } else { rgba(0.72, 0.74, 0.78, 0.9) });
+            }
+            y += row_h + gap;
+        }
+        let bw2 = 160.0 * u;
+        let bh2 = 38.0 * u;
+        self.worlds_button(w * 0.5 - bw2 * 0.5, y + 8.0 * u, bw2, bh2, "BACK", UiSlot::ModsBack, u);
+        self.hud.text_centered(w * 0.5, h - 26.0 * u, "TOGGLE / REORDER CHANGES APPLY ON NEXT RESTART   -   ESC: BACK", 1.1 * u, rgba(0.80, 0.84, 0.90, 0.85));
     }
 
     fn build_worlds_hud(&mut self, w: f32, h: f32, u: f32) {
@@ -5639,6 +5749,8 @@ impl Renderer {
                 self.build_skin_editor_hud(w, h, u);
             } else if self.in_worlds_menu {
                 self.build_worlds_hud(w, h, u);
+            } else if self.in_mods_menu {
+                self.build_mods_hud(w, h, u);
             } else {
                 self.build_menu_hud(w, h, u);
             }
@@ -5666,6 +5778,23 @@ impl Renderer {
             let by = cy + 26.0 * u;
             self.hud.rect(bx, by, bw, bh, rgba(0.0, 0.0, 0.0, 0.6));
             self.hud.rect(bx, by, bw * self.break_progress.clamp(0.0, 1.0), bh, rgba(1.0, 1.0, 1.0, 0.92));
+        }
+
+        // compass / clock readouts when carried
+        {
+            let has = |id: u16| self.player.inv.slots.iter().flatten().any(|s| s.id == id) || self.player.held().map_or(false, |s| s.id == id);
+            let mut uy = 18.0 * u;
+            if has(items::ITEM_COMPASS) {
+                let dx = self.player.spawn.x - self.player.pos.x;
+                let dz = self.player.spawn.z - self.player.pos.z;
+                let dist = (dx * dx + dz * dz).sqrt();
+                let dir = items::compass_direction(dx, dz);
+                self.hud.text(18.0 * u, uy, &format!("COMPASS: SPAWN {} {:.0}m", dir, dist), 1.25 * u, rgba(1.0, 0.96, 0.82, 0.92));
+                uy += 18.0 * u;
+            }
+            if has(items::ITEM_CLOCK) {
+                self.hud.text(18.0 * u, uy, &format!("CLOCK: {}", items::clock_label(self.world.time, DAY_LENGTH)), 1.25 * u, rgba(1.0, 0.96, 0.82, 0.92));
+            }
         }
 
         // "need a better pickaxe" hint under the crosshair

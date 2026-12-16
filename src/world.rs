@@ -1065,9 +1065,10 @@ impl World {
         }
 
         // ---- ore veins ----
-        let ores: [(u8, u32, i32, i32, i32); 5] = [
+        let ores: [(u8, u32, i32, i32, i32); 6] = [
             (COAL_ORE, 14, 8, 5, 96),
             (IRON_ORE, 10, 6, 5, 62),
+            (COPPER_ORE, 9, 6, 6, 74),
             (GOLD_ORE, 3, 5, 5, 30),
             (DIAMOND_ORE, 2, 4, 4, 15),
             (REDSTONE_ORE, 8, 6, 5, 24),

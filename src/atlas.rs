@@ -191,6 +191,20 @@ pub mod t {
     pub const GOLEM_FACE: u8 = 213;
     pub const HORSE_SKIN: u8 = 214;
     pub const HORSE_FACE: u8 = 215;
+    // new items & blocks
+    pub const COPPER_ORE: u8 = 216;
+    pub const RAW_COPPER: u8 = 217;
+    pub const COPPER_INGOT: u8 = 218;
+    pub const COPPER_TOOL_BASE: u8 = 219; // 4 tiles: pickaxe, axe, shovel, sword
+    pub const OBSIDIAN_TOOL_BASE: u8 = 223;
+    pub const SPEAR: u8 = 227;
+    pub const HAMMER: u8 = 228;
+    pub const SHIELD: u8 = 229;
+    pub const COMPASS: u8 = 230;
+    pub const CLOCK: u8 = 231;
+    pub const LANTERN: u8 = 232;
+    pub const ROPE_LADDER: u8 = 233;
+    pub const BACKPACK: u8 = 234;
 }
 
 pub type Rgba = [u8; 4];
@@ -2449,6 +2463,212 @@ pub fn build_atlas() -> Vec<u8> {
     for (tile, base, dark, light) in foods {
         draw_lump(&mut buf, tile, base, dark, light, 6.0, 4.2);
     }
+    // 216 copper ore: stone with warm orange/teal copper flecks
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::COPPER_ORE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x / 2, y / 2, 610) * 0.6 + p.noise(x, y, 611) * 0.4;
+                let base = [122 + (v * 18.0) as u8, 122 + (v * 18.0) as u8, 126 + (v * 16.0) as u8];
+                let fleck = p.noise(x, y, 612) > 0.72 && p.noise(x / 2, y / 2, 613) > 0.42;
+                let c = if fleck {
+                    if p.noise(x, y, 614) > 0.6 { [238, 154, 92] } else { [198, 108, 62] }
+                } else {
+                    base
+                };
+                p.put(x, y, shade(c, (p.noise(x, y, 615) - 0.5) * 10.0));
+            }
+        }
+    }
+    draw_lump(&mut buf, t::RAW_COPPER, [218, 130, 76], [156, 82, 46], [246, 182, 122], 5.4, 4.2);
+    // copper ingot
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::COPPER_INGOT };
+        p.clear();
+        let (base, dark, light) = ([214u8, 122, 64], [146u8, 78, 42], [250u8, 180, 118]);
+        for y in 5..=11usize {
+            let (x0, x1) = if y == 5 { (5, 11) } else if y == 6 { (4, 12) } else if y <= 9 { (3, 13) } else if y == 10 { (3, 13) } else { (4, 12) };
+            for x in x0..=x1 {
+                let c = if y == 5 || (y == 6 && x > 5) { light } else if y == 11 || x == x1 { dark } else { base };
+                p.put(x, y, shade(c, (frand(hash2(x as i32, y as i32, 219)) - 0.5) * 10.0));
+            }
+        }
+    }
+    // copper/obsidian tool tiles
+    {
+        let draw_tool = |buf: &mut Vec<u8>, tile: u8, main: [u8; 3], dark: [u8; 3], light: [u8; 3], kind: u8| {
+            let mut p = Painter { buf, tile };
+            p.clear();
+            let handle = [124u8, 88, 46];
+            let handle_d = [82u8, 56, 28];
+            let mut plot = |x: i32, y: i32, c: [u8; 3]| {
+                if (0..TILE as i32).contains(&x) && (0..TILE as i32).contains(&y) {
+                    p.put(x as usize, y as usize, [c[0], c[1], c[2], 255]);
+                }
+            };
+            match kind {
+                0 => {
+                    for i in 0..10 { plot(3 + i, 13 - i, if i % 3 == 0 { handle_d } else { handle }); }
+                    for x in 4..=12i32 {
+                        let dy = (((x - 8) * (x - 8)) as f32 / 13.0).round() as i32;
+                        let y = 2 + dy;
+                        plot(x, y, main);
+                        plot(x, y + 1, if x < 8 { light } else { dark });
+                    }
+                    plot(4, 5, dark); plot(12, 5, dark); plot(13, 4, light);
+                }
+                1 => {
+                    for i in 0..10 { plot(3 + i, 13 - i, if i % 3 == 0 { handle_d } else { handle }); }
+                    for y in 1..=8i32 {
+                        for x in 5..=12i32 {
+                            let dx = (x as f32 - 8.0) / 3.6;
+                            let dy = (y as f32 - 4.5) / 3.8;
+                            if dx * dx + dy * dy <= 1.0 {
+                                let c = if x >= 11 { light } else if x <= 6 && y >= 6 { dark } else { main };
+                                plot(x, y, c);
+                            }
+                        }
+                    }
+                }
+                2 => {
+                    for i in 0..10 { plot(3 + i, 13 - i, if i % 3 == 0 { handle_d } else { handle }); }
+                    for y in 1..=7i32 {
+                        for x in 7..=14i32 {
+                            let dx = (x as f32 - 10.5) / 3.2;
+                            let dy = (y as f32 - 4.0) / 3.4;
+                            if dx * dx + dy * dy <= 1.0 {
+                                let c = if dx + dy < -0.5 { light } else if dx + dy > 0.6 { dark } else { main };
+                                plot(x, y, c);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    for i in 0..6i32 { plot(8 + i, 8 - i, light); plot(9 + i, 8 - i, main); }
+                    plot(13, 2, light); plot(14, 2, main); plot(13, 3, main);
+                    plot(3, 8, dark); plot(4, 9, dark); plot(6, 11, dark); plot(7, 12, dark);
+                    for i in 0..4i32 { plot(6 - i, 10 + i, if i == 0 { handle_d } else { handle }); }
+                    plot(2, 14, handle_d);
+                }
+            }
+        };
+        let copper = ([214u8, 122, 64], [146u8, 78, 42], [250u8, 180, 118]);
+        let obsidian = ([74u8, 54, 96], [34u8, 24, 52], [138u8, 108, 176]);
+        for k in 0..4u8 {
+            draw_tool(&mut buf, t::COPPER_TOOL_BASE + k, copper.0, copper.1, copper.2, k);
+            draw_tool(&mut buf, t::OBSIDIAN_TOOL_BASE + k, obsidian.0, obsidian.1, obsidian.2, k);
+        }
+    }
+    // 227 spear: long shaft with a copper/iron leaf head
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SPEAR };
+        p.clear();
+        for i in 0..12 {
+            p.put(3 + i, 13 - i, if i % 3 == 0 { [92, 64, 36, 255] } else { [136, 96, 52, 255] });
+        }
+        for (x, y) in [(13usize, 3usize), (14, 2), (12, 3), (13, 2), (14, 3), (11, 4), (13, 4)] {
+            p.put(x, y, if (x + y) % 2 == 0 { [214, 218, 226, 255] } else { [156, 162, 174, 255] });
+        }
+    }
+    // 228 hammer: handle + heavy iron head
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::HAMMER };
+        p.clear();
+        for i in 0..10 {
+            p.put(4 + i, 12 - i, if i % 3 == 0 { [82, 56, 28, 255] } else { [126, 88, 46, 255] });
+        }
+        for y in 2..=6usize {
+            for x in 8..=14usize {
+                if !(x == 14 && (y == 2 || y == 6)) {
+                    let c = if y == 2 || x == 8 { [204, 208, 218, 255] } else if y == 6 { [104, 108, 120, 255] } else { [156, 160, 172, 255] };
+                    p.put(x, y, c);
+                }
+            }
+        }
+    }
+    // 229 shield: plank face with iron rim
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SHIELD };
+        p.clear();
+        for y in 2..=14usize {
+            let half = if y < 10 { 5 } else { 5 - (y - 9) / 2 };
+            for x in (8 - half)..=(7 + half) {
+                let edge = x == 8 - half || x == 7 + half || y == 2 || (y >= 12 && x != 8 && x != 7);
+                let c = if edge { [150, 154, 166, 255] } else if y % 3 == 0 { [142, 100, 56, 255] } else { [104, 72, 40, 255] };
+                p.put(x, y, c);
+            }
+        }
+        p.put(7, 5, [196, 200, 210, 255]); p.put(8, 5, [196, 200, 210, 255]);
+    }
+    // 230 compass: dark dial with a red needle
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::COMPASS };
+        p.clear();
+        for y in 2..=13usize {
+            for x in 2..=13usize {
+                let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+                if d <= 5.2 {
+                    let c = if d > 4.2 { [176, 180, 190, 255] } else { [42, 44, 54, 255] };
+                    p.put(x, y, c);
+                }
+            }
+        }
+        for i in 0..4 { p.put(7 + i / 2, 7 - i, [220, 64, 56, 255]); p.put(6 - i / 2, 8 + i, [232, 232, 236, 255]); }
+    }
+    // 231 clock: gold rim, dark face, hands
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::CLOCK };
+        p.clear();
+        for y in 2..=13usize {
+            for x in 2..=13usize {
+                let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+                if d <= 5.4 {
+                    let c = if d > 4.3 { [226, 184, 74, 255] } else { [56, 60, 72, 255] };
+                    p.put(x, y, c);
+                }
+            }
+        }
+        for y in 4..=7 { p.put(8, y, [238, 220, 160, 255]); }
+        for x in 8..=11 { p.put(x, 7, [238, 220, 160, 255]); }
+    }
+    // 232 lantern: iron frame with a glowing core
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::LANTERN };
+        p.clear();
+        for y in 4..=12usize {
+            for x in 5..=10usize {
+                let frame = x == 5 || x == 10 || y == 4 || y == 12;
+                let c = if frame { [84, 86, 96, 255] } else if (x == 7 || x == 8) && (y == 7 || y == 8 || y == 9) { [255, 232, 150, 255] } else { [246, 190, 80, 255] };
+                p.put(x, y, c);
+            }
+        }
+        for x in 6..=9 { p.put(x, 3, [96, 98, 108, 255]); }
+        p.put(7, 2, [120, 122, 132, 255]); p.put(8, 2, [120, 122, 132, 255]);
+    }
+    // 233 rope ladder: two ropes with rungs on transparent background (cross sprite)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::ROPE_LADDER };
+        p.clear();
+        for y in 0..TILE {
+            p.put(4, y, [180, 148, 96, 255]); p.put(5, y, [140, 110, 68, 255]);
+            p.put(10, y, [180, 148, 96, 255]); p.put(11, y, [140, 110, 68, 255]);
+        }
+        for y in [3usize, 8, 13] {
+            for x in 4..=11 { p.put(x, y, [156, 122, 74, 255]); }
+        }
+    }
+    // 234 backpack icon
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BACKPACK };
+        p.clear();
+        for y in 4..=13usize {
+            for x in 4..=11usize {
+                let c = if y <= 5 && (x == 5 || x == 10) { [120, 84, 46, 255] } else if y == 4 || (x == 6 || x == 9) && y == 9 { [92, 64, 34, 255] } else { [150, 106, 60, 255] };
+                p.put(x, y, c);
+            }
+        }
+        for y in 4..=8 { p.put(7, y, [116, 80, 42, 255]); p.put(8, y, [116, 80, 42, 255]); }
+    }
     // ---- player skin (120..125), default Steve colours; repainted live by the character editor ----
     paint_player_tiles(&mut buf, &SkinColors::default());
 
@@ -2499,6 +2719,36 @@ pub fn skin_palette(row: usize) -> &'static [[u8; 3]] {
 }
 
 /// Paint the six player-skin tiles into an atlas buffer (called at startup and by the editor).
+/// Paint registered mod item tiles (235..) with each item's colour.
+pub fn paint_mod_tiles(buf: &mut [u8]) {
+    for (tile, col) in crate::mods::painted_item_tiles() {
+        let mut p = Painter { buf, tile };
+        p.clear();
+        let dark = [col[0].saturating_sub(70), col[1].saturating_sub(70), col[2].saturating_sub(70), 255];
+        let light = [col[0].saturating_add(50), col[1].saturating_add(50), col[2].saturating_add(50), 255];
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let far = x == 0 || y == 0 || x == TILE - 1 || y == TILE - 1;
+                let near = x == 1 || y == 1 || x == TILE - 2 || y == TILE - 2;
+                if far && (x + y) % 2 == 0 {
+                    continue;
+                }
+                let n = (frand(hash2(x as i32, y as i32, 900 + tile as u32)) - 0.5) * 18.0;
+                let c = if far {
+                    dark
+                } else if near {
+                    light
+                } else if (x + y) % 7 == 0 {
+                    [col[0], col[1], col[2], 255]
+                } else {
+                    [col[0], col[1], col[2], 255]
+                };
+                p.put(x, y, shade([c[0], c[1], c[2]], n));
+            }
+        }
+    }
+}
+
 pub fn paint_player_tiles(buf: &mut [u8], c: &SkinColors) {
     // face: 8x8 logical texels drawn as 2x2 pixel blocks (hair, brows, eyes, nose, mouth)
     {

@@ -148,7 +148,19 @@ impl Player {
             }
         }
         let reduction = ((points as f32) * 0.04).min(0.8);
-        let amount = amount * (1.0 - reduction);
+        let mut amount = amount * (1.0 - reduction);
+        // a carried shield soaks half the damage and wears out instead
+        if let Some(si) = self.inv.shield_slot() {
+            amount *= 0.5;
+            let mut broke = false;
+            if let Some(st) = self.inv.slots[si].as_mut() {
+                st.dur = st.dur.saturating_sub(1);
+                broke = st.dur == 0;
+            }
+            if broke {
+                self.inv.slots[si] = None;
+            }
+        }
         for slot in self.inv.armor.iter_mut() {
             if let Some(st) = slot {
                 if st.dur > 0 {
@@ -271,6 +283,14 @@ impl Player {
         self.vel.x += (target.x - self.vel.x) * k;
         self.vel.z += (target.z - self.vel.z) * k;
 
+        // climbing a rope ladder: jump climbs up, otherwise a slow slide down
+        let on_ladder = {
+            let bx = self.pos.x.floor() as i32;
+            let bz = self.pos.z.floor() as i32;
+            let by = self.pos.y.floor() as i32;
+            world.get_block(bx, by, bz) == block::ROPE_LADDER || world.get_block(bx, by + 1, bz) == block::ROPE_LADDER
+        };
+
         // vertical
         if self.flying {
             let vy = (if input.jump { 1.0 } else { 0.0 } - if input.descend || input.sneak { 1.0 } else { 0.0 }) * speed * 0.9;
@@ -293,6 +313,10 @@ impl Player {
                     self.vel.y = -3.2;
                 }
             }
+            self.fall_distance = 0.0;
+        } else if on_ladder {
+            let target = if input.jump { 3.8 } else if input.sneak { 0.0 } else if moving { -1.4 } else { -0.9 };
+            self.vel.y += (target - self.vel.y) * (1.0 - (-10.0 * dt).exp());
             self.fall_distance = 0.0;
         } else {
             if input.jump_pressed && self.on_ground {
@@ -741,6 +765,48 @@ mod tests {
         // durability defaults
         assert_eq!(crate::items::ItemStack::new(armor_item(0, 0), 1).dur, armor_durability(0, 0));
         let _ = ARMOR_ITEM_BASE;
+    }
+
+
+    #[test]
+    fn shield_halves_damage_and_wears_out() {
+        let mut p = Player::new(Vec3::ZERO);
+        p.inv.slots[5] = Some(crate::items::ItemStack::new(crate::items::ITEM_SHIELD, 1));
+        p.health = 20.0;
+        p.damage(10.0);
+        assert!((p.health - 15.0).abs() < 1e-4, "shield should halve damage, hp={}", p.health);
+        assert_eq!(p.inv.slots[5].unwrap().dur, crate::items::SHIELD_DURABILITY - 1);
+        // last point of durability breaks the shield; the hit is still halved then removed
+        p.inv.slots[5] = Some(crate::items::ItemStack { id: crate::items::ITEM_SHIELD, count: 1, dur: 1 });
+        p.health = 20.0;
+        p.damage(4.0);
+        assert!((p.health - 18.0).abs() < 1e-4);
+        assert!(p.inv.slots[5].is_none(), "worn-out shield breaks");
+        p.health = 20.0;
+        p.damage(4.0);
+        assert!((p.health - 16.0).abs() < 1e-4, "without a shield damage is full");
+    }
+
+    #[test]
+    fn rope_ladder_climbs_when_jump_is_held() {
+        let (mut w, py) = flat_arena();
+        for y in (py + 1)..=(py + 6) {
+            w.set_block(8, y, 8, block::ROPE_LADDER);
+        }
+        let mut p = Player::new(Vec3::new(8.5, py as f32 + 1.002, 8.5));
+        let start_y = p.pos.y;
+        let climb = Input { jump: true, ..Default::default() };
+        for _ in 0..120 {
+            p.update(1.0 / 60.0, &w, climb);
+        }
+        assert!(p.pos.y > start_y + 2.5, "player should climb the rope ladder, y {} -> {}", start_y, p.pos.y);
+        // releasing jump on the ladder makes the player slide slowly instead of dropping fast
+        let top = p.pos.y;
+        let hold = Input::default();
+        for _ in 0..30 {
+            p.update(1.0 / 60.0, &w, hold);
+        }
+        assert!(p.pos.y < top && p.pos.y > top - 1.2, "should slide gently on the ladder, y={}", p.pos.y);
     }
 
 }

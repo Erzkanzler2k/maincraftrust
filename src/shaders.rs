@@ -157,6 +157,13 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
         blk_rgb = c.rgb * i.light * torch_l * vec3<f32>(1.18, 0.90, 0.62) * 1.15;
     }
     var col = sky_rgb + blk_rgb;
+    // hand-held lantern: warm local light around the player
+    if (g.dim.w > 0.01) {
+        let ld = distance(i.world, g.cam_pos.xyz);
+        let att = clamp(1.0 - ld / 14.0, 0.0, 1.0);
+        let fl = 0.92 + 0.08 * sin(t * 11.0 + i.world.x * 2.3 + i.world.z * 1.7);
+        col += c.rgb * i.light * att * att * g.dim.w * fl * vec3<f32>(1.18, 0.92, 0.64) * 1.15;
+    }
 
     let d = distance(i.world, g.cam_pos.xyz);
     col = mix(col, g.fog_color.rgb, fog_amount(d));
@@ -206,6 +213,11 @@ fn fs_water(i: VOut) -> @location(0) vec4<f32> {
     col *= (0.30 + 0.76 * daylight) * (0.06 + 0.94 * sky_l) + blk_l * blk_l * vec3<f32>(1.05, 0.82, 0.58) * 0.8;
     let wsh = sun_shadow(i.world, 0.04);
     col *= mix(0.5, 1.0, wsh);
+    if (g.dim.w > 0.01) {
+        let ld = distance(i.world, g.cam_pos.xyz);
+        let att = clamp(1.0 - ld / 14.0, 0.0, 1.0);
+        col += col * att * att * g.dim.w * 0.8 * vec3<f32>(1.18, 0.92, 0.64);
+    }
     let sun_y = g.sun_dir.y;
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
     col *= mix(vec3<f32>(1.0), vec3<f32>(1.14, 0.84, 0.68), sunset * 0.55);
