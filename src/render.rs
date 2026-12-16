@@ -610,9 +610,10 @@ impl Renderer {
 
         // main pass renders into the offscreen scene texture; only the post pass writes the swapchain
         let scene_format = wgpu::TextureFormat::Rgba8Unorm;
+        // sky is drawn after opaque terrain with early-z: only pixels still at far depth shade
         let sky_pipeline = make_pipeline(
             &device, &pipeline_layout, &sky_mod, "vs_sky", "fs_sky", None,
-            wgpu::PrimitiveTopology::TriangleList, None, false, wgpu::CompareFunction::Always, None, sample_count, scene_format,
+            wgpu::PrimitiveTopology::TriangleList, None, false, wgpu::CompareFunction::LessEqual, None, sample_count, scene_format,
         );
         let terrain_opaque = make_pipeline(
             &device, &pipeline_layout, &terrain_mod, "vs_terrain", "fs_opaque", Some(vertex_layout.clone()),
@@ -3552,10 +3553,6 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.bind_group, &[]);
 
-            // sky
-            pass.set_pipeline(&self.sky_pipeline);
-            pass.draw(0..3, 0..1);
-
             // opaque terrain (frustum-culled)
             pass.set_pipeline(&self.terrain_opaque);
             for g in self.gpu_chunks.values() {
@@ -3574,6 +3571,11 @@ impl Renderer {
                 pass.set_index_buffer(self.mob_ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mob_i_n as u32, 0, 0..1);
             }
+
+            // sky: drawn after opaque geometry, depth-tested LessEqual, so early-z skips every
+            // pixel already covered by terrain/mobs (the sky shader only runs on visible sky)
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.draw(0..3, 0..1);
 
             // lines
             if line_verts > 0 {

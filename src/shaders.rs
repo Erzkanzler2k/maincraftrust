@@ -67,7 +67,9 @@ fn fog_amount(dist: f32) -> f32 {
 }
 
 fn hash21(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+    var q = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
 }
 fn vnoise(p: vec2<f32>) -> f32 {
     let i = floor(p);
@@ -79,12 +81,12 @@ fn vnoise(p: vec2<f32>) -> f32 {
     let d = hash21(i + vec2<f32>(1.0, 1.0));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
-// 4 octaves, must match fbm() in SKY_WGSL so shadows line up under the clouds
+// 3 octaves, must match fbm() in SKY_WGSL so shadows line up under the clouds
 fn cloud_fbm(p: vec2<f32>) -> f32 {
     var s = 0.0;
     var a = 0.5;
     var q = p;
-    for (var i = 0; i < 4; i = i + 1) {
+    for (var i = 0; i < 3; i = i + 1) {
         s += a * vnoise(q);
         q = q * 2.03 + vec2<f32>(17.3, 9.1);
         a *= 0.5;
@@ -139,14 +141,20 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     let warm = vec3<f32>(1.20, 0.88, 0.66);
     sky_rgb *= mix(vec3<f32>(1.0), warm, sunset * 0.6 * clamp(i.light, 0.0, 1.0));
     // drifting cloud shadows that follow the sky clouds
-    let n = cloud_fbm((i.world.xz + vec2<f32>(t * 1.4, t * 0.5)) * 0.006);
-    let cloud_shadow = smoothstep(0.48, 0.68, n);
-    sky_rgb *= mix(1.0, mix(1.0, 0.66, cloud_shadow), daylight * sh * max(sky, 0.15));
+    let cloud_w = daylight * sh * max(sky, 0.15);
+    if (cloud_w > 0.02) {
+        let n = cloud_fbm((i.world.xz + vec2<f32>(t * 1.4, t * 0.5)) * 0.006);
+        let cloud_shadow = smoothstep(0.48, 0.68, n);
+        sky_rgb *= mix(1.0, mix(1.0, 0.66, cloud_shadow), cloud_w);
+    }
 
     // ---- block light (torches, glow mushrooms): warm, steady, ignored by sun and clouds ----
-    let flicker = 0.93 + 0.07 * sin(t * 9.0 + i.world.x * 3.1 + i.world.z * 2.7);
-    let torch_l = blk * blk * flicker;
-    let blk_rgb = c.rgb * i.light * torch_l * vec3<f32>(1.18, 0.90, 0.62) * 1.15;
+    var blk_rgb = vec3<f32>(0.0);
+    if (blk > 0.004) {
+        let flicker = 0.93 + 0.07 * sin(t * 9.0 + i.world.x * 3.1 + i.world.z * 2.7);
+        let torch_l = blk * blk * flicker;
+        blk_rgb = c.rgb * i.light * torch_l * vec3<f32>(1.18, 0.90, 0.62) * 1.15;
+    }
     var col = sky_rgb + blk_rgb;
 
     let d = distance(i.world, g.cam_pos.xyz);
@@ -178,13 +186,17 @@ fn fs_water(i: VOut) -> @location(0) vec4<f32> {
     // ~55 blocks it fades into a flat blue with slow world-space swells, so a big ocean has no
     // shimmering mosaic or visible tile repetition.
     let k = floor(t * 6.0);
-    let a = water_texel(p.x * 4.0 + k, p.y * 4.0 + k);
-    let la = (a.r + a.g + a.b) * 0.3333;
     let d = distance(i.world, g.cam_pos.xyz);
     let detail = 1.0 - smoothstep(10.0, 55.0, d);
     let swell = sin(p.x * 0.11 + p.y * 0.07 + t * 0.55) * 0.5 + 0.5;
     let flat = mix(vec3<f32>(0.15, 0.38, 0.74), vec3<f32>(0.19, 0.44, 0.80), swell);
-    var col = mix(flat, a * 1.12, detail * 0.75);
+    var col = flat;
+    var la = 0.5;
+    if (detail > 0.01) {
+        let a = water_texel(p.x * 4.0 + k, p.y * 4.0 + k);
+        la = (a.r + a.g + a.b) * 0.3333;
+        col = mix(flat, a * 1.12, detail * 0.75);
+    }
 
     // lighting: day/night scaled by the sky light at the surface, plus warm block light;
     // sun shadow map, warm sunset tint
@@ -208,17 +220,19 @@ fn fs_water(i: VOut) -> @location(0) vec4<f32> {
 
     // sparse sparkles where a second, slower wave layer is also bright, plus a faint pixel
     // sun highlight; both only near the viewer (they fade with the pixel detail)
-    let b = water_texel(p.x * 5.0 - k + 5.0, p.y * 5.0 + floor(k * 0.5) + 3.0);
-    let lb = (b.r + b.g + b.b) * 0.3333;
-    let both = smoothstep(0.56, 0.66, la) * smoothstep(0.56, 0.66, lb);
-    let tw = 0.55 + 0.45 * sin(t * 2.6 + p.x * 6.0 + p.y * 4.0);
-    let nx = (la - 0.46) * 1.4;
-    let nz = (lb - 0.46) * 1.4;
-    let n = normalize(vec3<f32>(nx, 1.0, nz));
-    let h = normalize(normalize(g.sun_dir.xyz) + view);
-    let spec = pow(max(dot(n, h), 0.0), 64.0) * 0.25;
-    let lit = (spec * 0.5 + both * tw * 0.34) * daylight * wsh * detail;
-    col += vec3<f32>(1.0, 0.96, 0.86) * lit;
+    if (detail > 0.01) {
+        let b = water_texel(p.x * 5.0 - k + 5.0, p.y * 5.0 + floor(k * 0.5) + 3.0);
+        let lb = (b.r + b.g + b.b) * 0.3333;
+        let both = smoothstep(0.56, 0.66, la) * smoothstep(0.56, 0.66, lb);
+        let tw = 0.55 + 0.45 * sin(t * 2.6 + p.x * 6.0 + p.y * 4.0);
+        let nx = (la - 0.46) * 1.4;
+        let nz = (lb - 0.46) * 1.4;
+        let n = normalize(vec3<f32>(nx, 1.0, nz));
+        let h = normalize(normalize(g.sun_dir.xyz) + view);
+        let spec = pow(max(dot(n, h), 0.0), 64.0) * 0.25;
+        let lit = (spec * 0.5 + both * tw * 0.34) * daylight * wsh * detail;
+        col += vec3<f32>(1.0, 0.96, 0.86) * lit;
+    }
 
     col = mix(col, g.fog_color.rgb, fog_amount(d));
     // clear enough to see the bottom tinted blue when looking straight down, opaque at grazing angles
@@ -248,10 +262,14 @@ fn vs_sky(@builtin(vertex_index) vi: u32) -> SkyOut {
 }
 
 fn hash21(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+    var q = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
 }
 fn hash31(p: vec3<f32>) -> f32 {
-    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+    var q = fract(p * 0.1031);
+    q += dot(q, q.zyx + 31.32);
+    return fract((q.x + q.y) * q.z);
 }
 fn vnoise(p: vec2<f32>) -> f32 {
     let i = floor(p);
@@ -267,7 +285,7 @@ fn fbm(p: vec2<f32>) -> f32 {
     var s = 0.0;
     var a = 0.5;
     var q = p;
-    for (var i = 0; i < 4; i = i + 1) {
+    for (var i = 0; i < 3; i = i + 1) {
         s += a * vnoise(q);
         q = q * 2.03 + vec2<f32>(17.3, 9.1);
         a *= 0.5;
@@ -440,7 +458,9 @@ fn vs_post(@builtin(vertex_index) vi: u32) -> POut {
 }
 
 fn hash21(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+    var q = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
 }
 
 @fragment
@@ -508,3 +528,24 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
 
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validate(name: &str, src: &str) {
+        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: WGSL parse error: {e}"));
+        let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+        validator.validate(&module).unwrap_or_else(|e| panic!("{name}: WGSL validation error: {e}"));
+    }
+
+    #[test]
+    fn all_shader_modules_parse_and_validate() {
+        let with_globals = |body: &str| format!("{}\n{}", GLOBALS_WGSL, body);
+        validate("terrain", &with_globals(TERRAIN_WGSL));
+        validate("sky", &with_globals(SKY_WGSL));
+        validate("line", &with_globals(LINE_WGSL));
+        validate("hud", &with_globals(HUD_WGSL));
+        validate("post", POST_WGSL);
+    }
+}
