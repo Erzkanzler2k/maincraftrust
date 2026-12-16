@@ -264,6 +264,27 @@ pub struct RepeaterState {
 pub const WATER_TICK: f32 = 0.2;
 pub const LAVA_TICK: f32 = 0.6;
 
+/// Shared village store used by the autonomous villager simulation: gathered resources,
+/// food, tools/raw materials. Defaults are seeded on first use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VillageStock {
+    pub wood: u32,
+    pub planks: u32,
+    pub cobble: u32,
+    pub coal: u32,
+    pub iron_ore: u32,
+    pub iron: u32,
+    pub food: u32,
+    pub wool: u32,
+    pub herbs: u32,
+}
+
+impl VillageStock {
+    pub fn initial() -> Self {
+        Self { wood: 2, planks: 16, cobble: 8, coal: 2, iron_ore: 1, iron: 0, food: 8, wool: 0, herbs: 0 }
+    }
+}
+
 pub struct World {
     pub seed: u32,
     pub dimension: Dimension,
@@ -311,6 +332,14 @@ pub struct World {
     pub furnaces: HashMap<(i32, i32, i32), FurnaceState>,
     /// opened chests (generated village chests are materialised on first open and stored here)
     pub chests: HashMap<(i32, i32, i32), ChestState>,
+    /// autonomous village simulation state (MCR11 trailing section)
+    pub village_stock: HashMap<(i32, i32), VillageStock>,
+    pub village_extra: HashMap<(i32, i32), u32>,
+    pub village_built: HashMap<(i32, i32), u32>,
+    /// pending house blocks per village, stored in reverse build order (pop = next block)
+    pub village_blueprints: HashMap<(i32, i32), Vec<(i32, i32, i32, u8)>>,
+    /// transient birth cooldown per village
+    pub village_birth_cd: HashMap<(i32, i32), f32>,
 }
 
 impl World {
@@ -350,7 +379,17 @@ impl World {
             repeaters: HashMap::new(),
             furnaces: HashMap::new(),
             chests: HashMap::new(),
+            village_stock: HashMap::new(),
+            village_extra: HashMap::new(),
+            village_built: HashMap::new(),
+            village_blueprints: HashMap::new(),
+            village_birth_cd: HashMap::new(),
         }
+    }
+
+    /// Shared village store; creates the initial stock on first access.
+    pub fn village_stock_mut(&mut self, key: (i32, i32)) -> &mut VillageStock {
+        self.village_stock.entry(key).or_insert_with(VillageStock::initial)
     }
 
     /// Advance all furnaces by dt seconds. Returns positions of furnaces that finished smelting.
@@ -4711,7 +4750,48 @@ impl World {
         if let Some(o) = other {
             Self::encode_tnt_observer(o, &mut out);
         }
+        // autonomous village simulation (trailing section of MCR11; older files end here)
+        Self::encode_village_sim(self, &mut out);
         out
+    }
+
+    fn encode_village_sim(w: &World, out: &mut Vec<u8>) {
+        let mut keys: Vec<(i32, i32)> = w.village_stock.keys().copied().collect();
+        keys.sort();
+        out.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+        for k in keys {
+            let s = w.village_stock[&k];
+            out.extend_from_slice(&k.0.to_le_bytes());
+            out.extend_from_slice(&k.1.to_le_bytes());
+            for v in [s.wood, s.planks, s.cobble, s.coal, s.iron_ore, s.iron, s.food, s.wool, s.herbs] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        for map in [&w.village_extra, &w.village_built] {
+            let mut items: Vec<((i32, i32), u32)> = map.iter().map(|(&k, &v)| (k, v)).collect();
+            items.sort();
+            out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+            for (k, v) in items {
+                out.extend_from_slice(&k.0.to_le_bytes());
+                out.extend_from_slice(&k.1.to_le_bytes());
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let mut bkeys: Vec<(i32, i32)> = w.village_blueprints.keys().copied().collect();
+        bkeys.sort();
+        out.extend_from_slice(&(bkeys.len() as u32).to_le_bytes());
+        for k in bkeys {
+            out.extend_from_slice(&k.0.to_le_bytes());
+            out.extend_from_slice(&k.1.to_le_bytes());
+            let blocks = &w.village_blueprints[&k];
+            out.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
+            for &(x, y, z, id) in blocks {
+                out.extend_from_slice(&x.to_le_bytes());
+                out.extend_from_slice(&y.to_le_bytes());
+                out.extend_from_slice(&z.to_le_bytes());
+                out.push(id);
+            }
+        }
     }
 
     pub fn encode_save(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave]) -> Vec<u8> {
@@ -4963,6 +5043,70 @@ impl World {
             if let Some(ow) = other.as_mut() {
                 read_tnt_observer(ow, &mut r)?;
             }
+        }
+        // optional trailing village simulation section (new MCR11 saves only)
+        if r.pos < data.len() {
+            let read_village_sim = |w: &mut World, r: &mut Cursor| -> Option<()> {
+                let scount = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                for _ in 0..scount.min(4096) {
+                    let rx = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let rz = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let mut f = [0u32; 9];
+                    for slot in f.iter_mut() {
+                        *slot = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    }
+                    w.village_stock.insert(
+                        (rx, rz),
+                        VillageStock {
+                            wood: f[0].min(1_000_000),
+                            planks: f[1].min(1_000_000),
+                            cobble: f[2].min(1_000_000),
+                            coal: f[3].min(1_000_000),
+                            iron_ore: f[4].min(1_000_000),
+                            iron: f[5].min(1_000_000),
+                            food: f[6].min(1_000_000),
+                            wool: f[7].min(1_000_000),
+                            herbs: f[8].min(1_000_000),
+                        },
+                    );
+                }
+                for which in 0..2 {
+                    let n = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    for _ in 0..n.min(4096) {
+                        let rx = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let rz = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let val = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(64);
+                        if which == 0 {
+                            w.village_extra.insert((rx, rz), val);
+                        } else {
+                            w.village_built.insert((rx, rz), val);
+                        }
+                    }
+                }
+                let bcount = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                for _ in 0..bcount.min(512) {
+                    let rx = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let rz = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let blen = u32::from_le_bytes(r.take(4)?.try_into().ok()?) as usize;
+                    if blen > 4096 {
+                        return None;
+                    }
+                    let mut blocks = Vec::with_capacity(blen);
+                    for _ in 0..blen {
+                        let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let id = r.u8()?;
+                        if id >= BLOCK_COUNT as u8 {
+                            return None;
+                        }
+                        blocks.push((x, y, z, id));
+                    }
+                    w.village_blueprints.insert((rx, rz), blocks);
+                }
+                Some(())
+            };
+            read_village_sim(&mut world, &mut r)?;
         }
         if !is_mcr11 {
             // legacy saves used item ids 100..153 which now overlap the block registry

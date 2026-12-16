@@ -1,5 +1,6 @@
 // Villagers: village NPCs with professions, barter trades, daily AI, rays and a box mesh.
 
+use std::collections::{HashMap as StdHashMap, VecDeque};
 use std::f32::consts::{PI, TAU};
 
 use glam::Vec3;
@@ -14,7 +15,7 @@ use crate::mesh::{tile_uv, Vertex, CORNERS, FACE_SHADE, FLAT_UV, SIDE_UV};
 use crate::mobs::{move_mob, Mob, MobKind};
 use crate::noise::Rng;
 use crate::player::Player;
-use crate::world::{World, VILLAGE_HOUSES};
+use crate::world::{World, VILLAGE_HOUSES, WORLD_HEIGHT};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Profession {
@@ -244,6 +245,28 @@ pub fn try_trade(inv: &mut Inventory, offer: &TradeOffer) -> Result<Option<ItemS
     Ok(inv.add(offer.receive_stack()))
 }
 
+/// Autonomous simulation tuning.
+pub const HUNGER_DRAIN: f32 = 0.06;
+pub const EAT_THRESHOLD: f32 = 15.0;
+pub const EAT_RESTORE: f32 = 6.0;
+pub const CHILD_GROW_SECS: f32 = 90.0;
+pub const MAX_BUILT_HOUSES: u32 = 3;
+pub const MAX_EXTRA_VILLAGERS: u32 = 20;
+pub const BIRTH_FOOD: u32 = 10;
+pub const BIRTH_COOLDOWN: f32 = 30.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WorkTask {
+    Idle,
+    Harvest,
+    Chop,
+    Quarry,
+    Tend,
+    Herbs,
+    Smelt,
+    Build,
+}
+
 #[derive(Clone)]
 pub struct Villager {
     /// region cell of the home village (identity for spawn/despawn bookkeeping)
@@ -271,11 +294,42 @@ pub struct Villager {
     /// seconds until all offers restock once any of them is exhausted (0 = inactive)
     pub restock_timer: f32,
     pub trades: Vec<OfferState>,
+    // ---- autonomous simulation (transient, except persistence via world maps) ----
+    pub hunger: f32,
+    pub age: f32,
+    pub child: bool,
+    pub tool: Option<ItemStack>,
+    pub attack_cd: f32,
+    pub work_cd: f32,
+    pub think_timer: f32,
+    pub task: WorkTask,
+    pub work_block: Option<(i32, i32, i32)>,
+    pub work_pos: Option<Vec3>,
+    pub replant: Option<(i32, i32, i32, u8)>,
+    pub detour_timer: f32,
+    pub detour_dir: Vec3,
+    pub path: Vec<(i32, i32)>,
+    pub path_idx: usize,
 }
 
 pub const VILLAGER_MAX_HP: f32 = 20.0;
 pub const VILLAGER_HALF_WIDTH: f32 = 0.3;
 pub const VILLAGER_HEIGHT: f32 = 1.86;
+
+/// Tool kind (0 pickaxe, 1 axe, 2 shovel, 3 sword) each profession starts with.
+fn starter_tool_kind(p: Profession) -> u8 {
+    match p {
+        Profession::Farmer => 2,
+        Profession::Smith => 0,
+        Profession::Trader => 1,
+        Profession::Shepherd => 3,
+        Profession::Alchemist => 3,
+    }
+}
+
+fn starter_tool_id(p: Profession) -> u16 {
+    TOOL_ITEM_BASE + starter_tool_kind(p) as u16
+}
 
 impl Villager {
     pub fn new(village: (i32, i32), index: u8, profession: Profession, pos: Vec3, home: Vec3, center: Vec3, village_hash: u32) -> Self {
@@ -303,7 +357,34 @@ impl Villager {
             burn_tick: 0.0,
             restock_timer: 0.0,
             trades: trades_for(profession, village_hash, index),
+            hunger: 18.0,
+            age: 0.0,
+            child: false,
+            tool: Some(ItemStack::new(starter_tool_id(profession), 1)),
+            attack_cd: 0.0,
+            work_cd: 0.0,
+            think_timer: 0.5 + rng.f32() * 1.8,
+            task: WorkTask::Idle,
+            work_block: None,
+            work_pos: None,
+            replant: None,
+            detour_timer: 0.0,
+            detour_dir: Vec3::ZERO,
+            path: Vec::new(),
+            path_idx: 0,
         }
+    }
+
+    /// Newborn child: slower, weaker, no tool; grows into an adult after CHILD_GROW_SECS.
+    pub fn new_child(village: (i32, i32), index: u8, profession: Profession, pos: Vec3, center: Vec3, village_hash: u32) -> Self {
+        let mut v = Self::new(village, index, profession, pos, pos, center, village_hash);
+        v.child = true;
+        v.age = 0.0;
+        v.health = 12.0;
+        v.hunger = 16.0;
+        v.tool = None;
+        v.think_timer = 1.0;
+        v
     }
 
     /// Advance burning: returns true when the periodic 1 HP burn tick fires (every 0.8 s).
@@ -374,6 +455,16 @@ pub fn village_plan(world: &World, rx: i32, rz: i32) -> Option<VillagePlan> {
         let prof = Profession::from_index((prof_base + i as u8) % 5).unwrap();
         villagers.push(Villager::new((rx, rz), i as u8, prof, pos, pos, center, hv));
     }
+    // extra villagers born through the autonomous simulation (persisted count)
+    let extra = world.village_extra.get(&(rx, rz)).copied().unwrap_or(0).min(MAX_EXTRA_VILLAGERS);
+    for k in 0..extra as usize {
+        let idx = 5 + k as u8;
+        let prof = Profession::from_index((((hv >> 8) + idx as u32) % 5) as u8).unwrap_or(Profession::Farmer);
+        let (dx, dz) = steps[(k + 1) % steps.len()];
+        let gy = world.column_info(dx, dz).height as f32 + 1.02;
+        let pos = Vec3::new(dx as f32 + 0.5, gy, dz as f32 + 0.5);
+        villagers.push(Villager::new((rx, rz), idx, prof, pos, pos, center, hv));
+    }
     Some(VillagePlan { key: (rx, rz), center, villagers })
 }
 
@@ -384,19 +475,673 @@ pub struct VillagerEvents {
     pub ambient: Vec<Vec3>,
 }
 
-/// Advance all villagers: wander around the village by day, head home at night, flee from
-/// attackers, get bitten by zombies. Dead villagers are removed and reported in `killed`.
+fn tool_tier(v: &Villager) -> u8 {
+    v.tool.and_then(|s| items::tool_info(s.id)).map(|(_, t)| t).unwrap_or(0)
+}
+
+fn use_tool(v: &mut Villager) {
+    let mut broke = false;
+    if let Some(s) = v.tool.as_mut() {
+        if s.dur > 0 {
+            s.dur -= 1;
+            broke = s.dur == 0;
+        }
+    }
+    if broke {
+        v.tool = None;
+    }
+}
+
+fn maintain_tool(world: &mut World, v: &mut Villager) {
+    if v.child || v.work_cd > 0.0 {
+        return;
+    }
+    let max_dur = v
+        .tool
+        .and_then(|s| items::tool_info(s.id))
+        .map(|(_, t)| items::TIER_DURABILITY[t as usize] as u16)
+        .unwrap_or(0);
+    let needs_new = v.tool.is_none();
+    let needs_repair = v.tool.map_or(false, |s| max_dur > 0 && s.dur < max_dur / 2);
+    if !needs_new && !needs_repair {
+        return;
+    }
+    let kind = starter_tool_kind(v.profession);
+    let st = world.village_stock_mut(v.village);
+    if needs_new {
+        let tier = if st.iron >= 2 {
+            st.iron -= 2;
+            2u8
+        } else if st.cobble >= 2 {
+            st.cobble -= 2;
+            1u8
+        } else if st.planks >= 2 {
+            st.planks -= 2;
+            0u8
+        } else {
+            return;
+        };
+        v.tool = Some(ItemStack::new(TOOL_ITEM_BASE + tier as u16 * 4 + kind as u16, 1));
+        v.work_cd = v.work_cd.max(0.5);
+    } else {
+        let tier = tool_tier(v);
+        let paid = match tier {
+            0 => {
+                if st.planks >= 1 {
+                    st.planks -= 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            1 => {
+                if st.cobble >= 1 {
+                    st.cobble -= 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                if st.iron >= 1 {
+                    st.iron -= 1;
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if paid {
+            if let Some(s) = v.tool.as_mut() {
+                s.dur = max_dur;
+            }
+            v.work_cd = v.work_cd.max(0.4);
+        }
+    }
+}
+
+fn is_log_block(b: u8) -> bool {
+    matches!(b, OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG)
+}
+
+fn is_leaf_block(b: u8) -> bool {
+    matches!(b, OAK_LEAVES | BIRCH_LEAVES | CHERRY_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES)
+}
+
+fn has_leaf_near(world: &World, x: i32, y: i32, z: i32) -> bool {
+    let mut found = false;
+    'scan: for dy in -2..=2i32 {
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                if is_leaf_block(world.get_block(x + dx, y + dy, z + dz)) {
+                    found = true;
+                    break 'scan;
+                }
+            }
+        }
+    }
+    found
+}
+
+fn dist_flat(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let dx = ax - bx;
+    let dz = az - bz;
+    (dx * dx + dz * dz).sqrt()
+}
+
+/// Crop on the village farm plot (offset +11,+4 from the well) that is ready to harvest.
+fn find_crop(world: &World, center: Vec3, from: Vec3) -> Option<(i32, i32, i32, u8)> {
+    let ccx = center.x.floor() as i32;
+    let ccz = center.z.floor() as i32;
+    let fx = ccx + 11;
+    let fz = ccz + 4;
+    let mut max_h = 0;
+    for dz in 0..5 {
+        for dx in 0..5 {
+            max_h = max_h.max(world.column_info(fx + dx, fz + dz).height);
+        }
+    }
+    let mut best: Option<(i32, i32, i32, u8, f32)> = None;
+    for dz in 0..5 {
+        for dx in 0..5 {
+            let (x, z) = (fx + dx, fz + dz);
+            for y in (max_h - 1).max(1)..=(max_h + 4).min(WORLD_HEIGHT as i32 - 1) {
+                let b = world.get_block(x, y, z);
+                if (b == DANDELION || b == DRY_GRASS) && world.get_block(x, y - 1, z) == FARMLAND {
+                    let d = dist_flat(x as f32 + 0.5, z as f32 + 0.5, from.x, from.z);
+                    if best.map_or(true, |(_, _, _, _, bd)| d < bd) {
+                        best = Some((x, y, z, b, d));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(x, y, z, b, _)| (x, y, z, b))
+}
+
+/// Nearest wild tree log (with leaves nearby) around the village centre, outside buildings.
+fn find_tree(world: &World, cx: i32, cz: i32, from: Vec3) -> Option<(i32, i32, i32)> {
+    let off = ((cx as u32).wrapping_mul(31) ^ cz as u32) % 1000;
+    let mut best: Option<(i32, i32, i32, f32)> = None;
+    for &rad in &[10.0f32, 14.0, 18.0] {
+        for k in 0..24u32 {
+            let ang = off as f32 * 0.006 + k as f32 * TAU / 24.0;
+            let x = cx + (ang.cos() * rad).round() as i32;
+            let z = cz + (ang.sin() * rad).round() as i32;
+            if !world.is_loaded(x, z) {
+                continue;
+            }
+            let h = world.column_info(x, z).height;
+            for y in (h + 1)..=(h + 10).min(WORLD_HEIGHT as i32 - 1) {
+                let b = world.get_block(x, y, z);
+                if is_log_block(b) && has_leaf_near(world, x, y, z) {
+                    let d = dist_flat(x as f32 + 0.5, z as f32 + 0.5, from.x, from.z);
+                    if best.map_or(true, |(_, _, _, bd)| d < bd) {
+                        best = Some((x, y, z, d));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    best.map(|(x, y, z, _)| (x, y, z))
+}
+
+/// Shallow natural stone/coal/iron block around the village for the Smith to quarry.
+fn find_quarry(world: &World, cx: i32, cz: i32, from: Vec3) -> Option<(i32, i32, i32)> {
+    let off = ((cz as u32).wrapping_mul(17) ^ cx as u32) % 1000;
+    let mut best: Option<(i32, i32, i32, f32)> = None;
+    for &rad in &[11.0f32, 14.0, 17.0] {
+        for k in 0..16u32 {
+            let ang = off as f32 * 0.005 + k as f32 * TAU / 16.0;
+            let x = cx + (ang.cos() * rad).round() as i32;
+            let z = cz + (ang.sin() * rad).round() as i32;
+            if !world.is_loaded(x, z) {
+                continue;
+            }
+            let h = world.column_info(x, z).height;
+            for y in ((h - 1).max(2)..=h).rev().chain(((h - 9).max(2)..(h - 1)).rev()) {
+                let b = world.get_block(x, y, z);
+                if matches!(b, STONE | COAL_ORE | IRON_ORE) {
+                    let d = dist_flat(x as f32 + 0.5, z as f32 + 0.5, from.x, from.z);
+                    if best.map_or(true, |(_, _, _, bd)| d < bd) {
+                        best = Some((x, y, z, d));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    best.map(|(x, y, z, _)| (x, y, z))
+}
+
+/// Wild mushroom or flower around the village for the Alchemist (never farms' crops).
+fn find_herb(world: &World, cx: i32, cz: i32, from: Vec3) -> Option<(i32, i32, i32)> {
+    let off = ((cx as u32).wrapping_mul(13) ^ cz as u32) % 1000;
+    let mut best: Option<(i32, i32, i32, f32)> = None;
+    for &rad in &[6.0f32, 10.0, 14.0] {
+        for k in 0..16u32 {
+            let ang = off as f32 * 0.007 + k as f32 * TAU / 16.0;
+            let x = cx + (ang.cos() * rad).round() as i32;
+            let z = cz + (ang.sin() * rad).round() as i32;
+            if !world.is_loaded(x, z) {
+                continue;
+            }
+            let h = world.column_info(x, z).height;
+            for y in (h + 1)..=(h + 4).min(WORLD_HEIGHT as i32 - 1) {
+                let b = world.get_block(x, y, z);
+                let is_herb = matches!(b, GLOW_MUSHROOM | CAVE_MUSHROOM)
+                    || (b == DANDELION && world.get_block(x, y - 1, z) != FARMLAND);
+                if is_herb {
+                    let d = dist_flat(x as f32 + 0.5, z as f32 + 0.5, from.x, from.z);
+                    if best.map_or(true, |(_, _, _, bd)| d < bd) {
+                        best = Some((x, y, z, d));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    best.map(|(x, y, z, _)| (x, y, z))
+}
+
+/// Plan a 5x5 villager-built cottage on a free spot around the village centre. Blocks are
+/// returned in reverse build order so `pop()` yields the next block to place.
+fn make_house_plan(world: &World, cx: i32, cz: i32, seed: u32, ordinal: u32) -> Option<Vec<(i32, i32, i32, u8)>> {
+    let base_ang = (seed % 628) as f32 * 0.01;
+    for k in 0..24u32 {
+        let ang = base_ang + (k as f32 + ordinal as f32 * 1.7) * TAU / 24.0;
+        let rad = 15.5 + ((k + ordinal) % 3) as f32 * 1.4;
+        let hx = cx + (ang.cos() * rad).round() as i32;
+        let hz = cz + (ang.sin() * rad).round() as i32;
+        let mut max_h = i32::MIN;
+        let mut min_h = i32::MAX;
+        let mut heights = [[0i32; 5]; 5];
+        let mut ok = true;
+        'cols: for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                let x = hx + dx;
+                let z = hz + dz;
+                if !world.is_loaded(x, z) {
+                    ok = false;
+                    break 'cols;
+                }
+                let c = world.column_info(x, z);
+                if c.height <= crate::world::SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 12 {
+                    ok = false;
+                    break 'cols;
+                }
+                heights[(dz + 2) as usize][(dx + 2) as usize] = c.height;
+                max_h = max_h.max(c.height);
+                min_h = min_h.min(c.height);
+                let top = world.get_block(x, c.height, z);
+                if !is_solid(top) || matches!(top, GRAVEL | FARMLAND) || is_liquid(top) {
+                    ok = false;
+                    break 'cols;
+                }
+                for y in (c.height + 1)..=(c.height + 3).min(WORLD_HEIGHT as i32 - 1) {
+                    let b = world.get_block(x, y, z);
+                    // natural vegetation/trees can be cleared; anything built stays protected
+                    if !(b == AIR || is_plant(b) || is_leaf_block(b) || is_log_block(b)) {
+                        ok = false;
+                        break 'cols;
+                    }
+                }
+            }
+        }
+        if !ok || max_h - min_h > 2 {
+            continue;
+        }
+        let fx = cx - hx;
+        let fz = cz - hz;
+        let door_side = if fx.abs() >= fz.abs() {
+            if fx >= 0 { 1i32 } else { 0i32 }
+        } else if fz >= 0 {
+            3i32
+        } else {
+            2i32
+        };
+        let fy = max_h;
+        let mut blocks: Vec<(i32, i32, i32, u8)> = Vec::new();
+        // foundation fill + cobble floor
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                let x = hx + dx;
+                let z = hz + dz;
+                let g = heights[(dz + 2) as usize][(dx + 2) as usize];
+                for y in (g + 1)..fy {
+                    blocks.push((x, y, z, COBBLE));
+                }
+                blocks.push((x, fy, z, COBBLE));
+            }
+        }
+        // 2-high plank walls with a 1x2 door opening toward the village centre
+        for level in 1..=2i32 {
+            for dz in -2..=2i32 {
+                for dx in -2..=2i32 {
+                    if dx.abs() != 2 && dz.abs() != 2 {
+                        continue;
+                    }
+                    let door_cell = match door_side {
+                        0 => dx == -2 && dz == 0,
+                        1 => dx == 2 && dz == 0,
+                        2 => dz == -2 && dx == 0,
+                        _ => dz == 2 && dx == 0,
+                    };
+                    if door_cell {
+                        continue;
+                    }
+                    blocks.push((hx + dx, fy + level, hz + dz, OAK_PLANKS));
+                }
+            }
+        }
+        // flat plank roof
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                blocks.push((hx + dx, fy + 3, hz + dz, OAK_PLANKS));
+            }
+        }
+        // clearing vegetation/trees above the site happens before placing the house
+        let mut clear: Vec<(i32, i32, i32, u8)> = Vec::new();
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                let x = hx + dx;
+                let z = hz + dz;
+                let g = heights[(dz + 2) as usize][(dx + 2) as usize];
+                for y in (g + 1)..=(fy + 6).min(WORLD_HEIGHT as i32 - 1) {
+                    let b = world.get_block(x, y, z);
+                    if is_plant(b) || is_leaf_block(b) || is_log_block(b) {
+                        clear.push((x, y, z, AIR));
+                    }
+                }
+            }
+        }
+        clear.extend(blocks);
+        blocks = clear;
+        blocks.reverse();
+        return Some(blocks);
+    }
+    None
+}
+
+
+fn task_reach(t: WorkTask) -> f32 {
+    match t {
+        WorkTask::Tend => 2.2,
+        WorkTask::Build => 4.0,
+        WorkTask::Chop => 3.0,
+        WorkTask::Quarry => 2.6,
+        _ => 2.4,
+    }
+}
+
+/// Height at which a villager can stand at (x, z) near reference height `ref_y`, or None if
+/// the cell is blocked (wall, tree trunk, water...).
+fn stand_y(world: &World, x: i32, z: i32, ref_y: i32) -> Option<i32> {
+    for delta in [0i32, 1, -1, 2, -2, 3, -3, 4, -4] {
+        let y = ref_y + delta;
+        if y < 2 || y >= WORLD_HEIGHT as i32 - 2 {
+            continue;
+        }
+        let feet = world.get_block(x, y, z);
+        let head = world.get_block(x, y + 1, z);
+        let below = world.get_block(x, y - 1, z);
+        // villagers shoulder through foliage (leaves are broken as they walk, see update_villagers)
+        let pass = |b: u8| b == AIR || is_plant(b) || is_leaf_block(b);
+        if pass(feet) && pass(head) && is_solid(below) && !is_leaf_block(below) && !is_liquid(below) && !is_water(feet) && !is_water(head) {
+            return Some(y);
+        }
+    }
+    None
+}
+
+/// Breadth-first path on the local block grid from `from` to any standable cell within
+/// `goal_radius` of `to`. Returns waypoint cells excluding the start.
+fn find_path(world: &World, from: Vec3, to: Vec3, goal_radius: f32) -> Vec<(i32, i32)> {
+    let sx = from.x.floor() as i32;
+    let sz = from.z.floor() as i32;
+    let gx = to.x.floor() as i32;
+    let gz = to.z.floor() as i32;
+    let ref_y = from.y.floor() as i32;
+    let Some(sy) = stand_y(world, sx, sz, ref_y) else { return Vec::new() };
+    if dist_flat(sx as f32 + 0.5, sz as f32 + 0.5, to.x, to.z) <= goal_radius {
+        return Vec::new();
+    }
+    let min_x = sx.min(gx) - 14;
+    let max_x = sx.max(gx) + 14;
+    let min_z = sz.min(gz) - 14;
+    let max_z = sz.max(gz) + 14;
+    let mut prev: StdHashMap<(i32, i32), (i32, i32)> = StdHashMap::new();
+    let mut visited: StdHashMap<(i32, i32), i32> = StdHashMap::new();
+    let mut q: VecDeque<(i32, i32, i32)> = VecDeque::new();
+    visited.insert((sx, sz), sy);
+    q.push_back((sx, sz, sy));
+    let mut goal: Option<(i32, i32)> = None;
+    while let Some((x, z, y)) = q.pop_front() {
+        if dist_flat(x as f32 + 0.5, z as f32 + 0.5, to.x, to.z) <= goal_radius {
+            goal = Some((x, z));
+            break;
+        }
+        if visited.len() > 3500 {
+            break;
+        }
+        for (dx, dz) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+            let nx = x + dx;
+            let nz = z + dz;
+            if nx < min_x || nx > max_x || nz < min_z || nz > max_z {
+                continue;
+            }
+            if visited.contains_key(&(nx, nz)) {
+                continue;
+            }
+            let Some(ny) = stand_y(world, nx, nz, y) else { continue };
+            if (ny - y).abs() > 1 {
+                continue;
+            }
+            visited.insert((nx, nz), ny);
+            prev.insert((nx, nz), (x, z));
+            q.push_back((nx, nz, ny));
+        }
+    }
+    let Some(mut cur) = goal else { return Vec::new() };
+    let mut cells = Vec::new();
+    let mut guard = 0;
+    while cur != (sx, sz) && guard < 4000 {
+        guard += 1;
+        cells.push(cur);
+        let Some(&p) = prev.get(&cur) else { break };
+        cur = p;
+    }
+    cells.reverse();
+    cells
+}
+
+fn choose_task(world: &mut World, v: &mut Villager, sheep_positions: &[Vec3]) {
+    v.task = WorkTask::Idle;
+    v.work_block = None;
+    v.work_pos = None;
+    if v.child {
+        return;
+    }
+    let cx = v.center.x.floor() as i32;
+    let cz = v.center.z.floor() as i32;
+    match v.profession {
+        Profession::Farmer => {
+            if let Some((x, y, z, _)) = find_crop(world, v.center, v.pos) {
+                v.task = WorkTask::Harvest;
+                v.work_block = Some((x, y, z));
+                v.work_pos = Some(Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5));
+            }
+        }
+        Profession::Trader => {
+            if let Some(&(x, y, z, _)) = world.village_blueprints.get(&v.village).and_then(|b| b.last()) {
+                v.task = WorkTask::Build;
+                v.work_block = Some((x, y, z));
+                v.work_pos = Some(Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5));
+                return;
+            }
+            if let Some((x, y, z)) = find_tree(world, cx, cz, v.pos) {
+                v.task = WorkTask::Chop;
+                v.work_block = Some((x, y, z));
+                v.work_pos = Some(Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5));
+            }
+        }
+        Profession::Smith => {
+            let can_smelt = {
+                let st = world.village_stock_mut(v.village);
+                st.iron_ore > 0 && st.coal > 0
+            };
+            if can_smelt {
+                v.task = WorkTask::Smelt;
+                v.work_pos = Some(v.center);
+            } else if let Some((x, y, z)) = find_quarry(world, cx, cz, v.pos) {
+                v.task = WorkTask::Quarry;
+                v.work_block = Some((x, y, z));
+                v.work_pos = Some(Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5));
+            }
+        }
+        Profession::Shepherd => {
+            let mut best: Option<(Vec3, f32)> = None;
+            for &p in sheep_positions {
+                if dist_flat(p.x, p.z, v.center.x, v.center.z) > 22.0 {
+                    continue;
+                }
+                let d = dist_flat(p.x, p.z, v.pos.x, v.pos.z);
+                if best.map_or(true, |(_, bd)| d < bd) {
+                    best = Some((p, d));
+                }
+            }
+            if let Some((p, _)) = best {
+                v.task = WorkTask::Tend;
+                v.work_pos = Some(p);
+            }
+        }
+        Profession::Alchemist => {
+            if let Some((x, y, z)) = find_herb(world, cx, cz, v.pos) {
+                v.task = WorkTask::Herbs;
+                v.work_block = Some((x, y, z));
+                v.work_pos = Some(Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5));
+            }
+        }
+    }
+}
+
+fn finish_task(v: &mut Villager) {
+    v.task = WorkTask::Idle;
+    v.work_block = None;
+    v.work_pos = None;
+    v.path.clear();
+    v.path_idx = 0;
+    v.think_timer = v.think_timer.min(0.35);
+}
+
+fn do_task(world: &mut World, v: &mut Villager) {
+    match v.task {
+        WorkTask::Harvest => {
+            if let Some((x, y, z)) = v.work_block {
+                let b = world.get_block(x, y, z);
+                if b == DANDELION || b == DRY_GRASS {
+                    world.set_block(x, y, z, AIR);
+                    let st = world.village_stock_mut(v.village);
+                    st.food += 2;
+                    v.replant = Some((x, y, z, b));
+                    v.work_cd = 1.4;
+                    use_tool(v);
+                }
+            }
+            finish_task(v);
+        }
+        WorkTask::Chop => {
+            if let Some((x, y, z)) = v.work_block {
+                if is_log_block(world.get_block(x, y, z)) {
+                    world.set_block(x, y, z, AIR);
+                    let st = world.village_stock_mut(v.village);
+                    st.wood += 1;
+                    v.work_cd = 1.0;
+                    use_tool(v);
+                }
+            }
+            finish_task(v);
+        }
+        WorkTask::Quarry => {
+            if let Some((x, y, z)) = v.work_block {
+                let b = world.get_block(x, y, z);
+                if matches!(b, STONE | COAL_ORE | IRON_ORE) {
+                    world.set_block(x, y, z, AIR);
+                    let st = world.village_stock_mut(v.village);
+                    match b {
+                        COAL_ORE => st.coal += 1,
+                        IRON_ORE => st.iron_ore += 1,
+                        _ => st.cobble += 2,
+                    }
+                    v.work_cd = 1.0;
+                    use_tool(v);
+                }
+            }
+            finish_task(v);
+        }
+        WorkTask::Tend => {
+            let st = world.village_stock_mut(v.village);
+            st.wool += 1;
+            v.work_cd = 8.0;
+            finish_task(v);
+        }
+        WorkTask::Herbs => {
+            if let Some((x, y, z)) = v.work_block {
+                let b = world.get_block(x, y, z);
+                let is_herb = matches!(b, GLOW_MUSHROOM | CAVE_MUSHROOM)
+                    || (b == DANDELION && world.get_block(x, y - 1, z) != FARMLAND);
+                if is_herb {
+                    world.set_block(x, y, z, AIR);
+                    let st = world.village_stock_mut(v.village);
+                    st.herbs += 1;
+                    v.work_cd = 1.2;
+                }
+            }
+            finish_task(v);
+        }
+        WorkTask::Smelt => {
+            let st = world.village_stock_mut(v.village);
+            if st.iron_ore > 0 && st.coal > 0 {
+                st.iron_ore -= 1;
+                st.coal -= 1;
+                st.iron += 1;
+                v.work_cd = 4.0;
+            }
+            finish_task(v);
+        }
+        WorkTask::Build => {
+            let next = world.village_blueprints.get_mut(&v.village).and_then(|bp| bp.pop());
+            if let Some((x, y, z, id)) = next {
+                if world.get_block(x, y, z) != id {
+                    world.set_block(x, y, z, id);
+                }
+                v.work_cd = 0.30;
+                use_tool(v);
+                let empty = world.village_blueprints.get(&v.village).map_or(true, |b| b.is_empty());
+                if empty {
+                    world.village_blueprints.remove(&v.village);
+                    let c = world.village_built.entry(v.village).or_insert(0);
+                    *c = c.saturating_add(1);
+                    finish_task(v);
+                    v.think_timer = 0.5;
+                } else if let Some(&(nx, ny, nz, _)) = world.village_blueprints.get(&v.village).and_then(|b| b.last()) {
+                    v.work_block = Some((nx, ny, nz));
+                    let wp = Vec3::new(nx as f32 + 0.5, ny as f32, nz as f32 + 0.5);
+                    v.work_pos = Some(wp);
+                    if dist_flat(wp.x, wp.z, v.pos.x, v.pos.z) > task_reach(WorkTask::Build) - 0.4 {
+                        v.path = find_path(world, v.pos, wp, 3.0);
+                        v.path_idx = 0;
+                    } else {
+                        v.path.clear();
+                        v.path_idx = 0;
+                    }
+                }
+            } else {
+                finish_task(v);
+            }
+        }
+        WorkTask::Idle => {}
+    }
+}
+
+/// Advance all villagers: autonomous daily life — needs (hunger, eating, regeneration, tool
+/// crafting/repair), profession work (farming, woodcutting, quarrying, smelting, shepherding,
+/// herbs, building), combat, children and village-level housing + births — plus the original
+/// wander/home/flee/restock/zombie-bite behaviour.
 pub fn update_villagers(world: &mut World, villagers: &mut Vec<Villager>, mobs: &mut [Mob], player: &Player, dt: f32, rng: &mut Rng) -> VillagerEvents {
     let daylight = world.daylight();
     let night = daylight < 0.3;
     let mut ev = VillagerEvents::default();
     let player_pos = player.pos;
+    let sheep_positions: Vec<Vec3> = mobs
+        .iter()
+        .filter(|m| m.kind == MobKind::Sheep && m.health > 0.0)
+        .map(|m| m.pos)
+        .collect();
+
     for v in villagers.iter_mut() {
         if v.health <= 0.0 {
             continue;
         }
         v.hurt_timer = (v.hurt_timer - dt).max(0.0);
         v.flee_timer = (v.flee_timer - dt).max(0.0);
+        v.attack_cd = (v.attack_cd - dt).max(0.0);
+        v.work_cd = (v.work_cd - dt).max(0.0);
+        v.think_timer = (v.think_timer - dt).max(0.0);
+        v.detour_timer = (v.detour_timer - dt).max(0.0);
+
+        // children grow up into adults with a fresh starter tool
+        if v.child {
+            v.age += dt;
+            if v.age >= CHILD_GROW_SECS {
+                v.child = false;
+                v.health = VILLAGER_MAX_HP;
+                v.tool = Some(ItemStack::new(starter_tool_id(v.profession), 1));
+                v.think_timer = 0.0;
+            }
+        }
+
         // offers restock 120 s after the first one runs out
         if v.any_exhausted() {
             if v.restock_timer <= 0.0 {
@@ -420,6 +1165,25 @@ pub fn update_villagers(world: &mut World, villagers: &mut Vec<Villager>, mobs: 
                 ev.ambient.push(v.pos + Vec3::new(0.0, 1.5, 0.0));
             }
         }
+
+        // ---- hunger, eating and regeneration ----
+        v.hunger = (v.hunger - HUNGER_DRAIN * dt).max(0.0);
+        if v.hunger < EAT_THRESHOLD && v.work_cd <= 0.0 {
+            let st = world.village_stock_mut(v.village);
+            if st.food > 0 {
+                st.food -= 1;
+                v.hunger = (v.hunger + EAT_RESTORE).min(20.0);
+                v.work_cd = 0.8;
+            }
+        }
+        if v.hunger < 3.0 {
+            v.health -= 0.5 * dt;
+            v.hurt_timer = v.hurt_timer.max(0.1);
+        } else if v.hunger >= 16.0 && v.health < VILLAGER_MAX_HP {
+            v.health = (v.health + 0.6 * dt).min(VILLAGER_MAX_HP);
+        }
+        maintain_tool(world, v);
+
         // zombies within 12 blocks (when the player is not the closer target) chase and bite
         for m in mobs.iter_mut() {
             if m.kind != MobKind::Zombie || m.health <= 0.0 {
@@ -447,12 +1211,52 @@ pub fn update_villagers(world: &mut World, villagers: &mut Vec<Villager>, mobs: 
             continue;
         }
 
+        // nearest hostile mob within 9 blocks (for fighting or fleeing)
+        let mut threat: Option<(usize, f32)> = None;
+        let mut best_threat = 9.0f32;
+        for (i, m) in mobs.iter().enumerate() {
+            if m.kind.hostile() && m.health > 0.0 && (m.pos.y - v.pos.y).abs() < 6.0 {
+                let d = Vec3::new(m.pos.x - v.pos.x, 0.0, m.pos.z - v.pos.z).length();
+                if d < best_threat {
+                    best_threat = d;
+                    threat = Some((i, d));
+                }
+            }
+        }
+        let brave = !v.child && matches!(v.profession, Profession::Smith | Profession::Trader | Profession::Shepherd);
+
         let mut wish = Vec3::ZERO;
         let mut speed = 1.6f32;
         if v.flee_timer > 0.0 {
             let away = Vec3::new(v.pos.x - v.flee_from.x, 0.0, v.pos.z - v.flee_from.z);
             wish = away.normalize_or_zero();
             speed = 3.0;
+        } else if !brave && threat.is_some() && best_threat < 5.0 {
+            let ti = threat.unwrap().0;
+            let mp = mobs[ti].pos;
+            wish = Vec3::new(v.pos.x - mp.x, 0.0, v.pos.z - mp.z).normalize_or_zero();
+            speed = if v.child { 2.2 } else { 2.8 };
+        } else if brave && threat.is_some() {
+            let (ti, _) = threat.unwrap();
+            let mp = mobs[ti].pos;
+            let to = Vec3::new(mp.x - v.pos.x, 0.0, mp.z - v.pos.z);
+            let d = to.length();
+            if d > 1.3 {
+                wish = to / d.max(0.001);
+                speed = 2.4;
+            }
+            if d < 1.9 && (mp.y - v.pos.y).abs() < 2.2 && v.attack_cd <= 0.0 {
+                let dmg = 2.0 + tool_tier(v) as f32;
+                let inv = 1.0 / d.max(0.3);
+                let m = &mut mobs[ti];
+                m.health -= dmg;
+                m.hurt_timer = 0.35;
+                m.vel.x += to.x * inv * 3.0;
+                m.vel.z += to.z * inv * 3.0;
+                m.vel.y += 2.0;
+                v.attack_cd = 1.0;
+                use_tool(v);
+            }
         } else if night {
             let to_home = Vec3::new(v.home.x - v.pos.x, 0.0, v.home.z - v.pos.z);
             let d = to_home.length();
@@ -460,25 +1264,130 @@ pub fn update_villagers(world: &mut World, villagers: &mut Vec<Villager>, mobs: 
                 wish = to_home / d;
                 speed = 2.0;
             }
+        } else if v.child {
+            let from_center = Vec3::new(v.pos.x - v.center.x, 0.0, v.pos.z - v.center.z);
+            speed = 1.1;
+            if from_center.length() > 8.0 {
+                wish = -from_center.normalize_or_zero();
+            } else {
+                v.wander_timer -= dt;
+                if v.wander_timer <= 0.0 {
+                    v.wander_timer = 2.0 + rng.f32() * 4.0;
+                    if rng.f32() < 0.4 {
+                        v.wander_dir = Vec3::ZERO;
+                    } else {
+                        let a = rng.f32() * TAU;
+                        v.wander_dir = Vec3::new(a.cos(), 0.0, a.sin());
+                    }
+                }
+                wish = v.wander_dir * 0.6;
+            }
         } else {
-            v.wander_timer -= dt;
-            if v.wander_timer <= 0.0 {
-                v.wander_timer = 2.0 + rng.f32() * 4.5;
-                if rng.f32() < 0.3 {
-                    v.wander_dir = Vec3::ZERO;
-                } else {
-                    let a = rng.f32() * TAU;
-                    v.wander_dir = Vec3::new(a.cos(), 0.0, a.sin());
+            // adult daytime: autonomous work
+            if v.work_cd <= 0.0 {
+                if let Some((rx, ry, rz, crop)) = v.replant.take() {
+                    if world.get_block(rx, ry, rz) == AIR {
+                        world.set_block(rx, ry, rz, crop);
+                    }
                 }
             }
-            wish = v.wander_dir;
-            let from_center = Vec3::new(v.pos.x - v.center.x, 0.0, v.pos.z - v.center.z);
-            if from_center.length() > 12.0 {
-                wish = -from_center.normalize_or_zero();
-                v.wander_dir = wish;
+            if v.think_timer <= 0.0 {
+                v.think_timer = 1.4 + rng.f32() * 0.9;
+                if v.task == WorkTask::Idle {
+                    choose_task(world, v, &sheep_positions);
+                    if v.task != WorkTask::Idle {
+                        if let Some(wp) = v.work_pos {
+                            let radius = (task_reach(v.task) - 0.1).max(1.5);
+                            v.path = find_path(world, v.pos, wp, radius);
+                            v.path_idx = 0;
+                        }
+                    }
+                }
+            }
+            // shepherds keep tracking the nearest nearby sheep
+            if v.task == WorkTask::Tend {
+                let mut best: Option<(Vec3, f32)> = None;
+                for &p in &sheep_positions {
+                    if dist_flat(p.x, p.z, v.center.x, v.center.z) > 22.0 {
+                        continue;
+                    }
+                    let d = dist_flat(p.x, p.z, v.pos.x, v.pos.z);
+                    if best.map_or(true, |(_, bd)| d < bd) {
+                        best = Some((p, d));
+                    }
+                }
+                if let Some((p, _)) = best {
+                    v.work_pos = Some(p);
+                } else {
+                    finish_task(v);
+                }
+            }
+            if v.task != WorkTask::Idle {
+                if let Some(wp) = v.work_pos {
+                    let to = Vec3::new(wp.x - v.pos.x, 0.0, wp.z - v.pos.z);
+                    let d = to.length();
+                    let reach = task_reach(v.task);
+                    if d > reach {
+                        // follow BFS waypoints when available; fall back to heading straight
+                        let mut way = to / d.max(0.001);
+                        while v.path_idx < v.path.len() {
+                            let (px, pz) = v.path[v.path_idx];
+                            let pd = dist_flat(px as f32 + 0.5, pz as f32 + 0.5, v.pos.x, v.pos.z);
+                            if pd < 1.0 {
+                                v.path_idx += 1;
+                            } else {
+                                let vx = px as f32 + 0.5 - v.pos.x;
+                                let vz = pz as f32 + 0.5 - v.pos.z;
+                                let l = (vx * vx + vz * vz).sqrt().max(0.001);
+                                way = Vec3::new(vx / l, 0.0, vz / l);
+                                break;
+                            }
+                        }
+                        wish = way;
+                        speed = match v.task {
+                            WorkTask::Build | WorkTask::Chop | WorkTask::Quarry => 2.2,
+                            _ => 2.0,
+                        };
+                    } else if v.work_cd <= 0.0 {
+                        do_task(world, v);
+                    }
+                } else {
+                    finish_task(v);
+                }
+            }
+            if v.task == WorkTask::Idle && wish.length_squared() <= 0.01 {
+                // traders convert gathered logs into planks while idle
+                if v.profession == Profession::Trader && v.work_cd <= 0.0 {
+                    let st = world.village_stock_mut(v.village);
+                    if st.wood > 0 {
+                        st.wood -= 1;
+                        st.planks += 4;
+                        v.work_cd = 1.0;
+                    }
+                }
+                v.wander_timer -= dt;
+                if v.wander_timer <= 0.0 {
+                    v.wander_timer = 2.0 + rng.f32() * 4.5;
+                    if rng.f32() < 0.3 {
+                        v.wander_dir = Vec3::ZERO;
+                    } else {
+                        let a = rng.f32() * TAU;
+                        v.wander_dir = Vec3::new(a.cos(), 0.0, a.sin());
+                    }
+                }
+                wish = v.wander_dir;
+                let from_center = Vec3::new(v.pos.x - v.center.x, 0.0, v.pos.z - v.center.z);
+                if from_center.length() > 12.0 {
+                    wish = -from_center.normalize_or_zero();
+                    v.wander_dir = wish;
+                }
             }
         }
 
+        // when a worker is stuck against an obstacle, sidestep for a moment
+        if v.detour_timer > 0.0 && wish.length_squared() > 0.01 && v.task != WorkTask::Idle {
+            wish = v.detour_dir;
+        }
         let target = wish * speed;
         let k = 1.0 - (-8.0 * dt).exp();
         v.vel.x += (target.x - v.vel.x) * k;
@@ -497,6 +1406,22 @@ pub fn update_villagers(world: &mut World, villagers: &mut Vec<Villager>, mobs: 
             v.yaw += diff * (1.0 - (-8.0 * dt).exp());
         }
 
+        // push through leaves: break foliage cells around a moving villager
+        if wish.length_squared() > 0.05 {
+            let cx = v.pos.x.floor() as i32;
+            let cz = v.pos.z.floor() as i32;
+            let cy = v.pos.y.floor() as i32;
+            for dz in -1..=1i32 {
+                for dx in -1..=1i32 {
+                    for dy in 0..=1i32 {
+                        let (x, z, y) = (cx + dx, cz + dz, cy + dy);
+                        if is_leaf_block(world.get_block(x, y, z)) {
+                            world.set_block(x, y, z, AIR);
+                        }
+                    }
+                }
+            }
+        }
         let mut og = v.on_ground;
         move_mob(world, &mut v.pos, &mut v.vel, VILLAGER_HALF_WIDTH, VILLAGER_HEIGHT, dt, &mut og, true);
         v.on_ground = og;
@@ -507,7 +1432,16 @@ pub fn update_villagers(world: &mut World, villagers: &mut Vec<Villager>, mobs: 
         }
         if v.on_ground && wish.length_squared() > 0.1 && hs < 0.3 {
             v.wander_timer = 0.0;
-            if !night && v.flee_timer <= 0.0 && v.wander_dir.length_squared() > 0.0 {
+            if v.task != WorkTask::Idle && v.detour_timer <= 0.0 {
+                let perp = Vec3::new(-wish.z, 0.0, wish.x);
+                let side = if rng.f32() < 0.5 { 1.0 } else { -1.0 };
+                v.detour_dir = perp * side;
+                v.detour_timer = 0.8 + rng.f32() * 0.7;
+                v.vel.y = 8.2;
+                v.path.clear();
+                v.path_idx = 0;
+                v.think_timer = v.think_timer.min(0.2);
+            } else if !night && v.flee_timer <= 0.0 && v.wander_dir.length_squared() > 0.0 && v.task == WorkTask::Idle {
                 let a = v.yaw + PI * 0.5 + rng.f32() * PI;
                 v.wander_dir = Vec3::new(a.sin(), 0.0, a.cos());
             }
@@ -516,11 +1450,135 @@ pub fn update_villagers(world: &mut World, villagers: &mut Vec<Villager>, mobs: 
             v.health = 0.0;
         }
     }
+
+    // ---- alchemists heal injured neighbours with brewed herbs ----
+    let alchemists: Vec<(usize, (i32, i32), Vec3)> = villagers
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.health > 0.0 && !v.child && v.profession == Profession::Alchemist)
+        .map(|(i, v)| (i, v.village, v.pos))
+        .collect();
+    for (ai, key, apos) in alchemists {
+        if world.village_stock.get(&key).map_or(true, |s| s.herbs == 0) {
+            continue;
+        }
+        let mut target: Option<usize> = None;
+        let mut worst = VILLAGER_MAX_HP - 2.0;
+        for (i, v) in villagers.iter().enumerate() {
+            if i == ai || v.health <= 0.0 || v.village != key || v.health >= worst {
+                continue;
+            }
+            if v.pos.distance(apos) > 10.0 {
+                continue;
+            }
+            target = Some(i);
+            worst = v.health;
+        }
+        if let Some(ti) = target {
+            if let Some(st) = world.village_stock.get_mut(&key) {
+                st.herbs -= 1;
+            }
+            let v = &mut villagers[ti];
+            v.health = (v.health + 6.0).min(VILLAGER_MAX_HP);
+            v.hurt_timer = v.hurt_timer.max(0.2);
+        }
+    }
+
+    // ---- village-level management: housing plan + births ----
+    let mut keys: Vec<(i32, i32)> = Vec::new();
+    for v in villagers.iter() {
+        if v.health > 0.0 && !keys.contains(&v.village) {
+            keys.push(v.village);
+        }
+    }
+    let mut births: Vec<Villager> = Vec::new();
+    for key in keys {
+        world.village_stock_mut(key);
+        let cd = {
+            let e = world.village_birth_cd.entry(key).or_insert(0.0);
+            *e = (*e - dt).max(0.0);
+            *e
+        };
+        let built = *world.village_built.get(&key).unwrap_or(&0);
+        let Some((wx, wz, hv)) = world.village_site(key.0, key.1) else { continue };
+        // plan a new cottage once the shared store can pay for it
+        if built < MAX_BUILT_HOUSES && !world.village_blueprints.contains_key(&key) {
+            let (planks, cobble) = world
+                .village_stock
+                .get(&key)
+                .map(|s| (s.planks, s.cobble))
+                .unwrap_or((0, 0));
+            if planks >= 40 && cobble >= 20 {
+                if let Some(plan) = make_house_plan(world, wx, wz, hv.wrapping_add(built.wrapping_mul(977)), built) {
+                    let mut need_p = 0u32;
+                    let mut need_c = 0u32;
+                    for &(_, _, _, id) in &plan {
+                        if id == OAK_PLANKS {
+                            need_p += 1;
+                        } else if id == COBBLE {
+                            need_c += 1;
+                        }
+                    }
+                    let paid = {
+                        let st = world.village_stock_mut(key);
+                        if st.planks >= need_p && st.cobble >= need_c {
+                            st.planks -= need_p;
+                            st.cobble -= need_c;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if paid {
+                        world.village_blueprints.insert(key, plan);
+                    }
+                }
+            }
+        }
+        // births need a spare built house, enough food and two adults
+        let extra = *world.village_extra.get(&key).unwrap_or(&0);
+        let adults = villagers.iter().filter(|v| v.village == key && v.health > 0.0 && !v.child).count();
+        if cd <= 0.0 && extra < built && extra < MAX_EXTRA_VILLAGERS && adults >= 2 {
+            let food_ok = world.village_stock.get(&key).map_or(false, |s| s.food >= BIRTH_FOOD);
+            if food_ok {
+                if let Some(st) = world.village_stock.get_mut(&key) {
+                    st.food -= BIRTH_FOOD;
+                }
+                world.village_extra.insert(key, extra + 1);
+                world.village_birth_cd.insert(key, BIRTH_COOLDOWN);
+                let index = 5 + extra as u8;
+                let prof = Profession::from_index((((hv >> 8) + index as u32) % 5) as u8).unwrap_or(Profession::Farmer);
+                let ang = (hv % 628) as f32 * 0.01 + extra as f32 * 2.1;
+                let bx = wx as f32 + 0.5 + ang.cos() * 3.0;
+                let bz = wz as f32 + 0.5 + ang.sin() * 3.0;
+                let gy = world.column_info(bx.floor() as i32, bz.floor() as i32).height as f32 + 1.02;
+                let center = villagers
+                    .iter()
+                    .find(|v| v.village == key)
+                    .map(|v| v.center)
+                    .unwrap_or(Vec3::new(wx as f32 + 0.5, gy, wz as f32 + 0.5));
+                births.push(Villager::new_child(key, index, prof, Vec3::new(bx, gy, bz), center, hv));
+            }
+        }
+    }
+
+    // dead villagers: report, free the house slot if an extra villager died
     let dead: Vec<Vec3> = villagers.iter().filter(|v| v.health <= 0.0).map(|v| v.pos).collect();
     for p in dead {
         ev.killed.push(p);
     }
+    let dead_extra: Vec<(i32, i32)> = villagers
+        .iter()
+        .filter(|v| v.health <= 0.0 && v.index >= 5)
+        .map(|v| v.village)
+        .collect();
+    for k in dead_extra {
+        if let Some(e) = world.village_extra.get_mut(&k) {
+            *e = e.saturating_sub(1);
+        }
+    }
     villagers.retain(|v| v.health > 0.0);
+    villagers.extend(births);
     ev
 }
 
@@ -595,7 +1653,22 @@ fn villager_boxes(prof: Profession) -> Vec<VBox> {
 
 pub fn build_villager_mesh(villagers: &[Villager], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
     for v in villagers {
-        let boxes = villager_boxes(v.profession);
+        let mut boxes = villager_boxes(v.profession);
+        if let Some(st) = v.tool {
+            boxes.push(VBox {
+                cx: 0.36,
+                cy: 0.95,
+                cz: 0.22,
+                sx: 0.13,
+                sy: 0.62,
+                sz: 0.13,
+                tile: items::item_props(st.id).tile,
+                front: None,
+                swing: 1,
+                pivot_y: 1.1,
+            });
+        }
+        let scale = if v.child { 0.65 } else { 1.0 };
         let sin_y = v.yaw.sin();
         let cos_y = v.yaw.cos();
         let bright = if v.hurt_timer > 0.0 { 1.35 } else { 1.0 };
@@ -629,7 +1702,7 @@ pub fn build_villager_mesh(villagers: &[Villager], verts: &mut Vec<Vertex>, indi
                     let wx = lx * cos_y + lz * sin_y;
                     let wz = -lx * sin_y + lz * cos_y;
                     verts.push(Vertex {
-                        pos: [v.pos.x + wx, v.pos.y + ly, v.pos.z + wz],
+                        pos: [v.pos.x + wx * scale, v.pos.y + ly * scale, v.pos.z + wz * scale],
                         uv: tile_uv(tile, uv_set[k][0], uv_set[k][1]),
                         light: FACE_SHADE[d] * bright,
                         wave: 0.0,
@@ -1001,4 +2074,352 @@ mod tests {
         }
         let _ = VILLAGE_HOUSES.len();
     }
+
+    fn sim_world() -> (World, (i32, i32), Vec<Villager>, Player) {
+        let (mut w, rx, rz) = find_village(42);
+        if let Some((wx, wz, _)) = w.village_site(rx, rz) {
+            let (cx, cz) = (wx.div_euclid(16), wz.div_euclid(16));
+            for dz in -3..=3 {
+                for dx in -3..=3 {
+                    w.ensure_chunk(cx + dx, cz + dz);
+                }
+            }
+        }
+        let plan = village_plan(&w, rx, rz).unwrap();
+        let player = Player::new(plan.center + Vec3::new(40.0, 0.0, 40.0));
+        (w, plan.key, plan.villagers, player)
+    }
+
+    fn ground_at(w: &World, x: i32, z: i32) -> f32 {
+        w.column_info(x, z).height as f32 + 1.02
+    }
+
+    #[test]
+    fn villagers_eat_repair_tools_regenerate_and_fight() {
+        let (mut w, key, mut villagers, player) = sim_world();
+        let center = villagers[0].center;
+        let mut v = villagers.remove(0);
+        v.profession = Profession::Farmer;
+        v.pos = center;
+        v.vel = Vec3::ZERO;
+        v.home = center;
+        // eat from the shared store when hungry
+        {
+            let st = w.village_stock_mut(key);
+            st.food = 2;
+            st.planks = 5;
+        }
+        v.hunger = 10.0;
+        v.work_cd = 0.0;
+        v.tool = Some(ItemStack::new(starter_tool_id(Profession::Farmer), 1));
+        v.tool.as_mut().unwrap().dur = 1;
+        let mut mobs: Vec<Mob> = Vec::new();
+        let mut rng = Rng::new(11);
+        let mut list = vec![v];
+        for _ in 0..40 {
+            let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        }
+        let st = w.village_stock.get(&key).unwrap();
+        assert!(st.food < 2, "hungry villager should eat from the village store (food {})", st.food);
+        assert!(list[0].hunger > 12.0, "eating restores hunger (hunger {})", list[0].hunger);
+        let max_dur = items::TIER_DURABILITY[0] as u16;
+        assert_eq!(list[0].tool.map(|t| t.dur), Some(max_dur), "low tool should be repaired from stock");
+        assert!(st.planks < 5, "repair consumes one plank");
+
+        // regeneration when well fed
+        list[0].health = 8.0;
+        list[0].hunger = 19.0;
+        for _ in 0..40 {
+            let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        }
+        assert!(list[0].health > 8.4, "well-fed villager regenerates (hp {})", list[0].health);
+
+        // brave Smith fights a zombie at night
+        let (mut w, key, mut villagers, player) = sim_world();
+        let center = villagers[0].center;
+        w.time = 0.75 * crate::world::DAY_LENGTH;
+        let mut smith = villagers.remove(1);
+        smith.profession = Profession::Smith;
+        let gy = ground_at(&w, center.x.floor() as i32 + 2, center.z.floor() as i32);
+        smith.pos = Vec3::new(center.x + 2.0, gy, center.z);
+        smith.home = center;
+        smith.vel = Vec3::ZERO;
+        let mut mobs = vec![Mob::new(MobKind::Zombie, smith.pos + Vec3::new(1.5, 0.0, 0.0))];
+        mobs[0].attack_cooldown = 1.0;
+        let mut list = vec![smith];
+        for _ in 0..60 {
+            let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        }
+        assert!(mobs[0].health < 20.0, "brave Smith should hit the zombie (hp {})", mobs[0].health);
+        let _ = key;
+    }
+
+    #[test]
+    fn villagers_perform_profession_tasks() {
+        // --- Farmer harvests a crop and replants it ---
+        let (mut w, key, villagers, player) = sim_world();
+        let center = villagers[0].center;
+        let mut farmer = villagers.into_iter().find(|v| v.profession == Profession::Farmer).unwrap();
+        let crop = find_crop(&w, center, farmer.pos).expect("village farm has crops");
+        farmer.pos = Vec3::new(crop.0 as f32 + 2.5, ground_at(&w, crop.0 + 2, crop.2), crop.2 as f32 + 0.5);
+        farmer.vel = Vec3::ZERO;
+        w.village_stock_mut(key).food = 8;
+        let mut mobs: Vec<Mob> = Vec::new();
+        let mut rng = Rng::new(5);
+        let mut list = vec![farmer];
+        for _ in 0..200 {
+            let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        }
+        assert!(w.village_stock[&key].food > 8, "Farmer should add harvested food (food {})", w.village_stock[&key].food);
+        // after the replant timer the crop is back on the farm plot
+        let replanted = (0..40).any(|_| {
+            let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+            matches!(w.get_block(crop.0, crop.1, crop.2), DANDELION | DRY_GRASS)
+        });
+        assert!(replanted, "Farmer should replant the harvested crop");
+
+        // --- Trader chops a tree for wood ---
+        let (mut w, key, villagers, player) = sim_world();
+        let center = villagers[0].center;
+        let mut trader = villagers.into_iter().find(|v| v.profession == Profession::Trader).unwrap();
+        let ccx = center.x.floor() as i32;
+        let ccz = center.z.floor() as i32;
+        let mut tree = None;
+        let off = ((ccx as u32).wrapping_mul(31) ^ ccz as u32) % 1000;
+        'find: for &rad in &[10.0f32, 14.0, 18.0] {
+            for k in 0..24u32 {
+                let ang = off as f32 * 0.006 + k as f32 * TAU / 24.0;
+                let x = ccx + (ang.cos() * rad).round() as i32;
+                let z = ccz + (ang.sin() * rad).round() as i32;
+                if !w.is_loaded(x, z) {
+                    continue;
+                }
+                let c = w.column_info(x, z);
+                if c.height <= crate::world::SEA_LEVEL + 2 {
+                    continue;
+                }
+                let top = w.get_block(x, c.height, z);
+                if !is_solid(top) || is_liquid(top) || matches!(top, GRAVEL | FARMLAND) {
+                    continue;
+                }
+                let clear = (1..=5).all(|dy| {
+                    let b = w.get_block(x, c.height + dy, z);
+                    b == AIR || is_plant(b)
+                });
+                if clear {
+                    tree = Some((x, c.height, z));
+                    break 'find;
+                }
+            }
+        }
+        let (tx, ty, tz) = tree.expect("free ground for a test tree");
+        for dy in 1..=3 {
+            w.set_block(tx, ty + dy, tz, OAK_LOG);
+        }
+        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            w.set_block(tx + dx, ty + 3, tz + dz, OAK_LEAVES);
+        }
+        trader.pos = Vec3::new(tx as f32 + 2.5, ground_at(&w, tx + 2, tz), tz as f32 + 0.5);
+        trader.vel = Vec3::ZERO;
+        let (p0, wd0) = {
+            let st = w.village_stock_mut(key);
+            (st.planks, st.wood)
+        };
+        let mut list = vec![trader];
+        for _ in 0..160 {
+            let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        }
+        assert_eq!(w.get_block(tx, ty + 3, tz), AIR, "Trader should chop the tree log");
+        let st = w.village_stock[&key];
+        assert!(
+            st.wood + st.planks > wd0 + p0,
+            "chopping + conversion should add wood/planks (wood {} planks {} before {}/{})",
+            st.wood,
+            st.planks,
+            wd0,
+            p0
+        );
+
+        // --- Smith smelts ore and mines stone/ore ---
+        let (mut w, key, villagers, player) = sim_world();
+        let center = villagers[0].center;
+        let mut smith = villagers.into_iter().find(|v| v.profession == Profession::Smith).unwrap();
+        smith.pos = center;
+        smith.vel = Vec3::ZERO;
+        {
+            let st = w.village_stock_mut(key);
+            st.iron_ore = 1;
+            st.coal = 1;
+            st.iron = 0;
+        }
+        let mut list = vec![smith];
+        for _ in 0..80 {
+            let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        }
+        let st = w.village_stock[&key];
+        assert_eq!((st.iron, st.iron_ore, st.coal), (1, 0, 0), "Smith should smelt iron ore with coal");
+        // quarry a placed coal ore block via an explicit task
+        let (mut w, key, villagers, player) = sim_world();
+        let center = villagers[0].center;
+        let mut smith = villagers.into_iter().find(|v| v.profession == Profession::Smith).unwrap();
+        let ccx = center.x.floor() as i32;
+        let ccz = center.z.floor() as i32;
+        let (qx, qz) = (ccx + 4, ccz + 4);
+        let qy = w.column_info(qx, qz).height - 1;
+        w.set_block(qx, qy, qz, COAL_ORE);
+        {
+            let st = w.village_stock_mut(key);
+            st.coal = 0;
+            st.iron_ore = 0;
+        }
+        smith.pos = Vec3::new(qx as f32 + 1.0, ground_at(&w, qx, qz), qz as f32 + 0.5);
+        smith.think_timer = 999.0;
+        smith.work_cd = 0.0;
+        smith.task = WorkTask::Quarry;
+        smith.work_block = Some((qx, qy, qz));
+        smith.work_pos = Some(Vec3::new(qx as f32 + 0.5, qy as f32, qz as f32 + 0.5));
+        let mut list = vec![smith];
+        for _ in 0..20 {
+            let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        }
+        assert_eq!(w.get_block(qx, qy, qz), AIR, "Smith should quarry the ore block");
+        assert_eq!(w.village_stock[&key].coal, 1, "quarried coal ore adds coal to the store");
+
+        // --- Shepherd collects wool from a sheep ---
+        let (mut w, key, villagers, player) = sim_world();
+        let center = villagers[0].center;
+        let mut shepherd = villagers.into_iter().find(|v| v.profession == Profession::Shepherd).unwrap();
+        let sx = center.x.floor() as i32 + 3;
+        let sz = center.z.floor() as i32;
+        let sy = ground_at(&w, sx, sz);
+        shepherd.pos = Vec3::new(sx as f32 + 0.5, sy, sz as f32 + 0.5);
+        shepherd.vel = Vec3::ZERO;
+        let mut mobs = vec![Mob::new(MobKind::Sheep, Vec3::new(sx as f32 + 1.5, sy, sz as f32 + 1.0))];
+        let mut list = vec![shepherd];
+        for _ in 0..120 {
+            let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        }
+        assert!(w.village_stock[&key].wool >= 1, "Shepherd should collect wool (wool {})", w.village_stock[&key].wool);
+
+        // --- Alchemist gathers herbs and heals an injured neighbour ---
+        let (mut w, key, villagers, player) = sim_world();
+        let center = villagers[0].center;
+        let mut alch = villagers.iter().find(|v| v.profession == Profession::Alchemist).unwrap().clone();
+        let mut patient = villagers.iter().find(|v| v.profession == Profession::Farmer).unwrap().clone();
+        let ccx = center.x.floor() as i32;
+        let ccz = center.z.floor() as i32;
+        let off = ((ccx as u32).wrapping_mul(13) ^ ccz as u32) % 1000;
+        let mut herb = None;
+        'herb: for &rad in &[6.0f32, 10.0, 14.0] {
+            for k in 0..16u32 {
+                let ang = off as f32 * 0.007 + k as f32 * TAU / 16.0;
+                let x = ccx + (ang.cos() * rad).round() as i32;
+                let z = ccz + (ang.sin() * rad).round() as i32;
+                if !w.is_loaded(x, z) {
+                    continue;
+                }
+                let h = w.column_info(x, z).height;
+                let top = w.get_block(x, h, z);
+                if !is_solid(top) || is_liquid(top) || matches!(top, GRAVEL | FARMLAND) {
+                    continue;
+                }
+                if (1..=4).all(|dy| {
+                    let b = w.get_block(x, h + dy, z);
+                    b == AIR || is_plant(b)
+                }) {
+                    herb = Some((x, h, z));
+                    break 'herb;
+                }
+            }
+        }
+        let (ax, ah, az) = herb.expect("free ground for a test herb");
+        w.set_block(ax, ah + 1, az, GLOW_MUSHROOM);
+        let ay = ground_at(&w, ax, az);
+        alch.pos = Vec3::new(ax as f32 + 1.5, ay, az as f32 + 0.5);
+        alch.vel = Vec3::ZERO;
+        w.village_stock_mut(key).herbs = 0;
+        let mut list = vec![alch, patient];
+        for _ in 0..80 {
+            let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        }
+        assert!(w.village_stock[&key].herbs >= 1, "Alchemist should gather the mushroom (herbs {})", w.village_stock[&key].herbs);
+        // injured villager standing next to the alchemist gets healed using a herb
+        let hpos = list[0].pos;
+        list[1].pos = hpos + Vec3::new(1.0, 0.0, 0.0);
+        list[1].health = 8.0;
+        w.village_stock_mut(key).herbs = 1;
+        let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        assert!(list[1].health > 8.5, "Alchemist heals an injured villager (hp {})", list[1].health);
+        assert_eq!(w.village_stock[&key].herbs, 0, "healing consumes one herb");
+    }
+
+    #[test]
+    fn villagers_build_houses_have_children_and_grow_them() {
+        let (mut w, key, mut villagers, player) = sim_world();
+        {
+            let st = w.village_stock_mut(key);
+            st.planks = 220;
+            st.cobble = 110;
+            st.food = 60;
+        }
+        let edits_before: usize = w.edits.values().map(|m| m.len()).sum();
+        let mut mobs: Vec<Mob> = Vec::new();
+        let mut rng = Rng::new(13);
+        for _ in 0..1700 {
+            let _ = update_villagers(&mut w, &mut villagers, &mut mobs, &player, 0.05, &mut rng);
+        }
+        let built = *w.village_built.get(&key).unwrap_or(&0);
+        let edits_after: usize = w.edits.values().map(|m| m.len()).sum();
+        assert!(built >= 1, "villagers should finish at least one house (built {})", built);
+        assert!(edits_after > edits_before + 50, "house blocks should be placed in the world ({} -> {})", edits_before, edits_after);
+        let extra = *w.village_extra.get(&key).unwrap_or(&0);
+        assert!(extra >= 1, "a built house and food should lead to a birth (extra {})", extra);
+        assert!(villagers.len() >= 6, "the village should have an extra villager (len {})", villagers.len());
+        let child = villagers.iter().find(|v| v.child).expect("a child should be born");
+        assert_eq!(child.health > 0.0, true);
+        // child grows into an adult with a starter tool
+        let mut child = child.clone();
+        child.age = CHILD_GROW_SECS - 0.01;
+        let mut list = vec![child];
+        let _ = update_villagers(&mut w, &mut list, &mut mobs, &player, 0.05, &mut rng);
+        assert!(!list[0].child, "child should grow up after CHILD_GROW_SECS");
+        assert!(list[0].tool.is_some(), "grown child gets a starter tool");
+    }
+
+    #[test]
+    fn village_simulation_state_survives_save_roundtrip() {
+        use crate::player::{Player, PlayerSave};
+        let (mut w, key, _villagers, _p) = sim_world();
+        {
+            let st = w.village_stock_mut(key);
+            st.wood = 7;
+            st.planks = 123;
+            st.cobble = 45;
+            st.coal = 6;
+            st.iron_ore = 4;
+            st.iron = 3;
+            st.food = 21;
+            st.wool = 9;
+            st.herbs = 2;
+        }
+        w.village_extra.insert(key, 2);
+        w.village_built.insert(key, 1);
+        let plan = vec![(1i32, 70i32, 2i32, OAK_PLANKS), (3, 71, 4, COBBLE)];
+        w.village_blueprints.insert(key, plan.clone());
+        let p = Player::new(w.spawn);
+        let ps = PlayerSave::from_player(&p);
+        let path = std::env::temp_dir().join(format!("mcr_village_sim_{}.mcr", std::process::id()));
+        let path = path.to_str().unwrap().to_string();
+        w.save_with_nether(&path, &ps, &[], None).expect("save");
+        let (back, _p, _m, _o) = World::load_full(&path).expect("load");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(back.village_stock.get(&key), w.village_stock.get(&key));
+        assert_eq!(back.village_extra.get(&key), Some(&2));
+        assert_eq!(back.village_built.get(&key), Some(&1));
+        assert_eq!(back.village_blueprints.get(&key), Some(&plan));
+        // extra born villagers are reconstructed by village_plan
+        let plan2 = village_plan(&back, key.0, key.1).expect("replan");
+        assert_eq!(plan2.villagers.len(), 7, "5 base + 2 born villagers");
+    }
+
 }
