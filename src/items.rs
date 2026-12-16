@@ -9,25 +9,43 @@ use crate::noise::Rng;
 use crate::world::Cursor;
 
 // ---- non-block item ids (block items use their block id directly) ----
-pub const ITEM_STICK: u16 = 100;
-pub const ITEM_COAL: u16 = 101;
-pub const ITEM_IRON_INGOT: u16 = 102;
-pub const ITEM_GOLD_INGOT: u16 = 103;
-pub const ITEM_DIAMOND: u16 = 104;
-pub const ITEM_RAW_IRON: u16 = 105;
-pub const ITEM_RAW_GOLD: u16 = 106;
-pub const ITEM_BONE: u16 = 107;
-pub const ITEM_STRING: u16 = 108;
-pub const ITEM_REDSTONE_DUST: u16 = 109;
-pub const ITEM_QUARTZ: u16 = 126;
-pub const ITEM_IGNITER: u16 = 127;
-pub const ITEM_BUCKET: u16 = 137;
-pub const ITEM_WATER_BUCKET: u16 = 138;
-pub const ITEM_LAVA_BUCKET: u16 = 139;
-pub const ITEM_BOW: u16 = 140;
-pub const ITEM_ARROW: u16 = 141;
+// Non-block item ids live at 200+, well above the block registry (which grew past 100).
+pub const ITEM_STICK: u16 = 200;
+pub const ITEM_COAL: u16 = 201;
+pub const ITEM_IRON_INGOT: u16 = 202;
+pub const ITEM_GOLD_INGOT: u16 = 203;
+pub const ITEM_DIAMOND: u16 = 204;
+pub const ITEM_RAW_IRON: u16 = 205;
+pub const ITEM_RAW_GOLD: u16 = 206;
+pub const ITEM_BONE: u16 = 207;
+pub const ITEM_STRING: u16 = 208;
+pub const ITEM_REDSTONE_DUST: u16 = 209;
+pub const ITEM_QUARTZ: u16 = 240;
+pub const ITEM_IGNITER: u16 = 241;
+pub const ITEM_BUCKET: u16 = 242;
+pub const ITEM_WATER_BUCKET: u16 = 243;
+pub const ITEM_LAVA_BUCKET: u16 = 244;
+pub const ITEM_BOW: u16 = 245;
+pub const ITEM_ARROW: u16 = 246;
 /// armor ids: ARMOR_ITEM_BASE + tier * 4 + kind (0 helmet, 1 chestplate, 2 leggings, 3 boots)
-pub const ARMOR_ITEM_BASE: u16 = 142;
+pub const ARMOR_ITEM_BASE: u16 = 250;
+
+/// Old saves stored non-block items at 100+, which collided with block ids once the block
+/// registry grew past 100. MCR11 moved them to 200+; this maps legacy ids during migration.
+pub fn migrate_legacy_item_id(id: u16) -> u16 {
+    match id {
+        100..=109 => 200 + (id - 100), // stick, coal, ingots, diamond, ores, bone, string, dust
+        110..=125 => 210 + (id - 110), // tools
+        126 => 240,                    // quartz
+        127 => 241,                    // igniter
+        130..=136 => 230 + (id - 130), // foods
+        137..=139 => 242 + (id - 137), // buckets
+        140 => 245,                    // bow
+        141 => 246,                    // arrow
+        142..=153 => 250 + (id - 142), // armor
+        other => other,
+    }
+}
 pub const BOW_DURABILITY: u16 = 384;
 
 pub fn armor_item(tier: u8, kind: u8) -> u16 {
@@ -57,8 +75,8 @@ pub fn armor_durability(tier: u8, kind: u8) -> u16 {
 }
 
 /// tool ids: TOOL_ITEM_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
-pub const TOOL_ITEM_BASE: u16 = 110;
-pub const FOOD_ITEM_BASE: u16 = 130;
+pub const TOOL_ITEM_BASE: u16 = 210;
+pub const FOOD_ITEM_BASE: u16 = 230;
 
 pub const TIER_NAMES: [&str; 4] = ["WOODEN", "STONE", "IRON", "DIAMOND"];
 pub const TIER_SPEED: [f32; 4] = [2.0, 4.0, 6.0, 8.0];
@@ -225,7 +243,7 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
-        GRASS | DIRT | SAND | RED_SAND | GRAVEL | SNOW | PODZOL | SAVANNA_GRASS | SANDSTONE => (Some(ToolKind::Shovel), None),
+        GRASS | DIRT | SAND | RED_SAND | GRAVEL | SNOW | PODZOL | SAVANNA_GRASS | SANDSTONE | MUD => (Some(ToolKind::Shovel), None),
         _ => (None, None),
     }
 }

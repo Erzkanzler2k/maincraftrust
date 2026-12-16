@@ -17,6 +17,9 @@ pub const SEA_LEVEL: i32 = 60;
 pub const DAY_LENGTH: f64 = 1200.0; // seconds for a full day/night cycle
 pub const SAVE_FILE: &str = "world.mcr";
 pub const REGION: i32 = 160; // landmark placement region size
+pub const SWAMP_HUT_CELL: i32 = 80;
+pub const MANSION_CELL: i32 = 256;
+pub const RUIN_CELL: i32 = 64;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -48,6 +51,9 @@ pub enum Biome {
     Snowy,
     Taiga,
     Mountains,
+    Swamp,
+    DarkForest,
+    BambooJungle,
 }
 
 impl Biome {
@@ -65,6 +71,9 @@ impl Biome {
             Biome::Snowy => "Snowy Plains",
             Biome::Taiga => "Taiga",
             Biome::Mountains => "Mountains",
+            Biome::Swamp => "Swamp",
+            Biome::DarkForest => "Dark Forest",
+            Biome::BambooJungle => "Bamboo Jungle",
         }
     }
 }
@@ -347,9 +356,17 @@ impl World {
         } else if temp < -0.2 {
             if humid > 0.08 { Biome::Taiga } else { Biome::Snowy }
         } else if temp > 0.04 && humid > 0.22 {
-            Biome::Jungle
+            if weird > 0.10 { Biome::BambooJungle } else { Biome::Jungle }
+        } else if humid > 0.20 && (-0.08..=0.20).contains(&temp) && weird < -0.03 {
+            Biome::Swamp
         } else if humid > 0.07 {
-            if (-0.12..=0.13).contains(&temp) && weird > 0.02 { Biome::CherryGrove } else { Biome::Forest }
+            if (-0.12..=0.13).contains(&temp) && weird > 0.02 {
+                Biome::CherryGrove
+            } else if humid > 0.10 && temp <= 0.04 && weird < -0.03 {
+                Biome::DarkForest
+            } else {
+                Biome::Forest
+            }
         } else {
             Biome::Plains
         };
@@ -362,6 +379,13 @@ impl World {
             let f = t - q;
             let terraced = 64.0 + (q + smoothstep(0.6, 0.95, f)) * 5.0;
             hf = raw + (terraced - raw) * bad_w;
+        } else if biome == Biome::Swamp {
+            // low, wet basin with shallow pools dipping below sea level
+            hf = 61.5 + (raw - 64.0) * 0.22 + perlin2(fx * 0.045, fz * 0.045, s.wrapping_add(1281)) * 1.6;
+        } else if biome == Biome::DarkForest {
+            hf = raw + 1.5;
+        } else if biome == Biome::BambooJungle {
+            hf = raw + 0.5;
         }
         let height = (hf.round() as i32).clamp(4, WORLD_HEIGHT as i32 - 6);
 
@@ -440,6 +464,9 @@ impl World {
                     Biome::Beach | Biome::Desert => (SAND, if surf_biome == Biome::Desert { SANDSTONE } else { SAND }),
                     Biome::Badlands => (RED_SAND, TERRA_RED),
                     Biome::Savanna => (SAVANNA_GRASS, DIRT),
+                    Biome::Swamp => (if hash3(wx, 0, wz, s.wrapping_add(1301)) % 3 == 0 { MUD } else { GRASS }, DIRT),
+                    Biome::DarkForest => (PODZOL, DIRT),
+                    Biome::BambooJungle => (GRASS, DIRT),
                     Biome::Taiga => (PODZOL, DIRT),
                     Biome::Snowy => (SNOW, DIRT),
                     Biome::Ocean => (if hash3(wx, 0, wz, s.wrapping_add(71)) % 3 == 0 { SAND } else { GRAVEL }, GRAVEL),
@@ -569,10 +596,14 @@ impl World {
         self.place_big_trees(blocks, cx, cz, x0, z0);
         // ---- big jungle trees ----
         self.place_jungle_trees(blocks, cx, cz, x0, z0);
+        // ---- giant dark forest mushrooms ----
+        self.place_dark_mushrooms(blocks, cx, cz, x0, z0);
         // ---- ice spikes (snowy plains) ----
         self.place_ice_spikes(blocks, cx, cz, x0, z0);
         // ---- landmarks (watchtowers, pyramids) ----
         self.place_structures(blocks, cx, cz, x0, z0);
+        // ---- new biome structures: swamp huts, woodland mansions, ruins ----
+        self.place_new_structures(blocks, cx, cz, x0, z0);
 
         // ---- small plants and cacti ----
         for lz in 0..CHUNK_SIZE {
@@ -637,6 +668,31 @@ impl World {
                     Biome::Badlands if top == RED_SAND => {
                         if r < 0.012 { blocks[above] = DEAD_BUSH; }
                     }
+                    Biome::Swamp if top == GRASS || top == MUD => {
+                        if r < 0.22 { blocks[above] = TALL_GRASS; }
+                        else if r < 0.32 { blocks[above] = DRY_GRASS; }
+                        else if r < 0.36 { blocks[above] = FERN; }
+                    }
+                    Biome::DarkForest if top == PODZOL || top == GRASS => {
+                        if r < 0.10 { blocks[above] = TALL_GRASS; }
+                        else if r < 0.16 { blocks[above] = FERN; }
+                    }
+                    Biome::BambooJungle if top == GRASS => {
+                        if r < 0.45 {
+                            // dense bamboo stalks, 2-4 blocks tall
+                            let hgt = 2 + ((hv >> 8) % 3) as i32;
+                            for dy in 1..=hgt {
+                                let yy = h + 1 + dy;
+                                if yy < WORLD_HEIGHT as i32 && blocks[chunk_idx(lx, yy as usize, lz)] == AIR {
+                                    blocks[chunk_idx(lx, yy as usize, lz)] = BAMBOO;
+                                }
+                            }
+                        } else if r < 0.56 {
+                            blocks[above] = TALL_GRASS;
+                        } else if r < 0.62 {
+                            blocks[above] = FERN;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -676,12 +732,15 @@ impl World {
                     + perlin2(wx as f32 * 0.045, wz as f32 * 0.045, s.wrapping_add(881)) * 0.4;
                 let prob = match col.biome {
                     Biome::Forest => 0.8 * smoothstep(-0.3, 0.15, den),
+                    Biome::DarkForest => 0.82 * smoothstep(-0.35, 0.1, den),
+                    Biome::Swamp => 0.22 * smoothstep(-0.3, 0.2, den),
                     Biome::Plains => 0.03 + 0.2 * smoothstep(0.18, 0.55, den),
                     Biome::CherryGrove => 0.45 * (0.5 + 0.5 * smoothstep(-0.3, 0.2, den)),
                     Biome::Savanna => 0.24 * smoothstep(-0.35, 0.2, den),
                     Biome::Snowy => 0.05,
                     Biome::Taiga => 0.68 * smoothstep(-0.35, 0.2, den),
                     Biome::Mountains => 0.1,
+                    Biome::BambooJungle => 0.06,
                     _ => 0.0,
                 };
                 let r = frand(hv >> 9);
@@ -724,6 +783,47 @@ impl World {
                                 self.stamp(blocks, cx, cz, wx + dx, t, wz + dz, ACACIA_LEAVES, false);
                                 if dx.abs() <= 1 && dz.abs() <= 1 {
                                     self.stamp(blocks, cx, cz, wx + dx, t + 1, wz + dz, ACACIA_LEAVES, false);
+                                }
+                            }
+                        }
+                    }
+                    Biome::DarkForest => {
+                        // thick dark oak: 2x2 trunk and a broad heavy crown
+                        let trunk_h = 5 + (kind % 3) as i32;
+                        for y in 1..=trunk_h {
+                            for (ox, oz) in [(0i32, 0i32), (1, 0), (0, 1), (1, 1)] {
+                                self.stamp(blocks, cx, cz, wx + ox, h + y, wz + oz, OAK_LOG, true);
+                            }
+                        }
+                        let t = top + trunk_h;
+                        for (dy, rad) in [(-1i32, 2i32), (0, 3), (1, 3), (2, 2), (3, 1)] {
+                            self.leaf_layer(blocks, cx, cz, wx, t + dy, wz, rad, true, OAK_LEAVES);
+                        }
+                    }
+                    Biome::Swamp => {
+                        // swamp oak: tall trunk, wide flat crown with hanging leaf curtains
+                        let trunk_h = 4 + (kind % 2) as i32;
+                        for y in 1..=trunk_h {
+                            self.stamp(blocks, cx, cz, wx, h + y, wz, OAK_LOG, true);
+                        }
+                        let t = top + trunk_h;
+                        for dz in -3..=3i32 {
+                            for dx in -3..=3i32 {
+                                if dx * dx + dz * dz <= 10 {
+                                    self.stamp(blocks, cx, cz, wx + dx, t, wz + dz, OAK_LEAVES, false);
+                                }
+                            }
+                        }
+                        for dz in -2..=2i32 {
+                            for dx in -2..=2i32 {
+                                if dx * dx + dz * dz <= 5 && (dx + dz) % 2 == 0 {
+                                    self.stamp(blocks, cx, cz, wx + dx, t + 1, wz + dz, OAK_LEAVES, false);
+                                }
+                                if (dx.abs() == 2 || dz.abs() == 2) && (dx + dz).rem_euclid(3) == 0 {
+                                    let hang = 1 + (kind as i32 + dx + dz).rem_euclid(2);
+                                    for k in 1..=hang {
+                                        self.stamp(blocks, cx, cz, wx + dx, t - k, wz + dz, OAK_LEAVES, false);
+                                    }
                                 }
                             }
                         }
@@ -1121,6 +1221,314 @@ impl World {
                 st(blocks, wx + x, fy + 1, wz + 2, NETHER_BRICK, false);
             }
         }
+    }
+
+    /// Giant red/brown mushrooms scattered through the dark forest.
+    fn place_dark_mushrooms(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
+        let s = self.seed;
+        let cell = 7i32;
+        let gx0 = (x0 - 4).div_euclid(cell);
+        let gx1 = (x0 + CHUNK_SIZE as i32 + 4).div_euclid(cell);
+        let gz0 = (z0 - 4).div_euclid(cell);
+        let gz1 = (z0 + CHUNK_SIZE as i32 + 4).div_euclid(cell);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                let hv = hash2(gx, gz, s.wrapping_add(1400));
+                if frand(hv >> 9) >= 0.28 {
+                    continue;
+                }
+                let wx = gx * cell + (hv % 5) as i32;
+                let wz = gz * cell + ((hv >> 4) % 5) as i32;
+                let col = self.column_info(wx, wz);
+                if col.biome != Biome::DarkForest || col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 14 {
+                    continue;
+                }
+                let h = col.height;
+                let stem_h = 4 + ((hv >> 12) % 3) as i32;
+                for y in 1..=stem_h {
+                    self.stamp(blocks, cx, cz, wx, h + y, wz, MUSHROOM_STEM, true);
+                }
+                let cap = if hv & 1 == 0 { MUSHROOM_CAP_RED } else { MUSHROOM_CAP_BROWN };
+                let t = h + stem_h;
+                for dz in -2..=2i32 {
+                    for dx in -2..=2i32 {
+                        let d2 = dx * dx + dz * dz;
+                        if d2 > 5 {
+                            continue;
+                        }
+                        self.stamp(blocks, cx, cz, wx + dx, t + 1, wz + dz, cap, false);
+                        if dx.abs() <= 1 && dz.abs() <= 1 {
+                            self.stamp(blocks, cx, cz, wx + dx, t + 2, wz + dz, cap, false);
+                        }
+                        if d2 == 5 {
+                            self.stamp(blocks, cx, cz, wx + dx, t, wz + dz, cap, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Deterministic swamp hut site for cell (gx, gz) of the 80-block grid.
+    pub fn swamp_hut_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(1500));
+        if (hv >> 8) % 3 != 0 {
+            return None;
+        }
+        let wx = gx * SWAMP_HUT_CELL + 20 + (hv % 40) as i32;
+        let wz = gz * SWAMP_HUT_CELL + 20 + ((hv >> 4) % 40) as i32;
+        let col = self.column_info(wx, wz);
+        if col.biome != Biome::Swamp || col.height <= SEA_LEVEL + 1 {
+            return None;
+        }
+        for (dx, dz) in [(6, 0), (-6, 0), (0, 6), (0, -6)] {
+            if self.column_info(wx + dx, wz + dz).biome != Biome::Swamp {
+                return None;
+            }
+        }
+        Some((wx, wz, col.height))
+    }
+
+    /// Deterministic woodland mansion site for cell (gx, gz) of the 256-block grid.
+    pub fn mansion_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(1600));
+        if (hv >> 8) % 2 != 0 {
+            return None;
+        }
+        let wx = gx * MANSION_CELL + 50 + (hv % 140) as i32;
+        let wz = gz * MANSION_CELL + 50 + ((hv >> 4) % 140) as i32;
+        let center = self.column_info(wx, wz);
+        if center.biome != Biome::DarkForest || center.height <= SEA_LEVEL + 1 || center.height > WORLD_HEIGHT as i32 - 26 {
+            return None;
+        }
+        let mut min_h = center.height;
+        let mut max_h = center.height;
+        let mut dark = 0;
+        for &(dx, dz) in &[(9, 0), (-9, 0), (0, 7), (0, -7), (8, 6), (-8, -6)] {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome == Biome::DarkForest {
+                dark += 1;
+            }
+            if c.height <= SEA_LEVEL + 1 {
+                return None;
+            }
+            min_h = min_h.min(c.height);
+            max_h = max_h.max(c.height);
+        }
+        if dark < 4 || max_h - min_h > 10 {
+            return None;
+        }
+        Some((wx, wz, center.height))
+    }
+
+    /// Deterministic ruin site for cell (gx, gz) of the 64-block grid (~30% of cells).
+    pub fn ruin_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(1700));
+        if (hv >> 8) % 10 >= 3 {
+            return None;
+        }
+        let wx = gx * RUIN_CELL + 12 + (hv % 36) as i32;
+        let wz = gz * RUIN_CELL + 12 + ((hv >> 4) % 36) as i32;
+        let c = self.column_info(wx, wz);
+        if !matches!(c.biome, Biome::Plains | Biome::Forest | Biome::DarkForest | Biome::BambooJungle | Biome::Savanna)
+            || c.height <= SEA_LEVEL + 1
+            || c.height > WORLD_HEIGHT as i32 - 12
+        {
+            return None;
+        }
+        Some((wx, wz, c.height))
+    }
+
+    fn place_new_structures(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
+        let x1 = x0 + CHUNK_SIZE as i32;
+        let z1 = z0 + CHUNK_SIZE as i32;
+        let (gx0, gx1) = ((x0 - 8).div_euclid(SWAMP_HUT_CELL), (x1 + 8).div_euclid(SWAMP_HUT_CELL));
+        let (gz0, gz1) = ((z0 - 8).div_euclid(SWAMP_HUT_CELL), (z1 + 8).div_euclid(SWAMP_HUT_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.swamp_hut_site(gx, gz) {
+                    self.build_swamp_hut(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        let (gx0, gx1) = ((x0 - 16).div_euclid(MANSION_CELL), (x1 + 16).div_euclid(MANSION_CELL));
+        let (gz0, gz1) = ((z0 - 14).div_euclid(MANSION_CELL), (z1 + 14).div_euclid(MANSION_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.mansion_site(gx, gz) {
+                    self.build_mansion(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        let (gx0, gx1) = ((x0 - 6).div_euclid(RUIN_CELL), (x1 + 6).div_euclid(RUIN_CELL));
+        let (gz0, gz1) = ((z0 - 6).div_euclid(RUIN_CELL), (z1 + 6).div_euclid(RUIN_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.ruin_site(gx, gz) {
+                    self.build_ruin(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+    }
+
+    fn build_swamp_hut(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, gy: i32) {
+        let floor_y = gy + 3;
+        // log stilts from the ground up to the floor
+        for &(dx, dz) in &[(-2i32, -2i32), (2, -2), (-2, 2), (2, 2), (0, -2), (0, 2)] {
+            let g0 = self.column_info(wx + dx, wz + dz).height.min(floor_y);
+            for y in (g0 + 1)..=floor_y {
+                self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, OAK_LOG, true);
+            }
+        }
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                self.stamp(blocks, cx, cz, wx + dx, floor_y, wz + dz, OAK_PLANKS, true);
+                if dx.abs() == 2 || dz.abs() == 2 {
+                    for h in 1..=3 {
+                        let corner = dx.abs() == 2 && dz.abs() == 2;
+                        let door = dz == 2 && dx == 0 && h <= 2;
+                        let window = h == 2 && !corner && !door && ((dx == 0 && dz.abs() == 2) || (dz == 0 && dx.abs() == 2));
+                        let id = if corner {
+                            OAK_LOG
+                        } else if door {
+                            AIR
+                        } else if window {
+                            GLASS
+                        } else {
+                            OAK_PLANKS
+                        };
+                        self.stamp(blocks, cx, cz, wx + dx, floor_y + h, wz + dz, id, true);
+                    }
+                }
+            }
+        }
+        for dz in -3i32..=3 {
+            for dx in -3i32..=3 {
+                if dx.abs() == 3 && dz.abs() == 3 {
+                    continue;
+                }
+                self.stamp(blocks, cx, cz, wx + dx, floor_y + 4, wz + dz, OAK_PLANKS, false);
+            }
+        }
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                self.stamp(blocks, cx, cz, wx + dx, floor_y + 5, wz + dz, OAK_PLANKS, false);
+            }
+        }
+        self.stamp(blocks, cx, cz, wx + 1, floor_y + 1, wz + 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx - 1, floor_y + 1, wz - 1, CRAFTING_TABLE, true);
+    }
+
+    fn build_mansion(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, gy: i32) {
+        let y0 = gy + 1;
+        let top = y0 + 12;
+        // foundation, both floors, roof and cleared interior
+        for dz in -4i32..=4 {
+            for dx in -6i32..=6 {
+                self.stamp(blocks, cx, cz, wx + dx, y0, wz + dz, OAK_PLANKS, true);
+                self.stamp(blocks, cx, cz, wx + dx, y0 + 6, wz + dz, OAK_PLANKS, true);
+                self.stamp(blocks, cx, cz, wx + dx, top, wz + dz, OAK_PLANKS, true);
+                if dx.abs() < 6 && dz.abs() < 4 {
+                    for y in (y0 + 1)..top {
+                        self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, AIR, true);
+                    }
+                }
+            }
+        }
+        // two-storey walls with windows and a front door on the ground floor
+        for h in 0..12i32 {
+            let y = y0 + 1 + h;
+            let upper = y > y0 + 6;
+            for dz in -4i32..=4 {
+                for dx in -6i32..=6 {
+                    if dx.abs() != 6 && dz.abs() != 4 {
+                        continue;
+                    }
+                    let corner = dx.abs() == 6 && dz.abs() == 4;
+                    let door = !upper && dz == 4 && dx.abs() <= 1 && h <= 1;
+                    let window = !corner && !door && (h % 5 == 2) && (dx + dz) % 2 == 0;
+                    let beam = h == 0 || h == 6 || h == 11;
+                    let id = if corner {
+                        OAK_LOG
+                    } else if door {
+                        AIR
+                    } else if window {
+                        GLASS
+                    } else if beam {
+                        OAK_LOG
+                    } else {
+                        OAK_PLANKS
+                    };
+                    self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, id, true);
+                }
+            }
+        }
+        // ground-floor divider with a doorway
+        for dx in -5..=5i32 {
+            for h in 0..5 {
+                if dx.abs() <= 1 && h <= 1 {
+                    continue;
+                }
+                self.stamp(blocks, cx, cz, wx + dx, y0 + 1 + h, wz, OAK_PLANKS, true);
+            }
+        }
+        // furniture: chests on both floors, bookshelves, furnace, crafting table, torches
+        for &(dx, dz) in &[(-5i32, -3i32), (5, -3), (-5, 3), (5, 3)] {
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 1, wz + dz, CHEST, true);
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 7, wz + dz, CHEST, true);
+        }
+        for dx in -4..=-2i32 {
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 1, wz - 3, BOOKSHELF, true);
+        }
+        self.stamp(blocks, cx, cz, wx + 3, y0 + 1, wz - 3, FURNACE, true);
+        self.stamp(blocks, cx, cz, wx + 4, y0 + 1, wz - 3, CRAFTING_TABLE, true);
+        for &(dx, dz) in &[(-3i32, 0i32), (3, 0)] {
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 1, wz + dz, TORCH, true);
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 7, wz + dz, TORCH, true);
+        }
+        // corner log towers with glowstone finials
+        for &(dx, dz) in &[(-6i32, -4i32), (6, -4), (-6, 4), (6, 4)] {
+            for y in (y0 + 1)..=(top + 3) {
+                self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, OAK_LOG, true);
+            }
+            self.stamp(blocks, cx, cz, wx + dx, top + 4, wz + dz, GLOWSTONE, true);
+        }
+    }
+
+    fn build_ruin(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, gy: i32) {
+        let s = self.seed;
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let h = hash3(wx + dx, 1, wz + dz, s.wrapping_add(1800));
+                if h % 5 == 0 {
+                    continue;
+                }
+                let id = match h % 7 {
+                    0 => MOSSY_COBBLE,
+                    1 => STONE_BRICKS,
+                    _ => COBBLE,
+                };
+                self.stamp(blocks, cx, cz, wx + dx, gy, wz + dz, id, true);
+            }
+        }
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                if dx.abs() != 2 && dz.abs() != 2 {
+                    continue;
+                }
+                let h = hash3(wx + dx, 2, wz + dz, s.wrapping_add(1801));
+                let height = (h % 4) as i32;
+                for y in 1..=height {
+                    let id = match (h >> 4) % 6 {
+                        0 => MOSSY_COBBLE,
+                        1 => STONE_BRICKS,
+                        _ => COBBLE,
+                    };
+                    self.stamp(blocks, cx, cz, wx + dx, gy + y, wz + dz, id, true);
+                }
+            }
+        }
+        self.stamp(blocks, cx, cz, wx, gy + 1, wz, CHEST, true);
     }
 
     fn place_structures(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
@@ -3610,7 +4018,7 @@ impl World {
 
     pub fn encode_save6(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave], other: Option<&World>) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"MCRA");
+        out.extend_from_slice(b"MCRB");
         out.push(self.dimension.index());
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.time.to_le_bytes());
@@ -3734,13 +4142,16 @@ impl World {
         fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
         let mut r = Cursor { data: &data, pos: 0 };
         let magic = r.take(4)?;
-        let is_mcr10 = magic == b"MCRA";
+        let is_mcr11 = magic == b"MCRB";
+        let is_mcr10 = magic == b"MCRA" || is_mcr11;
         let is_mcr9 = magic == b"MCR9" || is_mcr10;
         let is_mcr8 = magic == b"MCR8" || is_mcr9;
         let is_mcr7 = magic == b"MCR7" || is_mcr8;
         let is_mcr6 = magic == b"MCR6" || is_mcr7;
         let active_dim = if is_mcr6 { Dimension::from_index(r.u8()?) } else { Dimension::Overworld };
-        let version = if is_mcr10 {
+        let version = if is_mcr11 {
+            7
+        } else if is_mcr10 {
             6
         } else if is_mcr6 {
             5
@@ -3773,7 +4184,7 @@ impl World {
                 edits.entry((cx, cz)).or_default().insert(idx, id);
             }
         }
-        let player = crate::player::PlayerSave::read(&mut r, version)?;
+        let mut player = crate::player::PlayerSave::read(&mut r, version)?;
         let mut mobs = Vec::new();
         if version >= 2 {
             let count = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(256);
@@ -3954,6 +4365,36 @@ impl World {
             read_tnt_observer(&mut world, &mut r)?;
             if let Some(ow) = other.as_mut() {
                 read_tnt_observer(ow, &mut r)?;
+            }
+        }
+        if !is_mcr11 {
+            // legacy saves used item ids 100..153 which now overlap the block registry
+            fn mig(s: &mut Option<crate::items::ItemStack>) {
+                if let Some(st) = s.as_mut() {
+                    st.id = crate::items::migrate_legacy_item_id(st.id);
+                }
+            }
+            for s in player.inv.slots.iter_mut() {
+                mig(s);
+            }
+            for s in player.inv.armor.iter_mut() {
+                mig(s);
+            }
+            let migrate_world = |w: &mut World| {
+                for (_, f) in w.furnaces.iter_mut() {
+                    mig(&mut f.input);
+                    mig(&mut f.fuel);
+                    mig(&mut f.output);
+                }
+                for (_, c) in w.chests.iter_mut() {
+                    for s in c.slots.iter_mut() {
+                        mig(s);
+                    }
+                }
+            };
+            migrate_world(&mut world);
+            if let Some(ow) = other.as_mut() {
+                migrate_world(ow);
             }
         }
         Some((world, player, mobs, other))
@@ -5033,7 +5474,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save(&path, &ps, &[]).expect("save MCR5");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCRA", "save uses MCR10 magic (MCRA)");
+        assert_eq!(&bytes[0..4], b"MCRB", "save uses MCR11 magic (MCRB)");
         let (mut w2, _ps2, _mobs) = World::load(&path).expect("load MCR5");
         assert!(w2.levers_on.contains(&(1, y, 4)), "lever state restored");
         assert!(!w2.redstone_cells.is_empty(), "redstone cells rebuilt from edits");
@@ -5246,7 +5687,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         ow.save_with_nether(&path, &ps, &[], Some(&nether)).expect("save MCR6");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCRA");
+        assert_eq!(&bytes[0..4], b"MCRB");
         assert_eq!(bytes[4], 0, "active dimension overworld");
         let (mut w, _p, _m, other) = World::load_full(&path).expect("load MCR6");
         assert_eq!(w.dimension, Dimension::Overworld);
@@ -5464,7 +5905,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save_with_nether(&path, &ps, &[], None).expect("save MCR7");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCRA");
+        assert_eq!(&bytes[0..4], b"MCRB");
         let (mut w2, _p2, _m2, _other) = World::load_full(&path).expect("load MCR7");
         w2.ensure_chunk(0, 0);
         let pist = w2.pistons.get(&(2, y, 4)).copied().expect("piston state restored");
@@ -5606,7 +6047,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save_with_nether(&path, &ps, &[], None).expect("save MCR8");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCRA");
+        assert_eq!(&bytes[0..4], b"MCRB");
         let (mut w2, _p, _m, _o) = World::load_full(&path).expect("load MCR8");
         assert_eq!(w2.reputation_of((1, -2)), crate::villagers::REP_CAP);
         assert_eq!(w2.reputation_of((3, 4)), -crate::villagers::REP_CAP);
@@ -5706,7 +6147,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save_with_nether(&path, &ps, &[], None).expect("save MCR9");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCRA");
+        assert_eq!(&bytes[0..4], b"MCRB");
         let (mut w2, _p, _m, _o) = World::load_full(&path).expect("load MCR9");
         w2.ensure_chunk(0, 0);
         assert_eq!(w2.observers.get(&(4, y, 4)).map(|s| s.dir), Some(5), "observer facing restored");
@@ -5734,7 +6175,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save_with_nether(&path, &ps, &[], None).expect("save MCR10");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCRA", "armor save uses MCR10 magic (MCRA)");
+        assert_eq!(&bytes[0..4], b"MCRB", "armor save uses MCR11 magic (MCRB)");
         let (_w, ps2, _m, _o) = World::load_full(&path).expect("load MCR10");
         assert_eq!(ps2.inv.armor[0].map(|s| s.id), Some(armor_item(2, 0)));
         assert_eq!(ps2.inv.armor[1].map(|s| s.id), Some(armor_item(1, 1)));
@@ -5867,6 +6308,179 @@ mod tests {
         let mut nether = World::new_with_dimension(42, Dimension::Nether);
         nether.ensure_chunk(0, 0);
         assert!(nether.strike_lightning(4, 4).is_none(), "no lightning in the Nether");
+    }
+
+
+    #[test]
+    fn new_biomes_generate_with_their_features() {
+        let mut samples: HashMap<&'static str, (u32, i32, i32)> = HashMap::new();
+        let mut seen = HashSet::new();
+        'seeds: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024] {
+            let w = World::new(seed);
+            for z in (-2600..=2600).step_by(40) {
+                for x in (-2600..=2600).step_by(40) {
+                    let b = w.column_info(x, z).biome;
+                    match b {
+                        Biome::Swamp | Biome::DarkForest | Biome::BambooJungle => {
+                            seen.insert(b);
+                            samples.entry(b.name()).or_insert((seed, x, z));
+                        }
+                        _ => {}
+                    }
+                }
+                if seen.len() == 3 {
+                    break 'seeds;
+                }
+            }
+        }
+        assert!(seen.contains(&Biome::Swamp), "no swamp found across seeds");
+        assert!(seen.contains(&Biome::DarkForest), "no dark forest found across seeds");
+        assert!(seen.contains(&Biome::BambooJungle), "no bamboo jungle found across seeds");
+        let count_features = |name: &str| -> HashMap<u8, usize> {
+            let (seed, sx, sz) = samples[name];
+            let mut w = World::new(seed);
+            let (cx0, cz0) = (sx >> 4, sz >> 4);
+            for dz in -4..=4 {
+                for dx in -4..=4 {
+                    w.ensure_chunk(cx0 + dx, cz0 + dz);
+                }
+            }
+            let mut counts: HashMap<u8, usize> = HashMap::new();
+            for ch in w.chunks.values() {
+                for &b in ch.blocks.iter() {
+                    *counts.entry(b).or_default() += 1;
+                }
+            }
+            counts
+        };
+        let swamp = count_features("Swamp");
+        assert!(swamp.get(&MUD).copied().unwrap_or(0) > 20, "swamp should have mud patches");
+        assert!(swamp.get(&WATER).copied().unwrap_or(0) > 50, "swamp should have shallow pools");
+        assert!(swamp.get(&OAK_LEAVES).copied().unwrap_or(0) > 50, "swamp oaks expected");
+        let dark = count_features("Dark Forest");
+        assert!(dark.get(&MUSHROOM_STEM).copied().unwrap_or(0) > 5, "giant mushroom stems expected");
+        let caps = dark.get(&MUSHROOM_CAP_RED).copied().unwrap_or(0) + dark.get(&MUSHROOM_CAP_BROWN).copied().unwrap_or(0);
+        assert!(caps > 10, "giant mushroom caps expected, got {}", caps);
+        assert!(dark.get(&PODZOL).copied().unwrap_or(0) > 100, "dark forest floor is podzol");
+        let bamboo = count_features("Bamboo Jungle");
+        assert!(bamboo.get(&BAMBOO).copied().unwrap_or(0) > 100, "bamboo stalks expected, got {:?}", bamboo.get(&BAMBOO));
+    }
+
+    #[test]
+    fn new_structures_generate_with_loot_chests() {
+        // --- swamp hut ---
+        let mut hut = None;
+        'hut_scan: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13] {
+            let w = World::new(seed);
+            for gz in -4..=4 {
+                for gx in -4..=4 {
+                    if let Some(site) = w.swamp_hut_site(gx, gz) {
+                        assert_eq!(Some(site), w.swamp_hut_site(gx, gz), "site finder deterministic");
+                        hut = Some((seed, site));
+                        break 'hut_scan;
+                    }
+                }
+            }
+        }
+        let (seed, (wx, wz, gy)) = hut.expect("no swamp hut site found");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((wx >> 4) + dx, (wz >> 4) + dz);
+            }
+        }
+        // concrete blocks may land in an adjacent chunk; scan the footprint for structure blocks
+        let mut has_planks = false;
+        let mut has_log = false;
+        let mut has_chest = false;
+        for z in (wz - 3)..=(wz + 3) {
+            for x in (wx - 3)..=(wx + 3) {
+                for y in gy..=(gy + 10) {
+                    match w.get_block(x, y, z) {
+                        OAK_PLANKS => has_planks = true,
+                        OAK_LOG => has_log = true,
+                        CHEST => has_chest = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(has_planks && has_log && has_chest, "swamp hut blocks missing (planks {has_planks}, log {has_log}, chest {has_chest})");
+
+        // --- woodland mansion ---
+        let mut man = None;
+        'man_scan: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13, 7, 21] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.mansion_site(gx, gz) {
+                        assert_eq!(Some(site), w.mansion_site(gx, gz), "mansion site deterministic");
+                        man = Some((seed, site));
+                        break 'man_scan;
+                    }
+                }
+            }
+        }
+        let (seed, (wx, wz, gy)) = man.expect("no mansion site found");
+        let mut w = World::new(seed);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                w.ensure_chunk((wx >> 4) + dx, (wz >> 4) + dz);
+            }
+        }
+        let y0 = gy + 1;
+        assert_eq!(w.get_block(wx, y0, wz), OAK_PLANKS, "mansion ground floor exists");
+        let mut chests = 0;
+        let mut shelves = 0;
+        let mut furnaces = 0;
+        for z in (wz - 4)..=(wz + 4) {
+            for x in (wx - 6)..=(wx + 6) {
+                for y in y0..=(y0 + 8) {
+                    match w.get_block(x, y, z) {
+                        CHEST => chests += 1,
+                        BOOKSHELF => shelves += 1,
+                        FURNACE => furnaces += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(chests >= 8, "mansion chests on both floors, got {}", chests);
+        assert!(shelves >= 3, "mansion bookshelves, got {}", shelves);
+        assert_eq!(furnaces, 1, "mansion furnace");
+
+        // --- ruins ---
+        let mut ruin = None;
+        'ruin_scan: for seed in [1u32, 42, 777, 31337, 20261214] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.ruin_site(gx, gz) {
+                        ruin = Some((seed, site));
+                        break 'ruin_scan;
+                    }
+                }
+            }
+        }
+        let (seed, (wx, wz, gy)) = ruin.expect("no ruin site found");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((wx >> 4) + dx, (wz >> 4) + dz);
+            }
+        }
+        assert_eq!(w.get_block(wx, gy + 1, wz), CHEST, "ruin treasure chest");
+        let mut stone = 0;
+        for z in (wz - 2)..=(wz + 2) {
+            for x in (wx - 2)..=(wx + 2) {
+                for y in gy..=(gy + 4) {
+                    if matches!(w.get_block(x, y, z), COBBLE | STONE_BRICKS | MOSSY_COBBLE) {
+                        stone += 1;
+                    }
+                }
+            }
+        }
+        assert!(stone > 10, "ruin masonry expected, got {}", stone);
     }
 
 }

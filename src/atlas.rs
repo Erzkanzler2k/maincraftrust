@@ -170,6 +170,12 @@ pub mod t {
     pub const ARROW: u8 = 185;
     /// 12 armor tiles: ARMOR_BASE + tier * 4 + kind (helmet, chestplate, leggings, boots)
     pub const ARMOR_BASE: u8 = 186;
+    // new-biome blocks (row 12 cols 6-10)
+    pub const BAMBOO: u8 = 198;
+    pub const MUD: u8 = 199;
+    pub const MUSHROOM_STEM: u8 = 200;
+    pub const MUSHROOM_CAP_RED: u8 = 201;
+    pub const MUSHROOM_CAP_BROWN: u8 = 202;
 }
 
 pub type Rgba = [u8; 4];
@@ -1640,6 +1646,63 @@ pub fn build_atlas() -> Vec<u8> {
             }
         }
     }
+    // 198 bamboo: green segmented stalk cross-sprite with small leaves
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BAMBOO };
+        p.clear();
+        for y in 0..TILE {
+            let seg = y % 5 == 0;
+            for x in 7..9 {
+                p.put(x, y, if seg { [150, 196, 104, 255] } else if x == 7 { [104, 168, 74, 255] } else { [126, 188, 86, 255] });
+            }
+        }
+        for (x, y) in [(9usize, 4usize), (10, 3), (5, 7), (6, 8), (9, 11), (10, 10), (5, 2), (4, 3)] {
+            p.put(x, y, [88, 158, 66, 255]);
+        }
+    }
+    // 199 mud: dark wet brown mottled surface
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::MUD };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x / 2, y / 2, 230) * 0.65 + p.noise(x, y, 231) * 0.35;
+                let c = if v > 0.68 { [86, 64, 46] } else if v > 0.42 { [70, 52, 38] } else { [52, 38, 28] };
+                p.put(x, y, shade(c, (p.noise(x, y, 232) - 0.5) * 12.0));
+            }
+        }
+    }
+    // 200 mushroom stem: pale fibrous vertical texture
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::MUSHROOM_STEM };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let fiber = (x % 3 == 0) as u8;
+                let n = (p.noise(x, y, 233) - 0.5) * 14.0;
+                let c = if fiber == 1 { [196, 184, 166] } else { [222, 212, 196] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 201 red mushroom cap with white spots; 202 brown cap with darker patches
+    for (tile, red) in [(t::MUSHROOM_CAP_RED, true), (t::MUSHROOM_CAP_BROWN, false)] {
+        let mut p = Painter { buf: &mut buf, tile };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let spot = p.noise(x / 3, y / 3, 234) > 0.72 && p.noise(x, y, 235) > 0.45;
+                let n = (p.noise(x, y, 236) - 0.5) * 12.0;
+                let c = if red {
+                    if spot { [238, 230, 224] } else if p.noise(x, y, 237) > 0.55 { [188, 40, 34] } else { [164, 30, 26] }
+                } else if spot {
+                    [126, 88, 52]
+                } else if p.noise(x, y, 238) > 0.55 {
+                    [150, 108, 66]
+                } else {
+                    [130, 92, 56]
+                };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
     // 32 bookshelf
     {
         let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
@@ -2402,6 +2465,10 @@ mod tests {
             }
             assert!(painted > 20, "armor tile {} looks empty ({} pixels)", tile, painted);
         }
+        let mud = tile_avg(&buf, t::MUD);
+        assert!(mud[0] > mud[2], "mud should be warm brown: {mud:?}");
+        let red_cap = tile_avg(&buf, t::MUSHROOM_CAP_RED);
+        assert!(red_cap[0] > red_cap[1] * 1.4, "red mushroom cap should be red: {red_cap:?}");
         let tnt = tile_avg(&buf, t::TNT);
         assert!(tnt[0] > tnt[1] * 1.6, "TNT tile should be red: {tnt:?}");
         let obs_on = tile_avg(&buf, t::OBSERVER_ON);

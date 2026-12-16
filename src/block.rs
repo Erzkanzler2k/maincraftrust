@@ -142,6 +142,12 @@ pub const TNT: u8 = 103;
 pub const TNT_ARMED: u8 = 104;
 pub const OBSERVER: u8 = 105;
 pub const OBSERVER_ON: u8 = 106;
+// new-biome blocks: bamboo, mud and giant mushroom parts
+pub const BAMBOO: u8 = 107;
+pub const MUD: u8 = 108;
+pub const MUSHROOM_STEM: u8 = 109;
+pub const MUSHROOM_CAP_RED: u8 = 110;
+pub const MUSHROOM_CAP_BROWN: u8 = 111;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -168,7 +174,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 107;
+pub const BLOCK_COUNT: usize = 112;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -316,6 +322,11 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: TNT, ..cube("TNT", t::TNT_ARMED, t::TNT_ARMED, t::TNT_ARMED, true, 0.1) },                     // 104
     BlockDef { drop: OBSERVER, ..cube("Observer", t::OBSERVER, t::OBSERVER, t::OBSERVER, true, 1.2) },              // 105
     BlockDef { drop: OBSERVER, ..cube("Observer", t::OBSERVER_ON, t::OBSERVER_ON, t::OBSERVER_ON, true, 1.2) },     // 106
+    plant("Bamboo", t::BAMBOO, BAMBOO),                                                  // 107
+    BlockDef { drop: MUD, ..cube("Mud", t::MUD, t::MUD, t::MUD, true, 0.5) },             // 108
+    BlockDef { drop: MUSHROOM_STEM, ..cube("Mushroom Stem", t::MUSHROOM_STEM, t::MUSHROOM_STEM, t::MUSHROOM_STEM, true, 0.4) }, // 109
+    BlockDef { drop: MUSHROOM_CAP_RED, ..cube("Red Mushroom Block", t::MUSHROOM_CAP_RED, t::MUSHROOM_CAP_RED, t::MUSHROOM_CAP_RED, true, 0.4) }, // 110
+    BlockDef { drop: MUSHROOM_CAP_BROWN, ..cube("Brown Mushroom Block", t::MUSHROOM_CAP_BROWN, t::MUSHROOM_CAP_BROWN, t::MUSHROOM_CAP_BROWN, true, 0.4) }, // 111
 ];
 
 #[inline]
