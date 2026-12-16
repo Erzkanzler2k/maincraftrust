@@ -582,8 +582,9 @@ impl FurnaceState {
             Some(o) => o.id == res && (o.count as u16) < item_props(res).max_stack as u16,
         }
     }
-    /// Advance the furnace by dt seconds.
-    pub fn tick(&mut self, dt: f32) {
+    /// Advance the furnace by dt seconds. Returns true when an item finished smelting this tick.
+    pub fn tick(&mut self, dt: f32) -> bool {
+        let mut completed = false;
         if self.burn_time <= 0.0 && self.can_smelt() && self.has_fuel() {
             if let Some(f) = self.fuel.as_mut() {
                 let v = fuel_value(f.id).unwrap_or(0.0);
@@ -612,6 +613,7 @@ impl FurnaceState {
                                 Some(o) if o.id == res => o.count += 1,
                                 _ => self.output = Some(ItemStack::new(res, 1)),
                             }
+                            completed = true;
                         }
                     }
                 }
@@ -621,6 +623,7 @@ impl FurnaceState {
         } else {
             self.cook_progress = 0.0;
         }
+        completed
     }
 
     pub fn write(&self, out: &mut Vec<u8>) {

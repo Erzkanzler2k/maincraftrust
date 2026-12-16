@@ -20,6 +20,7 @@ use crate::noise::Rng;
 use crate::player::{GameMode, Input, Player, PlayerSave, PLAYER_HALF_WIDTH, PLAYER_HEIGHT};
 use crate::stream::{self, WorkerPool};
 use crate::shaders;
+use crate::sound::Sfx;
 use crate::world::{World, CHUNK_SIZE, DAY_LENGTH, SAVE_FILE};
 
 pub const RENDER_DISTANCE: i32 = 7;
@@ -273,6 +274,17 @@ pub struct Renderer {
     pub loaded_from_save: bool,
     break_particles_pending: Option<(IVec3, u8)>,
     audio: crate::sound::AudioEngine,
+    prev_health: f32,
+    prev_on_ground: bool,
+    prev_in_water: bool,
+    prev_vel_y: f32,
+    foot_accum: f32,
+    swim_accum: f32,
+    mob_ambient_timer: f32,
+    mining_sfx_timer: f32,
+    env_timer: f32,
+    underground: bool,
+    near_water: bool,
 }
 
 impl Renderer {
@@ -898,6 +910,17 @@ impl Renderer {
             loaded_from_save,
             break_particles_pending: None,
             audio: crate::sound::AudioEngine::new(),
+            prev_health: 20.0,
+            prev_on_ground: false,
+            prev_in_water: false,
+            prev_vel_y: 0.0,
+            foot_accum: 0.0,
+            swim_accum: 0.0,
+            mob_ambient_timer: 2.0,
+            mining_sfx_timer: 0.0,
+            env_timer: 0.0,
+            underground: false,
+            near_water: false,
         };
         // make sure the area around the player has terrain immediately
         let pcx = renderer.player.pos.x.div_euclid(16.0) as i32;
@@ -1174,6 +1197,9 @@ impl Renderer {
         self.in_menu = false;
         self.inventory_open = false;
         self.fade = 1.0;
+        self.prev_health = self.player.health;
+        self.foot_accum = 0.0;
+        self.swim_accum = 0.0;
         self.capture_cursor_inner();
     }
 
@@ -1228,6 +1254,7 @@ impl Renderer {
     }
 
     fn activate_ui(&mut self, action: UiAction) {
+        self.audio.play(Sfx::UiClick, None);
         match action {
             UiAction::Play => self.enter_play(),
             UiAction::NewWorld => self.start_new_world(),
@@ -1265,6 +1292,7 @@ impl Renderer {
     }
 
     fn click_editor_slot(&mut self, slot: UiSlot) {
+        self.audio.play(Sfx::UiClick, None);
         match slot {
             UiSlot::SkinColor(row, idx) => {
                 let pal = atlas::skin_palette(row as usize);
@@ -1320,10 +1348,12 @@ impl Renderer {
         self.craft_result = None;
         self.preview_rect = None;
         self.ui_slots.clear();
+        self.audio.play(Sfx::UiOpen, None);
         self.release_cursor();
     }
 
     fn close_inventory(&mut self) {
+        self.audio.play(Sfx::UiClose, None);
         if let Some(hs) = self.held_stack.take() {
             self.give_or_drop(hs);
         }
@@ -1340,6 +1370,7 @@ impl Renderer {
     }
 
     fn toggle_mode(&mut self) {
+        self.audio.play(Sfx::UiOpen, None);
         match self.player.mode {
             GameMode::Survival => {
                 self.player.mode = GameMode::Creative;
@@ -1384,7 +1415,8 @@ impl Renderer {
     }
 
     /// Apply wear to a tool in the selected slot; breaks the tool at zero durability.
-    fn damage_held_tool(&mut self, amount: u16) {
+    /// Returns true when the tool broke.
+    fn damage_held_tool(&mut self, amount: u16) -> bool {
         let i = self.player.selected.min(8);
         let mut broke = false;
         if let Some(s) = self.player.inv.slots[i].as_mut() {
@@ -1399,6 +1431,7 @@ impl Renderer {
             self.player.inv.slots[i] = None;
             self.toast = Some(("TOOL BROKE".into(), 1.6));
         }
+        broke
     }
 
     fn spawn_item_entity(&mut self, pos: Vec3, item: ItemStack, vel: Vec3) {
@@ -1441,6 +1474,7 @@ impl Renderer {
 
     /// The click handler for inventory / crafting / furnace / creative-catalog regions.
     fn click_ui_slot(&mut self, slot: UiSlot, right: bool) {
+        self.audio.play(Sfx::UiClick, None);
         match slot {
             UiSlot::CreativeBlock(b) => {
                 let sel = self.player.selected;
@@ -1546,6 +1580,7 @@ impl Renderer {
             None => self.held_stack = Some(result),
             Some(h) => h.count += result.count,
         }
+        self.audio.play(Sfx::Craft, None);
     }
 
     fn click_inv_slot(&mut self, i: usize) {
@@ -1668,7 +1703,8 @@ impl Renderer {
         }
     }
 
-    fn update_item_entities(&mut self, dt: f32) {
+    fn update_item_entities(&mut self, dt: f32) -> usize {
+        let mut picked = 0usize;
         let Renderer { item_entities, world, player, .. } = self;
         let center = player.pos + Vec3::new(0.0, 0.9, 0.0);
         let survival = player.mode == GameMode::Survival;
@@ -1713,10 +1749,14 @@ impl Renderer {
                 let stack = item_entities[i].item;
                 match player.inv.add(stack) {
                     None => {
+                        picked += 1;
                         item_entities.remove(i);
                         continue;
                     }
                     Some(left) => {
+                        if left.count != stack.count {
+                            picked += 1;
+                        }
                         item_entities[i].item = left;
                         item_entities[i].pickup_delay = 0.6;
                     }
@@ -1725,6 +1765,49 @@ impl Renderer {
             i += 1;
         }
         item_entities.retain(|e| e.age < ITEM_LIFETIME && e.pos.y > -40.0);
+        picked
+    }
+
+    /// Build the audio environment for this frame and hand it to the engine.
+    fn update_audio(&mut self, dt: f32) {
+        use crate::sound::{AudioEnv, Mode};
+        self.env_timer -= dt;
+        if self.env_timer <= 0.0 {
+            self.env_timer = 0.35;
+            let p = self.player.pos;
+            let (bx, by, bz) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+            let roofed = !self.world.exposed_to_sky(bx, by + 2, bz);
+            self.underground = roofed && by < 56;
+            let mut water = false;
+            'scan: for dy in -1..=2 {
+                for dz in -4..=4 {
+                    for dx in -4..=4 {
+                        if is_water(self.world.get_block(bx + dx, by + dy, bz + dz)) {
+                            water = true;
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+            self.near_water = water;
+        }
+        let mode = if self.in_menu || self.loading.is_some() {
+            Mode::Menu
+        } else if self.playing {
+            Mode::Playing
+        } else {
+            Mode::Paused
+        };
+        let env = AudioEnv {
+            mode,
+            daylight: self.world.daylight(),
+            listener_pos: self.player.eye(),
+            listener_right: self.player.right(),
+            underground: self.underground && mode == Mode::Playing,
+            near_water: self.near_water,
+            in_water: self.player.in_water,
+        };
+        self.audio.update(&env);
     }
 
     /// (target, loaded, meshed) chunk counts within the render distance around the player.
@@ -2174,6 +2257,7 @@ impl Renderer {
                         self.close_inventory();
                     } else if self.playing {
                         self.pause();
+                        self.audio.play(Sfx::UiOpen, None);
                     } else {
                         self.capture_cursor_inner();
                     }
@@ -2466,23 +2550,84 @@ impl Renderer {
         } else if self.playing && !self.inventory_open {
             self.world.time = (self.world.time + dt as f64).rem_euclid(DAY_LENGTH);
             let input = self.build_input();
+            let sprinting = input.sprint;
+            let prev_pos = self.player.pos;
+            let prev_health = self.player.health;
+            let prev_on_ground = self.player.on_ground;
+            let prev_in_water = self.player.in_water;
+            let prev_vel_y = self.player.vel.y;
             let Renderer { world, player, .. } = self;
             player.update(dt, world, input);
             self.jump_pressed = false;
+            let mut death_cued = false;
             // survival death: drop the whole inventory where the player died, then respawn
             if self.player.health <= 0.0 && self.player.mode == GameMode::Survival {
+                self.audio.play(Sfx::PlayerDeath, None);
+                death_cued = true;
                 self.drop_inventory_on_death();
                 self.player.respawn();
                 self.toast = Some(("YOU DIED - ITEMS DROPPED".into(), 3.0));
             }
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
             self.update_interaction(dt);
-            let killed = {
+            // ---- movement, landing, water cues ----
+            let dx = self.player.pos.x - prev_pos.x;
+            let dz = self.player.pos.z - prev_pos.z;
+            let moved_h = (dx * dx + dz * dz).sqrt();
+            let feet_pos = self.player.pos;
+            if !prev_in_water && self.player.in_water {
+                self.audio.play(Sfx::Splash, Some(feet_pos));
+            }
+            if !prev_on_ground && self.player.on_ground && !self.player.flying && prev_vel_y < -6.0 {
+                self.audio.play(Sfx::Land, Some(feet_pos));
+            }
+            if self.player.on_ground && !self.player.flying && !self.player.in_water {
+                self.foot_accum += moved_h;
+                let stride = if sprinting { 1.35 } else { 1.75 };
+                if self.foot_accum >= stride {
+                    self.foot_accum = 0.0;
+                    let bx = feet_pos.x.floor() as i32;
+                    let by = (feet_pos.y - 0.2).floor() as i32;
+                    let bz = feet_pos.z.floor() as i32;
+                    let under = self.world.get_block(bx, by, bz);
+                    if under != AIR && !is_liquid(under) {
+                        self.audio.play(
+                            Sfx::Footstep(under),
+                            Some(Vec3::new(bx as f32 + 0.5, by as f32 + 1.0, bz as f32 + 0.5)),
+                        );
+                    }
+                }
+                self.swim_accum = 0.0;
+            } else if self.player.in_water {
+                self.foot_accum = 0.0;
+                self.swim_accum += dt;
+                if moved_h > 0.25 && self.swim_accum >= 0.85 {
+                    self.swim_accum = 0.0;
+                    self.audio.play(Sfx::Swim, Some(feet_pos));
+                }
+            } else {
+                self.foot_accum = 0.0;
+                self.swim_accum = 0.0;
+            }
+            let tick = {
                 let Renderer { world, player, mobs, arrows, mob_rng, .. } = self;
                 mobs::update_mobs(world, mobs, player, arrows, dt, mob_rng)
             };
-            mobs::update_arrows(&self.world, &mut self.arrows, &mut self.player, dt);
-            for (kind, pos) in killed {
+            let arrow_cues = mobs::update_arrows(&self.world, &mut self.arrows, &mut self.player, dt);
+            for pos in &tick.blasts {
+                self.audio.play(Sfx::Explosion, Some(*pos));
+            }
+            for pos in &tick.arrow_shots {
+                self.audio.play(Sfx::BowShoot, Some(*pos));
+            }
+            for pos in &tick.hisses {
+                self.audio.play(Sfx::CreeperHiss, Some(*pos));
+            }
+            for cue in &arrow_cues {
+                self.audio.play(Sfx::ArrowHit, Some(cue.pos));
+            }
+            for &(kind, pos) in &tick.killed {
+                self.audio.play(Sfx::MobDeath(kind), Some(pos));
                 if kind == mobs::MobKind::Creeper {
                     // the creeper died in its own blast: a burst of dust instead of loot
                     self.spawn_particles_at(pos + Vec3::new(0.0, 0.7, 0.0), atlas::t::STONE, 30);
@@ -2493,6 +2638,26 @@ impl Renderer {
                 for st in loot {
                     self.scatter_item(drop_pos, st);
                 }
+            }
+            // random ambient mob voices nearby
+            self.mob_ambient_timer -= dt;
+            if self.mob_ambient_timer <= 0.0 {
+                self.mob_ambient_timer = 4.0 + self.mob_rng.f32() * 4.0;
+                let pp = self.player.pos;
+                let candidates: Vec<(mobs::MobKind, Vec3)> = self
+                    .mobs
+                    .iter()
+                    .filter(|m| m.pos.distance(pp) < 20.0 && m.kind != mobs::MobKind::Creeper)
+                    .map(|m| (m.kind, m.pos + Vec3::new(0.0, m.kind.height() * 0.6, 0.0)))
+                    .collect();
+                if !candidates.is_empty() {
+                    let i = ((self.mob_rng.f32() * candidates.len() as f32) as usize) % candidates.len();
+                    let (k, p) = candidates[i];
+                    self.audio.play(Sfx::MobAmbient(k), Some(p));
+                }
+            }
+            if !death_cued && self.player.health < prev_health - 0.001 {
+                self.audio.play(Sfx::PlayerHurt, None);
             }
             self.spawn_timer += dt;
             if self.spawn_timer > 2.5 && self.mobs.len() < 14 {
@@ -2512,8 +2677,14 @@ impl Renderer {
                 mobs::try_spawn_cave(world, mobs, player.pos, mob_rng);
             }
             self.world.tick_water(dt);
-            self.world.tick_furnaces(dt);
-            self.update_item_entities(dt);
+            let smelted = self.world.tick_furnaces(dt);
+            for p in smelted {
+                self.audio.play(Sfx::FurnaceDone, Some(Vec3::new(p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5)));
+            }
+            let picked = self.update_item_entities(dt);
+            for _ in 0..picked.min(3) {
+                self.audio.play(Sfx::Pickup, None);
+            }
             self.update_particles(dt);
             self.save_timer += dt;
             if self.save_timer > 20.0 {
@@ -2534,6 +2705,7 @@ impl Renderer {
         if self.loading.is_none() {
             self.update_chunks();
         }
+        self.update_audio(dt);
         self.render();
         if self.pace_mailbox {
             // Mailbox displays the newest presented frame at each vblank, so rendering at 93% of
@@ -2611,6 +2783,7 @@ impl Renderer {
         let held = self.player.held();
         let creative = self.player.mode == GameMode::Creative;
         self.break_need_hint = None;
+        self.mining_sfx_timer = (self.mining_sfx_timer - dt).max(0.0);
 
         // nearest mob under the crosshair
         let mut mob_hit: Option<(usize, f32)> = None;
@@ -2635,12 +2808,15 @@ impl Renderer {
             if let Some(h) = hit {
                 if h.id == CRAFTING_TABLE {
                     self.open_inventory(InvUi::Survival { table: true });
+                    self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
                     rclick_used = true;
                 } else if h.id == FURNACE {
                     self.open_inventory(InvUi::Furnace((h.block.x, h.block.y, h.block.z)));
+                    self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
                     rclick_used = true;
                 } else if h.id == CHEST {
                     self.open_inventory(InvUi::Chest((h.block.x, h.block.y, h.block.z)));
+                    self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
                     rclick_used = true;
                 }
             }
@@ -2650,6 +2826,7 @@ impl Renderer {
                         if self.player.hunger < 20.0 {
                             self.player.hunger = (self.player.hunger + gain).min(20.0);
                             self.consume_held(1);
+                            self.audio.play(Sfx::Eat, None);
                             let name = items::item_props(h_item.id).name;
                             if rotten && self.mob_rng.f32() < 0.3 {
                                 self.player.damage(1.5);
@@ -2660,6 +2837,7 @@ impl Renderer {
                             self.place_cooldown = 0.5;
                         } else {
                             self.toast = Some(("NOT HUNGRY".into(), 1.0));
+                            self.audio.play(Sfx::CraftFail, None);
                         }
                         rclick_used = true;
                     }
@@ -2675,6 +2853,7 @@ impl Renderer {
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
                 let dmg = items::attack_damage(held) + self.mob_rng.f32() * 0.5;
                 let tile;
+                let mob_kind;
                 {
                     let mob = &mut self.mobs[idx];
                     mob.health -= dmg;
@@ -2684,10 +2863,14 @@ impl Renderer {
                     mob.vel.z += dirh.z * 5.0;
                     mob.vel.y = 4.5;
                     tile = mob.kind.body_color_tile();
+                    mob_kind = mob.kind;
                 }
                 self.spawn_particles_at(point, tile, 9);
+                self.audio.play(Sfx::MobHurt(mob_kind), Some(point));
                 if held.and_then(|s| items::tool_info(s.id)).is_some() && !creative {
-                    self.damage_held_tool(1);
+                    if self.damage_held_tool(1) {
+                        self.audio.play(Sfx::ToolBreak, None);
+                    }
                 }
             }
         }
@@ -2716,6 +2899,11 @@ impl Renderer {
                             } else {
                                 self.breaking = Some(h.block);
                                 self.break_progress = 0.0;
+                            }
+                            if self.mining_sfx_timer <= 0.0 {
+                                self.mining_sfx_timer = 0.22;
+                                let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5);
+                                self.audio.play(Sfx::MiningHit(h.id), Some(c));
                             }
                             if self.break_progress >= 1.0 {
                                 self.break_block(h.block, h.id, held);
@@ -2770,6 +2958,8 @@ impl Renderer {
                                 // a player-placed chest starts empty (do not roll generated loot for it)
                                 self.world.chests.insert((target.x, target.y, target.z), items::ChestState::default());
                             }
+                            let pc = Vec3::new(target.x as f32 + 0.5, target.y as f32 + 0.5, target.z as f32 + 0.5);
+                            self.audio.play(Sfx::BlockPlace(sel), Some(pc));
                             if !creative {
                                 self.consume_held(1);
                             }
@@ -2783,6 +2973,7 @@ impl Renderer {
 
     fn break_block(&mut self, pos: IVec3, id: u8, held: Option<ItemStack>) {
         let creative = self.player.mode == GameMode::Creative;
+        self.audio.play(Sfx::BlockBreak(id), Some(Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.5, pos.z as f32 + 0.5)));
         let above = self.world.get_block(pos.x, pos.y + 1, pos.z);
         if id == FURNACE {
             if let Some(f) = self.world.furnaces.remove(&(pos.x, pos.y, pos.z)) {
@@ -2821,7 +3012,9 @@ impl Renderer {
                 if let Some((kind, _)) = items::tool_info(h.id) {
                     let (want, _) = items::block_mining(id);
                     if kind != ToolKind::Sword && want == Some(kind) {
-                        self.damage_held_tool(1);
+                        if self.damage_held_tool(1) {
+                            self.audio.play(Sfx::ToolBreak, None);
+                        }
                     }
                 }
             }

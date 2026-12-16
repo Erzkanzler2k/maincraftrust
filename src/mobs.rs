@@ -429,9 +429,17 @@ pub struct Arrow {
 
 /// Advance arrows: slight gravity, block and player hits (sub-stepped so fast arrows never
 /// tunnel through walls or the player).
-pub fn update_arrows(world: &World, arrows: &mut Vec<Arrow>, player: &mut Player, dt: f32) {
+/// Where an arrow stopped this tick: a block hit or a player hit.
+#[derive(Clone, Copy, Debug)]
+pub struct ArrowCue {
+    pub pos: Vec3,
+    pub player: bool,
+}
+
+pub fn update_arrows(world: &World, arrows: &mut Vec<Arrow>, player: &mut Player, dt: f32) -> Vec<ArrowCue> {
     let body_c = player.pos + Vec3::new(0.0, PLAYER_HEIGHT * 0.5, 0.0);
     let body_r = 0.75f32;
+    let mut cues: Vec<ArrowCue> = Vec::new();
     arrows.retain_mut(|a| {
         a.life -= dt;
         if a.life <= 0.0 {
@@ -445,6 +453,7 @@ pub fn update_arrows(world: &World, arrows: &mut Vec<Arrow>, player: &mut Player
             a.pos += sub;
             let b = world.get_block(a.pos.x.floor() as i32, a.pos.y.floor() as i32, a.pos.z.floor() as i32);
             if b != crate::block::AIR && is_solid(b) && !is_liquid(b) {
+                cues.push(ArrowCue { pos: a.pos, player: false });
                 return false;
             }
             let d = a.pos - body_c;
@@ -452,6 +461,7 @@ pub fn update_arrows(world: &World, arrows: &mut Vec<Arrow>, player: &mut Player
                 player.damage(a.damage);
                 let kb = Vec3::new(a.vel.x, 0.0, a.vel.z).normalize_or_zero();
                 player.vel += kb * 1.5;
+                cues.push(ArrowCue { pos: a.pos, player: true });
                 return false;
             }
         }
@@ -461,6 +471,16 @@ pub fn update_arrows(world: &World, arrows: &mut Vec<Arrow>, player: &mut Player
         let excess = arrows.len() - 64;
         arrows.drain(0..excess);
     }
+    cues
+}
+
+/// What happened during one mob AI tick — used by the game for loot and audio cues.
+#[derive(Default, Clone, Debug)]
+pub struct MobTick {
+    pub killed: Vec<(MobKind, Vec3)>,
+    pub blasts: Vec<Vec3>,
+    pub arrow_shots: Vec<Vec3>,
+    pub hisses: Vec<Vec3>,
 }
 
 /// Creeper blast: destroys blocks in a ~2.6 block ball, then damages the player and nearby mobs
@@ -520,11 +540,13 @@ fn explode(world: &mut World, mobs: &mut [Mob], player: &mut Player, c: Vec3) {
 }
 
 /// Advance all mobs, handle AI, arrows and explosions. Returns (kind, position) of mobs that died.
-pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, arrows: &mut Vec<Arrow>, dt: f32, rng: &mut Rng) -> Vec<(MobKind, Vec3)> {
+pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, arrows: &mut Vec<Arrow>, dt: f32, rng: &mut Rng) -> MobTick {
     let player_feet = player.pos;
     let player_eye = player.eye();
     let daylight = world.daylight();
     let mut blasts: Vec<Vec3> = Vec::new();
+    let mut arrow_shots: Vec<Vec3> = Vec::new();
+    let mut hisses: Vec<Vec3> = Vec::new();
 
     for m in mobs.iter_mut() {
         m.hurt_timer = (m.hurt_timer - dt).max(0.0);
@@ -647,6 +669,7 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                                 let spread = (rng.f32() - 0.5) * 0.06;
                                 let vdir = Vec3::new(target_dir.x + spread, target_dir.y, target_dir.z - spread).normalize_or_zero();
                                 arrows.push(Arrow { pos: eye + vdir * 0.6, vel: vdir * 22.0, damage: 2.5, life: 6.0 });
+                                arrow_shots.push(eye + vdir * 0.6);
                                 m.attack_cooldown = 0.25;
                             }
                         }
@@ -657,7 +680,11 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                         }
                         let fusing = horiz_dist < 2.6 && to_player.y.abs() < 3.0;
                         if fusing {
+                            let was_fusing = m.fuse > 0.0;
                             m.fuse += dt;
+                            if !was_fusing {
+                                hisses.push(m.pos + Vec3::new(0.0, 0.9, 0.0));
+                            }
                             if m.fuse >= 1.5 && m.health > 0.0 {
                                 m.health = 0.0;
                                 blasts.push(m.pos + Vec3::new(0.0, 0.9, 0.0));
@@ -800,6 +827,7 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
     }
 
     // creeper blasts touch the world and other mobs, so they are resolved after the AI loop
+    let blast_positions = blasts.clone();
     for c in blasts {
         explode(world, mobs, player, c);
     }
@@ -818,7 +846,7 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
             d < 96.0
         }
     });
-    killed
+    MobTick { killed, blasts: blast_positions, arrow_shots, hisses }
 }
 
 /// Ray vs expanded mob AABB. Returns distance if hit.
@@ -1228,8 +1256,8 @@ mod tests {
         let hp0 = player.health;
         let mut killed_kinds = Vec::new();
         for _ in 0..200 {
-            let killed = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
-            killed_kinds.extend(killed.into_iter().map(|(k, _)| k));
+            let tick = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
+            killed_kinds.extend(tick.killed.into_iter().map(|(k, _)| k));
         }
         assert!(killed_kinds.contains(&MobKind::Creeper), "creeper must die in its own blast");
         assert!(mobs.iter().all(|m| m.kind != MobKind::Creeper), "exploded creeper is removed");

@@ -144,11 +144,15 @@ impl World {
         }
     }
 
-    /// Advance all furnaces by dt seconds.
-    pub fn tick_furnaces(&mut self, dt: f32) {
-        for f in self.furnaces.values_mut() {
-            f.tick(dt);
+    /// Advance all furnaces by dt seconds. Returns positions of furnaces that finished smelting.
+    pub fn tick_furnaces(&mut self, dt: f32) -> Vec<(i32, i32, i32)> {
+        let mut done = Vec::new();
+        for (&pos, f) in self.furnaces.iter_mut() {
+            if f.tick(dt) {
+                done.push(pos);
+            }
         }
+        done
     }
 
     /// Unclamped terrain height before biome-specific shaping (used for coast checks).
