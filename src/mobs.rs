@@ -1291,9 +1291,9 @@ pub fn try_spawn(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut
             use crate::world::Biome;
             let biome = world.column_info(x, z).biome;
             let roll = rng.f32();
-            if roll < 0.14 && matches!(biome, Biome::Forest | Biome::Taiga | Biome::Snowy | Biome::DarkForest) {
+            if roll < 0.14 && matches!(biome, Biome::Forest | Biome::Taiga | Biome::Snowy | Biome::DarkForest | Biome::BirchGrove) {
                 MobKind::Wolf
-            } else if roll < 0.30 && matches!(biome, Biome::Plains | Biome::Savanna) {
+            } else if roll < 0.30 && matches!(biome, Biome::Plains | Biome::Savanna | Biome::Moor) {
                 MobKind::Horse
             } else {
                 match rng.int(3) {

@@ -1816,7 +1816,7 @@ impl Renderer {
         let seed = self.world.seed;
         let biome = self.world.column_info(pos.0, pos.2).biome;
         match biome {
-            Ocean if pos.1 >= 48 => items::treasure_chest_loot(seed, pos.0, pos.1, pos.2),
+            Ocean | Glacier | CrystalFields if pos.1 >= 48 => items::treasure_chest_loot(seed, pos.0, pos.1, pos.2),
             Jungle if pos.1 >= 48 => items::treasure_chest_loot(seed, pos.0, pos.1, pos.2),
             Forest | Taiga if pos.1 >= 48 => items::underground_chest_loot(seed, pos.0, pos.1, pos.2),
             _ if pos.1 < 48 => items::underground_chest_loot(seed, pos.0, pos.1, pos.2),
@@ -2706,6 +2706,10 @@ impl Renderer {
             "snowy" => Some(crate::world::Biome::Snowy),
             "taiga" => Some(crate::world::Biome::Taiga),
             "mountains" => Some(crate::world::Biome::Mountains),
+            "glacier" => Some(crate::world::Biome::Glacier),
+            "crystal" => Some(crate::world::Biome::CrystalFields),
+            "moor" => Some(crate::world::Biome::Moor),
+            "birch" => Some(crate::world::Biome::BirchGrove),
             _ => None,
         };
         let mut target: Option<(i32, i32, i32)> = None;

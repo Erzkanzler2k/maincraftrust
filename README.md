@@ -316,6 +316,33 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   дальность +0.5, прочность 600.
 - У Ancient Golem, Raider и Golem Hammer свои звуки/анимации/полоска прочности.
 
+## Новые биомы и структуры (Glacier, Crystal Fields, Moor, Birch Grove)
+
+**Биомы**
+- **Glacier** — очень холодный влажный биом: снег и ледяные пятна на поверхности (лёд как
+  подпочва), частые ледяные шпили, замёрзшая вода, снегопады, сундуки/часовни с сокровищами.
+- **Crystal Fields** — редкие каменные поля с гравием, аметистовыми шпилями (2–5 блоков,
+  гроздья из гейод-оболочки и аметистовых блоков, на высоких — морские фонари), мелкими
+  кристаллами-ростками, светящимися огнями.
+- **Moor** — вересковые холмы: трава с сухой травой, васильками/белыми цветами, редкими
+  дубами/берёзами, валунами из булыжника и мшистого булыжника; сюда же заходят лошади.
+- **Birch Grove** — берёзовые рощи: белые стволы и лёгкие кроны, трава, папоротники, цветы,
+  волки; водятся деревни и хижины лесника.
+- Все четыре биома участвуют в выборе климата (температура/влажность/низкочастотные шумы),
+  в осадках (Glacier — снег), в спавне пассивных мобов и в деревнях (Birch Grove, Moor).
+
+**Структуры**
+- **Crystal Shrine** (Crystal Fields, сетка 256): площадка 7×7 из гейод-оболочки и каменных
+  кирпичей, 4 аметистовых столба с морскими фонарями, алтарь с фонарём, высокая кристальная
+  игла и сундук (лут сокровищ).
+- **Frozen Chapel** (Glacier, сетка 256): ледяная часовня 5×5 со снежными углами, стеклянными
+  окнами, снежно-ледяной крышей и ледяным крестом-шпилем; внутри сундук, морской фонарь и
+  снежный алтарь.
+- **Standing Stones** (Moor, сетка 192): кольцо из 5 дольменов (пары камней с перекладиной),
+  центральный алтарь-стол с факелом, сундук и отдельный высокий монолит.
+- **Birch Lodge** (Birch Grove, сетка 224): домик 7×5 из берёзовых брёвен и досок с
+  лиственно-дощатой крышей, окнами, сундуком, верстаком, печью, факелами и крыльцом.
+
 ## Полировка и оптимизация
 
 - **Креативный каталог со скроллом**: панель больше не уезжает за пределы окна — показывается
@@ -1095,8 +1122,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures)
 ```
 
 ## Чего пока нет

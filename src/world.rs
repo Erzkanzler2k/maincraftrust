@@ -97,6 +97,10 @@ pub const CHERRY_SHRINE_CELL: i32 = 256;
 pub const AUTUMN_CABIN_CELL: i32 = 256;
 pub const MUSHROOM_HUT_CELL: i32 = 224;
 pub const BANDIT_CAMP_CELL: i32 = 192;
+pub const CRYSTAL_SHRINE_CELL: i32 = 256;
+pub const GLACIER_CHAPEL_CELL: i32 = 256;
+pub const MOOR_STONES_CELL: i32 = 192;
+pub const BIRCH_LODGE_CELL: i32 = 224;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -135,6 +139,10 @@ pub enum Biome {
     FrozenOcean,
     FlowerMeadow,
     AutumnForest,
+    Glacier,
+    CrystalFields,
+    Moor,
+    BirchGrove,
 }
 
 impl Biome {
@@ -159,6 +167,10 @@ impl Biome {
             Biome::FrozenOcean => "Frozen Ocean",
             Biome::FlowerMeadow => "Flower Meadow",
             Biome::AutumnForest => "Autumn Forest",
+            Biome::Glacier => "Glacier",
+            Biome::CrystalFields => "Crystal Fields",
+            Biome::Moor => "Moor",
+            Biome::BirchGrove => "Birch Grove",
         }
     }
 }
@@ -642,6 +654,10 @@ impl World {
 
         // 0 at the badlands climate boundary, 1 well inside
         let bad_w = smoothstep(0.16, 0.36, temp_b) * (1.0 - smoothstep(-0.30, -0.10, humid_b));
+        // low-frequency selectors for the extra biomes
+        let birch_n = perlin2(wfx * 0.006, wfz * 0.006, s.wrapping_add(3222));
+        let moor_n = perlin2(wfx * 0.0048, wfz * 0.0048, s.wrapping_add(3111))
+            + perlin2(wfx * 0.017, wfz * 0.017, s.wrapping_add(3112)) * 0.25;
 
         let mut biome = if cont < -0.27 {
             if temp_b < -0.30 { Biome::FrozenOcean } else { Biome::Ocean }
@@ -657,7 +673,15 @@ impl World {
             // warm dry belt around badlands/deserts: dry savanna and sand, never lush green
             if humid_b < 0.02 { Biome::Desert } else { Biome::Savanna }
         } else if temp_b < -0.2 {
-            if humid_b > 0.08 { Biome::Taiga } else { Biome::Snowy }
+            if temp_b < -0.30 && humid_b > 0.0 {
+                Biome::Glacier
+            } else if humid_b > 0.08 {
+                Biome::Taiga
+            } else {
+                Biome::Snowy
+            }
+        } else if weird > 0.20 && weird <= 0.36 && temp_b > -0.08 && temp_b < 0.14 && humid_b > 0.0 && humid_b < 0.10 {
+            Biome::CrystalFields
         } else if weird > 0.36 && temp_b > -0.05 && temp_b < 0.30 && humid_b > 0.0 {
             Biome::MushroomFields
         } else if weird > 0.04 && temp_b > 0.0 && temp_b < 0.18 && humid_b > 0.03 && humid_b < 0.16 {
@@ -673,9 +697,13 @@ impl World {
                 Biome::CherryGrove
             } else if humid_b > 0.10 && temp_b <= 0.04 && weird < -0.03 {
                 Biome::DarkForest
+            } else if birch_n > 0.20 && temp_b > -0.10 && temp_b < 0.14 && humid_b < 0.18 {
+                Biome::BirchGrove
             } else {
                 Biome::Forest
             }
+        } else if temp_b > -0.05 && temp_b < 0.12 && moor_n > 0.18 {
+            Biome::Moor
         } else {
             Biome::Plains
         };
@@ -706,6 +734,15 @@ impl World {
             hf = raw + 1.5;
         } else if biome == Biome::BambooJungle {
             hf = raw + 0.5;
+        } else if biome == Biome::Glacier {
+            hf = raw + 1.8;
+        } else if biome == Biome::BirchGrove {
+            hf = raw + 0.8;
+        } else if biome == Biome::Moor {
+            // rolling open hills with soft bumps
+            hf = raw + 2.0 + perlin2(fx * 0.015, fz * 0.015, s.wrapping_add(3130)) * 2.2;
+        } else if biome == Biome::CrystalFields {
+            hf = raw + 0.4;
         }
         if plateau > 0.0 && raw > SEA_LEVEL as f32 + 4.0 && raw < 88.0 {
             let t = ((raw - 60.0) / 3.0).max(0.0);
@@ -931,7 +968,7 @@ impl World {
                 let surf_biome = col.biome;
                 cols[lz * CHUNK_SIZE + lx] = (col.height, surf_biome, col.temp);
                 let h = col.height.min(WORLD_HEIGHT as i32 - 1);
-                let snowy = matches!(col.biome, Biome::Snowy | Biome::Taiga | Biome::FrozenOcean);
+                let snowy = matches!(col.biome, Biome::Snowy | Biome::Taiga | Biome::FrozenOcean | Biome::Glacier);
 
                 let (mut top_id, mut sub_id) = match surf_biome {
                     Biome::Beach | Biome::Desert => (SAND, if surf_biome == Biome::Desert { SANDSTONE } else { SAND }),
@@ -946,6 +983,15 @@ impl World {
                     Biome::MushroomFields => (MYCELIUM, DIRT),
                     Biome::FlowerMeadow => (GRASS, DIRT),
                     Biome::AutumnForest => (PODZOL, DIRT),
+                    Biome::Glacier => {
+                        let icy = perlin2(wx as f32 * 0.03, wz as f32 * 0.03, s.wrapping_add(3240)) > 0.05;
+                        (if icy { ICE } else { SNOW }, ICE)
+                    }
+                    Biome::CrystalFields => {
+                        (if hash3(wx, 0, wz, s.wrapping_add(3250)) % 4 == 0 { GRAVEL } else { STONE }, STONE)
+                    }
+                    Biome::Moor => (GRASS, DIRT),
+                    Biome::BirchGrove => (GRASS, DIRT),
                     Biome::Mountains => {
                         if col.height > 98 {
                             (SNOW, SNOW)
@@ -1185,8 +1231,11 @@ impl World {
         self.place_jungle_trees(blocks, cx, cz, x0, z0);
         // ---- giant dark forest mushrooms ----
         self.place_dark_mushrooms(blocks, cx, cz, x0, z0);
-        // ---- ice spikes (snowy plains) ----
+        // ---- ice spikes (snowy plains / glacier) ----
         self.place_ice_spikes(blocks, cx, cz, x0, z0);
+        // ---- crystal spires & moor boulders ----
+        self.place_crystal_spires(blocks, cx, cz, x0, z0);
+        self.place_moor_boulders(blocks, cx, cz, x0, z0);
         // ---- landmarks (watchtowers, pyramids) ----
         self.place_structures(blocks, cx, cz, x0, z0);
         // ---- new biome structures: swamp huts, woodland mansions, ruins ----
@@ -1279,6 +1328,28 @@ impl World {
                         if r < 0.12 { blocks[above] = TALL_GRASS; }
                         else if r < 0.18 { blocks[above] = FERN; }
                         else if r < 0.22 { blocks[above] = if hv & 1 == 0 { BLUE_FLOWER } else { WHITE_FLOWER }; }
+                    }
+                    Biome::Moor if top == GRASS => {
+                        if r < 0.26 { blocks[above] = DRY_GRASS; }
+                        else if r < 0.36 { blocks[above] = TALL_GRASS; }
+                        else if r < 0.44 { blocks[above] = BLUE_FLOWER; }
+                        else if r < 0.48 { blocks[above] = WHITE_FLOWER; }
+                        else if r < 0.50 { blocks[above] = POPPY; }
+                    }
+                    Biome::BirchGrove if top == GRASS => {
+                        if r < 0.14 { blocks[above] = TALL_GRASS; }
+                        else if r < 0.20 { blocks[above] = FERN; }
+                        else if r < 0.31 {
+                            blocks[above] = match (hv >> 8) % 4 {
+                                0 => DANDELION, 1 => WHITE_FLOWER, 2 => BLUE_FLOWER, _ => POPPY,
+                            };
+                        }
+                    }
+                    Biome::CrystalFields if top == STONE || top == GRAVEL => {
+                        if r < 0.035 { blocks[above] = AMETHYST_BLOCK; }
+                    }
+                    Biome::Glacier if top == SNOW || top == ICE => {
+                        if r < 0.006 { blocks[above] = DEAD_BUSH; }
                     }
                     Biome::BambooJungle if top == GRASS => {
                         if r < 0.45 {
@@ -1379,6 +1450,10 @@ impl World {
                     Biome::BambooJungle => 0.06,
                     Biome::FlowerMeadow => 0.05,
                     Biome::AutumnForest => 0.75 * smoothstep(-0.35, 0.15, den),
+                    Biome::BirchGrove => 0.58 * smoothstep(-0.4, 0.15, den),
+                    Biome::Moor => 0.05 * smoothstep(-0.2, 0.3, den),
+                    Biome::Glacier => 0.0,
+                    Biome::CrystalFields => 0.0,
                     _ => 0.0,
                 };
                 let r = frand(hv >> 9);
@@ -1509,7 +1584,13 @@ impl World {
                         // oak / birch: several crown shapes and birch patches so a forest
                         // doesn't read as one flat green carpet from the air
                         let birch_patch = perlin2(wx as f32 * 0.019, wz as f32 * 0.019, s.wrapping_add(882));
-                        let is_birch = if col.biome == Biome::Forest { birch_patch > 0.12 } else { kind % 4 == 0 };
+                        let is_birch = if col.biome == Biome::BirchGrove {
+                            true
+                        } else if col.biome == Biome::Forest {
+                            birch_patch > 0.12
+                        } else {
+                            kind % 4 == 0
+                        };
                         let (trunk_id, leaf_id) = if is_birch { (BIRCH_LOG, BIRCH_LEAVES) } else { (OAK_LOG, OAK_LEAVES) };
                         let shapes: [&[(i32, i32, bool)]; 5] = [
                             &[(-2, 2, true), (-1, 2, true), (0, 1, true), (1, 1, true)],               // classic round oak
@@ -1657,6 +1738,100 @@ impl World {
         }
     }
 
+    /// Amethyst spires rising from the ground in Crystal Fields.
+    fn place_crystal_spires(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
+        let s = self.seed;
+        let cell = 7i32;
+        let gx0 = (x0 - 4).div_euclid(cell) - 1;
+        let gx1 = (x0 + CHUNK_SIZE as i32 + 4).div_euclid(cell);
+        let gz0 = (z0 - 4).div_euclid(cell) - 1;
+        let gz1 = (z0 + CHUNK_SIZE as i32 + 4).div_euclid(cell);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                let hv = hash2(gx, gz, s.wrapping_add(3260));
+                if frand(hv) > 0.38 {
+                    continue;
+                }
+                let wx = gx * cell + 1 + (hv % 5) as i32;
+                let wz = gz * cell + 1 + ((hv >> 3) % 5) as i32;
+                let col = self.column_info(wx, wz);
+                if col.biome != Biome::CrystalFields || col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 16 {
+                    continue;
+                }
+                let h = col.height;
+                let tall = 2 + ((hv >> 8) % 4) as i32;
+                let wide = ((hv >> 12) % 3) as i32; // 0 single, 1-2 cross/plus cluster
+                for ly in 0..tall {
+                    let id = if ly == tall - 1 { AMETHYST_BLOCK } else if ly == 0 { GEODE_SHELL } else { AMETHYST_BLOCK };
+                    self.stamp(blocks, cx, cz, wx, h + 1 + ly, wz, id, false);
+                }
+                if wide > 0 {
+                    for &(dx, dz) in &[(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                        if wide == 1 && (dx == -1 || dz == -1) {
+                            continue;
+                        }
+                        let gx2 = wx + dx;
+                        let gz2 = wz + dz;
+                        if self.column_info(gx2, gz2).biome != Biome::CrystalFields {
+                            continue;
+                        }
+                        let th = 1 + ((hv >> (14 + (dx + dz).abs() as u32)) % 2) as i32;
+                        for ly in 0..th {
+                            self.stamp(blocks, cx, cz, gx2, h + 1 + ly, gz2, AMETHYST_BLOCK, false);
+                        }
+                    }
+                }
+                if tall >= 4 {
+                    self.stamp(blocks, cx, cz, wx, h + tall, wz, SEA_LANTERN, false);
+                }
+            }
+        }
+    }
+
+    /// Weathered boulder clusters scattered across the Moor.
+    fn place_moor_boulders(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
+        let s = self.seed;
+        let cell = 9i32;
+        let gx0 = (x0 - 4).div_euclid(cell) - 1;
+        let gx1 = (x0 + CHUNK_SIZE as i32 + 4).div_euclid(cell);
+        let gz0 = (z0 - 4).div_euclid(cell) - 1;
+        let gz1 = (z0 + CHUNK_SIZE as i32 + 4).div_euclid(cell);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                let hv = hash2(gx, gz, s.wrapping_add(3270));
+                if frand(hv) > 0.42 {
+                    continue;
+                }
+                let wx = gx * cell + 2 + (hv % 5) as i32;
+                let wz = gz * cell + 2 + ((hv >> 3) % 5) as i32;
+                let col = self.column_info(wx, wz);
+                if col.biome != Biome::Moor || col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 12 {
+                    continue;
+                }
+                let h = col.height;
+                let blocks_n = 2 + ((hv >> 8) % 4) as i32;
+                let mut rng = Rng::new(hv as u64);
+                for k in 0..blocks_n {
+                    let dx = if k == 0 { 0 } else { rng.int(3) - 1 };
+                    let dz = if k == 0 { 0 } else { rng.int(3) - 1 };
+                    if dx == 0 && dz == 0 && k > 0 {
+                        continue;
+                    }
+                    let c2 = self.column_info(wx + dx, wz + dz);
+                    if c2.biome != Biome::Moor || c2.height <= SEA_LEVEL + 1 {
+                        continue;
+                    }
+                    let base_h = c2.height;
+                    let hh = 1 + rng.int(2);
+                    for ly in 0..hh {
+                        let mossy = hash3(wx + dx, base_h + ly, wz + dz, s) % 100 < 30;
+                        self.stamp(blocks, cx, cz, wx + dx, base_h + 1 + ly, wz + dz, if mossy { MOSSY_COBBLE } else { COBBLE }, false);
+                    }
+                }
+            }
+        }
+    }
+
     fn place_ice_spikes(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
         let s = self.seed;
         let gx0 = (x0 - 2).div_euclid(8) - 1;
@@ -1672,7 +1847,7 @@ impl World {
                 let wx = gx * 8 + 2 + (hv % 4) as i32;
                 let wz = gz * 8 + 2 + ((hv >> 4) % 4) as i32;
                 let col = self.column_info(wx, wz);
-                if col.biome != Biome::Snowy || col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 16 {
+                if !matches!(col.biome, Biome::Snowy | Biome::Glacier) || col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 16 {
                     continue;
                 }
                 let h = col.height;
@@ -2434,6 +2609,46 @@ impl World {
             for gx in gx0..=gx1 {
                 if let Some((wx, wz, gy)) = self.bandit_camp_site(gx, gz) {
                     self.build_bandit_camp(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // crystal shrines in crystal fields (7x7: padding 7)
+        let (gx0, gx1) = ((x0 - 7).div_euclid(CRYSTAL_SHRINE_CELL), (x1 + 7).div_euclid(CRYSTAL_SHRINE_CELL));
+        let (gz0, gz1) = ((z0 - 7).div_euclid(CRYSTAL_SHRINE_CELL), (z1 + 7).div_euclid(CRYSTAL_SHRINE_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.crystal_shrine_site(gx, gz) {
+                    self.build_crystal_shrine(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // frozen chapels on glaciers (5x5: padding 6)
+        let (gx0, gx1) = ((x0 - 6).div_euclid(GLACIER_CHAPEL_CELL), (x1 + 6).div_euclid(GLACIER_CHAPEL_CELL));
+        let (gz0, gz1) = ((z0 - 6).div_euclid(GLACIER_CHAPEL_CELL), (z1 + 6).div_euclid(GLACIER_CHAPEL_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.glacier_chapel_site(gx, gz) {
+                    self.build_glacier_chapel(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // standing stones on moors (11x11: padding 8)
+        let (gx0, gx1) = ((x0 - 8).div_euclid(MOOR_STONES_CELL), (x1 + 8).div_euclid(MOOR_STONES_CELL));
+        let (gz0, gz1) = ((z0 - 8).div_euclid(MOOR_STONES_CELL), (z1 + 8).div_euclid(MOOR_STONES_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.moor_stones_site(gx, gz) {
+                    self.build_moor_stones(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // birch lodges in birch groves (7x5: padding 6)
+        let (gx0, gx1) = ((x0 - 6).div_euclid(BIRCH_LODGE_CELL), (x1 + 6).div_euclid(BIRCH_LODGE_CELL));
+        let (gz0, gz1) = ((z0 - 6).div_euclid(BIRCH_LODGE_CELL), (z1 + 6).div_euclid(BIRCH_LODGE_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.birch_lodge_site(gx, gz) {
+                    self.build_birch_lodge(blocks, cx, cz, wx, wz, gy);
                 }
             }
         }
@@ -3387,6 +3602,240 @@ impl World {
         }
     }
 
+    /// Crystal shrine site on a crystal field.
+    pub fn crystal_shrine_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(19000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * CRYSTAL_SHRINE_CELL + 32 + ((hv % 160) as i32);
+        let wz = gz * CRYSTAL_SHRINE_CELL + 32 + (((hv >> 8) % 160) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::CrystalFields || c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 14 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 6 { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_crystal_shrine(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        for dz in -3..=3i32 { for dx in -3..=3i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 { self.stamp(blocks, cx, cz, gx, y, gz, STONE, true); }
+            for y in 1..=8 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+            let floor = if dx.abs() <= 2 && dz.abs() <= 2 {
+                if dx.abs() == 2 || dz.abs() == 2 { GEODE_SHELL } else { GEODE_SHELL }
+            } else {
+                STONE_BRICKS
+            };
+            self.stamp(blocks, cx, cz, gx, y0, gz, floor, true);
+        }}
+        for (dx, dz) in [(-2i32, -2i32), (2, -2), (-2, 2), (2, 2)] {
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 1, wz + dz, GEODE_SHELL, true);
+            for y in 2..=4 { self.stamp(blocks, cx, cz, wx + dx, y0 + y, wz + dz, AMETHYST_BLOCK, true); }
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 5, wz + dz, SEA_LANTERN, true);
+        }
+        // central altar and a tall crystal spire behind it
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz, GEODE_SHELL, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 2, wz, AMETHYST_BLOCK, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 3, wz, SEA_LANTERN, true);
+        for y in 1..=4 { self.stamp(blocks, cx, cz, wx, y0 + y, wz - 2, AMETHYST_BLOCK, true); }
+        self.stamp(blocks, cx, cz, wx, y0 + 5, wz - 2, SEA_LANTERN, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz + 2, CHEST, true);
+    }
+
+    /// Frozen chapel site on a glacier.
+    pub fn glacier_chapel_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(20000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * GLACIER_CHAPEL_CELL + 32 + ((hv % 160) as i32);
+        let wz = gz * GLACIER_CHAPEL_CELL + 32 + (((hv >> 8) % 160) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::Glacier || c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 16 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_glacier_chapel(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        for dz in -3..=3i32 { for dx in -3..=3i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 { self.stamp(blocks, cx, cz, gx, y, gz, SNOW, true); }
+            for y in 1..=7 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+            self.stamp(blocks, cx, cz, gx, y0, gz, if dx.abs() <= 2 && dz.abs() <= 2 { ICE } else { SNOW }, true);
+        }}
+        // 5x5 ice walls with snow corners, glass windows and a door on +Z
+        for dz in -2..=2i32 { for dx in -2..=2i32 {
+            let edge = dx.abs() == 2 || dz.abs() == 2;
+            let corner = dx.abs() == 2 && dz.abs() == 2;
+            let door = dx == 0 && dz == 2;
+            let window = !corner && !door && ((dx == 0 && dz.abs() == 2) || (dz == 0 && dx.abs() == 2));
+            let (gx, gz) = (wx + dx, wz + dz);
+            for h in 1..=3 {
+                let id = if !edge {
+                    AIR
+                } else if corner {
+                    SNOW
+                } else if door && h <= 2 {
+                    AIR
+                } else if window && h == 2 {
+                    GLASS
+                } else {
+                    ICE
+                };
+                self.stamp(blocks, cx, cz, gx, y0 + h, gz, id, true);
+            }
+            self.stamp(blocks, cx, cz, gx, y0 + 4, gz, if edge { SNOW } else { ICE }, true);
+        }}
+        // stepped roof + ice cross spire
+        for dz in -1..=1i32 { for dx in -1..=1i32 {
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 5, wz + dz, SNOW, true);
+        }}
+        self.stamp(blocks, cx, cz, wx, y0 + 6, wz, ICE, true);
+        for y in 7..=8 { self.stamp(blocks, cx, cz, wx, y0 + y, wz, ICE, true); }
+        self.stamp(blocks, cx, cz, wx + 1, y0 + 7, wz, ICE, true);
+        self.stamp(blocks, cx, cz, wx - 1, y0 + 7, wz, ICE, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 7, wz + 1, ICE, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 7, wz - 1, ICE, true);
+        // interior: chest, sea lantern and a snow altar
+        self.stamp(blocks, cx, cz, wx - 1, y0 + 1, wz - 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 1, y0 + 1, wz + 1, SEA_LANTERN, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz - 1, SNOW, true);
+    }
+
+    /// Standing stones site on a moor.
+    pub fn moor_stones_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(21000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * MOOR_STONES_CELL + 24 + ((hv % 144) as i32);
+        let wz = gz * MOOR_STONES_CELL + 24 + (((hv >> 8) % 144) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::Moor || c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 14 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_moor_stones(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        let sd = self.seed.wrapping_add(21010);
+        let stone = |x: i32, dy: i32, z: i32| -> u8 {
+            if hash3(x, dy, z, sd) % 100 < 35 { MOSSY_COBBLE } else { COBBLE }
+        };
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            if dx * dx + dz * dz > 30 { continue; }
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 { self.stamp(blocks, cx, cz, gx, y, gz, DIRT, true); }
+            for y in 1..=7 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+            self.stamp(blocks, cx, cz, gx, y0, gz, GRASS, true);
+        }}
+        // ring of dolmens: pairs of upright stones capped by a lintel
+        for k in 0..5i32 {
+            let ang = k as f32 * std::f32::consts::TAU / 5.0 + 0.4;
+            let (ca, sa) = (ang.cos(), ang.sin());
+            for side in [-1.0f32, 1.0f32] {
+                let x = wx + (ca * 4.0 - side * sa).round() as i32;
+                let z = wz + (sa * 4.0 + side * ca).round() as i32;
+                for dy in 1..=3 {
+                    self.stamp(blocks, cx, cz, x, y0 + dy, z, stone(x, y0 + dy, z), true);
+                }
+            }
+            for tangent in [-1.0f32, 0.0f32, 1.0f32] {
+                let x = wx + (ca * 4.0 - tangent * sa).round() as i32;
+                let z = wz + (sa * 4.0 + tangent * ca).round() as i32;
+                self.stamp(blocks, cx, cz, x, y0 + 4, z, stone(x, y0 + 4, z), true);
+            }
+        }
+        // central altar stone with table and torch, and a cache chest
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz, MOSSY_COBBLE, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 2, wz, TABLE, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 3, wz, TORCH, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz + 1, CHEST, true);
+        // a lone tall monolith outside the ring
+        let mx = wx + 5;
+        let mz = wz - 2;
+        let mtop = self.column_info(mx, mz).height.max(y0);
+        for dy in 1..=6 {
+            self.stamp(blocks, cx, cz, mx, mtop + dy, mz, stone(mx, mtop + dy, mz), true);
+        }
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz - 2, BLUE_FLOWER, true);
+    }
+
+    /// Birch lodge site in a birch grove.
+    pub fn birch_lodge_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(22000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * BIRCH_LODGE_CELL + 32 + ((hv % 160) as i32);
+        let wz = gz * BIRCH_LODGE_CELL + 32 + (((hv >> 8) % 160) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::BirchGrove || c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 14 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_birch_lodge(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        for dz in -3..=3i32 { for dx in -4..=4i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 { self.stamp(blocks, cx, cz, gx, y, gz, DIRT, true); }
+            self.stamp(blocks, cx, cz, gx, y0, gz, if dx.abs() <= 3 && dz.abs() <= 2 { OAK_PLANKS } else { GRASS }, true);
+            for y in 1..=5 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+        }}
+        for dz in -2..=2i32 { for dx in -3..=3i32 {
+            let edge = dx.abs() == 3 || dz.abs() == 2;
+            let corner = dx.abs() == 3 && dz.abs() == 2;
+            let door = dx == 0 && dz == 2;
+            let window = !corner && !door && ((dx == 0 && dz.abs() == 2) || (dz == 0 && dx.abs() == 3));
+            let (gx, gz) = (wx + dx, wz + dz);
+            for h in 1..=3 {
+                let id = if !edge {
+                    AIR
+                } else if corner {
+                    BIRCH_LOG
+                } else if door && h <= 2 {
+                    AIR
+                } else if window && h == 2 {
+                    GLASS
+                } else {
+                    OAK_PLANKS
+                };
+                self.stamp(blocks, cx, cz, gx, y0 + h, gz, id, true);
+            }
+        }}
+        for dz in -3..=3i32 { for dx in -4..=4i32 {
+            if dx.abs() == 4 && dz.abs() == 3 { continue; }
+            let id = if (dx + dz).rem_euclid(2) == 0 { OAK_PLANKS } else { BIRCH_LEAVES };
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 4, wz + dz, id, true);
+            if dx.abs() <= 2 && dz.abs() <= 1 {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + 5, wz + dz, BIRCH_LEAVES, true);
+            }
+        }}
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz - 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 1, wz - 1, CRAFTING_TABLE, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz - 1, FURNACE, true);
+        self.stamp(blocks, cx, cz, wx - 1, y0 + 1, wz + 1, TORCH, true);
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 1, wz + 3, OAK_FENCE, true);
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 2, wz + 3, TORCH, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz + 3, OAK_FENCE, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 2, wz + 3, TORCH, true);
+    }
+
     fn place_structures(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
         let s = self.seed;
         // wide padding: villages reach ~22 blocks out from their center
@@ -3553,6 +4002,8 @@ impl World {
                     | Biome::FlowerMeadow
                     | Biome::CherryGrove
                     | Biome::AutumnForest
+                    | Biome::BirchGrove
+                    | Biome::Moor
             ) {
                 return None;
             }
@@ -6567,7 +7018,7 @@ impl World {
         }
         match self.column_info(x, z).biome {
             Biome::Desert | Biome::Badlands | Biome::Savanna => Precip::None,
-            Biome::Snowy | Biome::Taiga | Biome::FrozenOcean => Precip::Snow,
+            Biome::Snowy | Biome::Taiga | Biome::FrozenOcean | Biome::Glacier => Precip::Snow,
             _ => Precip::Rain,
         }
     }
