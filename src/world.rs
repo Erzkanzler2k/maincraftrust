@@ -16,6 +16,69 @@ pub const WORLD_HEIGHT: usize = 128;
 pub const SEA_LEVEL: i32 = 60;
 pub const DAY_LENGTH: f64 = 1200.0; // seconds for a full day/night cycle
 pub const SAVE_FILE: &str = "world.mcr";
+
+/// Number of save slots; slot 0 is the legacy `world.mcr`, the rest are `world_2.mcr`..`world_5.mcr`.
+pub const SAVE_SLOTS: usize = 5;
+
+pub fn slot_path(slot: usize) -> String {
+    if slot == 0 {
+        SAVE_FILE.to_string()
+    } else {
+        format!("world_{}.mcr", slot + 1)
+    }
+}
+
+/// Lightweight metadata for the worlds menu (header parse, works for MCR1..MCR11 files).
+#[derive(Clone, Debug)]
+pub struct SaveMeta {
+    pub seed: u32,
+    pub time: f64,
+    pub pos: Vec3,
+    pub health: f32,
+    pub dimension: Dimension,
+    pub size: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+pub fn peek_save(path: &str) -> Option<SaveMeta> {
+    let md = fs::metadata(path).ok()?;
+    let data = fs::read(path).ok()?;
+    let mut r = Cursor { data: &data, pos: 0 };
+    let magic = r.take(4)?;
+    let has_dim = match magic {
+        b"MCR1" | b"MCR2" | b"MCR3" | b"MCR4" | b"MCR5" => false,
+        b"MCR6" | b"MCR7" | b"MCR8" | b"MCR9" | b"MCRA" | b"MCRB" => true,
+        _ => return None,
+    };
+    let dimension = if has_dim { Dimension::from_index(r.u8()?) } else { Dimension::Overworld };
+    let seed = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+    let time = f64::from_le_bytes(r.take(8)?.try_into().ok()?);
+    for _ in 0..3 {
+        r.f32()?;
+    }
+    let edit_count = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+    let skip = (edit_count as usize).checked_mul(11)?;
+    if r.pos.checked_add(skip)? > data.len() {
+        return None;
+    }
+    r.pos += skip;
+    let pos = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+    let _yaw = r.f32()?;
+    let _pitch = r.f32()?;
+    let health = r.f32()?;
+    if !pos.is_finite() || !health.is_finite() {
+        return None;
+    }
+    Some(SaveMeta {
+        seed,
+        time,
+        pos,
+        health,
+        dimension,
+        size: md.len(),
+        modified: md.modified().ok(),
+    })
+}
 pub const REGION: i32 = 160; // landmark placement region size
 pub const SWAMP_HUT_CELL: i32 = 80;
 pub const MANSION_CELL: i32 = 256;
@@ -6990,6 +7053,57 @@ mod tests {
             }
         }
         assert!(found_fall, "expected a lava fall inside a cave ceiling pocket");
+    }
+
+
+    #[test]
+    fn save_slots_and_peek_save_metadata() {
+        use crate::player::{GameMode, Player, PlayerSave};
+        assert_eq!(slot_path(0), "world.mcr");
+        assert_eq!(slot_path(1), "world_2.mcr");
+        assert_eq!(slot_path(4), "world_5.mcr");
+        assert_eq!(SAVE_SLOTS, 5);
+        assert!(peek_save("/nonexistent/never/slot.mcr").is_none());
+
+        let (mut w, py) = water_arena();
+        w.time = 1234.5;
+        let mut p = Player::new(Vec3::new(11.5, py as f32 + 2.0, 12.5));
+        p.health = 14.0;
+        p.mode = GameMode::Creative;
+        let ps = PlayerSave::from_player(&p);
+        let path_buf = std::env::temp_dir().join(format!("mcr_peek_{}.mcr", std::process::id()));
+        let path = path_buf.to_str().unwrap().to_string();
+        let nether = World::new_with_dimension(w.seed, Dimension::Nether);
+        w.save_with_nether(&path, &ps, &[], Some(&nether)).expect("save");
+        let m = peek_save(&path).expect("peek");
+        assert_eq!(m.seed, w.seed);
+        assert_eq!(m.dimension, Dimension::Overworld);
+        assert!((m.time - 1234.5).abs() < 1e-6);
+        assert!((m.health - 14.0).abs() < 1e-4);
+        assert!((m.pos - p.pos).length() < 1e-4);
+        assert!(m.size > 1000);
+        // legacy MCR3 header: magic, seed, time, spawn(3), edit_count, edits, pos..., health
+        let mut legacy: Vec<u8> = Vec::new();
+        legacy.extend_from_slice(b"MCR3");
+        legacy.extend_from_slice(&555u32.to_le_bytes());
+        legacy.extend_from_slice(&99.0f64.to_le_bytes());
+        for v in [1.0f32, 70.0, 2.0] {
+            legacy.extend_from_slice(&v.to_le_bytes());
+        }
+        legacy.extend_from_slice(&0u32.to_le_bytes());
+        for v in [4.0f32, 72.0, 6.0, 0.5, -0.2, 17.0] {
+            legacy.extend_from_slice(&v.to_le_bytes());
+        }
+        let lp = std::env::temp_dir().join(format!("mcr_peek_legacy_{}.mcr", std::process::id()));
+        std::fs::write(&lp, &legacy).unwrap();
+        let lm = peek_save(lp.to_str().unwrap()).expect("legacy peek");
+        assert_eq!(lm.seed, 555);
+        assert_eq!(lm.dimension, Dimension::Overworld);
+        assert!((lm.time - 99.0).abs() < 1e-6);
+        assert!((lm.health - 17.0).abs() < 1e-4);
+        assert!((lm.pos.x - 4.0).abs() < 1e-4);
+        let _ = std::fs::remove_file(&lp);
+        let _ = std::fs::remove_file(&path);
     }
 
 }

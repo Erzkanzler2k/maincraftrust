@@ -85,6 +85,7 @@ enum UiAction {
     Resume,
     SaveToMenu,
     OpenSkin,
+    OpenWorlds,
 }
 
 struct LoadingState {
@@ -118,6 +119,14 @@ enum UiSlot {
     ArmorSlot(usize),
     SkinColor(u8, u8),
     SkinDone,
+    WorldLoad(usize),
+    WorldNew(usize),
+    WorldDelete(usize),
+    WorldsBack,
+    GraphicsMsaaDown,
+    GraphicsMsaaUp,
+    GraphicsRdDown,
+    GraphicsRdUp,
 }
 
 /// A dropped item lying in the world.
@@ -202,6 +211,11 @@ pub struct Renderer {
     atlas_data: Vec<u8>,
     atlas_tex: wgpu::Texture,
     in_skin_editor: bool,
+    /// worlds menu (save slots) state
+    in_worlds_menu: bool,
+    current_slot: usize,
+    world_slots: Vec<Option<crate::world::SaveMeta>>,
+    worlds_delete_armed: Option<usize>,
     item_entities: Vec<ItemEntity>,
     /// skeleton arrows in flight (transient, not saved)
     arrows: Vec<mobs::Arrow>,
@@ -401,7 +415,16 @@ impl Renderer {
         config.height = height.min(max_dim);
         surface.configure(&device, &config);
 
-        let msaa_req = std::env::var("MCR_MSAA").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(MSAA).clamp(1, 4);
+        let start_settings = crate::sound::SoundSettings::load(crate::sound::SETTINGS_FILE);
+        let msaa_req = std::env::var("MCR_MSAA")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(start_settings.graphics_msaa());
+        let msaa_req = match msaa_req {
+            1 => 1,
+            4 => 4,
+            _ => 2,
+        };
         let sample_count = if msaa_req > 1 { msaa_req } else { 1 };
         let (depth_view, scene_msaa_view, scene_resolve_view) = create_targets(&device, &config, sample_count);
 
@@ -808,8 +831,19 @@ impl Renderer {
             }
         }
 
-        // ---- world & player ----
-        let loaded = World::load_full(SAVE_FILE);
+        // ---- world & player: pick the most recently modified save slot ----
+        let mut current_slot = 0usize;
+        let mut best_mod: Option<std::time::SystemTime> = None;
+        for sl in 0..crate::world::SAVE_SLOTS {
+            if let Some(m) = crate::world::peek_save(&crate::world::slot_path(sl)) {
+                let mt = m.modified.unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                if best_mod.map_or(true, |b| mt > b) {
+                    best_mod = Some(mt);
+                    current_slot = sl;
+                }
+            }
+        }
+        let loaded = World::load_full(&crate::world::slot_path(current_slot));
         let (world, player, loaded_from_save, saved_mobs, other_world) = match loaded {
             Some((world, save, mobs, other)) => {
                 let mut p = Player::new(save.spawn);
@@ -878,6 +912,10 @@ impl Renderer {
             atlas_data,
             atlas_tex: atlas_tex_owned,
             in_skin_editor: false,
+            in_worlds_menu: false,
+            current_slot,
+            world_slots: Vec::new(),
+            worlds_delete_armed: None,
             item_entities: Vec::new(),
             arrows: Vec::new(),
             right_click_pressed: false,
@@ -976,7 +1014,11 @@ impl Renderer {
             other_world,
             portal_timer: 0.0,
             portal_cooldown: 1.5,
-            render_dist: std::env::var("MCR_RD").ok().and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(2, 12)).unwrap_or(RENDER_DISTANCE),
+            render_dist: std::env::var("MCR_RD")
+                .ok()
+                .and_then(|v| v.parse::<i32>().ok())
+                .map(|v| v.clamp(2, 12))
+                .unwrap_or(start_settings.graphics_rd()),
             prof_tex: 0.0,
             prof_enc: 0.0,
             prof_sub: 0.0,
@@ -1267,6 +1309,21 @@ impl Renderer {
     }
 
     fn start_new_world(&mut self) {
+        // prefer the first empty slot; if every slot is taken, overwrite the current one
+        let mut target = self.current_slot;
+        for sl in 0..crate::world::SAVE_SLOTS {
+            if crate::world::peek_save(&crate::world::slot_path(sl)).is_none() {
+                target = sl;
+                break;
+            }
+        }
+        self.start_new_world_in(target);
+    }
+
+    /// Reset the renderer into a freshly generated world stored under `slot` (stays in memory
+    /// until something saves it).
+    fn fresh_world_in(&mut self, slot: usize) {
+        self.current_slot = slot;
         self.world_id += 1;
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(777);
         let mut world = World::new(seed);
@@ -1305,10 +1362,123 @@ impl Renderer {
         for _ in 0..3 {
             mobs::try_spawn(&self.world, &mut self.mobs, self.player.pos, &mut self.mob_rng, true);
         }
+    }
+
+    fn start_new_world_in(&mut self, slot: usize) {
+        self.fresh_world_in(slot);
         self.release_cursor();
+        self.in_menu = false;
+        self.in_worlds_menu = false;
+        self.in_skin_editor = false;
+        self.loading = Some(LoadingState { timer: 0.0, to_game: true });
+        self.fade = 1.0;
+    }
+
+    fn refresh_world_slots(&mut self) {
+        self.world_slots = (0..crate::world::SAVE_SLOTS)
+            .map(|sl| crate::world::peek_save(&crate::world::slot_path(sl)))
+            .collect();
+    }
+
+    /// Load save slot `slot` into the renderer and drop into gameplay (via the loading screen).
+    fn load_slot_and_play(&mut self, slot: usize) {
+        let path = crate::world::slot_path(slot);
+        let Some((world, save, mobs, other)) = World::load_full(&path) else {
+            self.start_new_world_in(slot);
+            return;
+        };
+        self.reset_dimension_render_state();
+        let mut p = Player::new(save.spawn);
+        save.apply(&mut p);
+        self.current_slot = slot;
+        self.world = world;
+        self.player = p;
+        self.other_world = other;
+        self.mobs = mobs.into_iter().map(|m| m.into_mob()).collect();
+        self.loaded_from_save = true;
+        self.in_worlds_menu = false;
+        self.in_skin_editor = false;
         self.in_menu = false;
         self.loading = Some(LoadingState { timer: 0.0, to_game: true });
         self.fade = 1.0;
+        self.debug = false;
+        self.toast = None;
+        self.save_timer = 0.0;
+        self.portal_cooldown = 1.5;
+        self.release_cursor();
+        log::info!("loaded save slot {} ({}): seed {}", slot + 1, path, self.world.seed);
+    }
+
+    fn delete_slot(&mut self, slot: usize) {
+        let path = crate::world::slot_path(slot);
+        let _ = std::fs::remove_file(&path);
+        self.worlds_delete_armed = None;
+        if slot == self.current_slot {
+            // keep a fresh unsaved world in the wiped slot so the menu panorama stays alive
+            self.fresh_world_in(slot);
+        }
+        self.refresh_world_slots();
+    }
+
+    fn click_worlds_slot(&mut self, slot: UiSlot) {
+        self.audio.play(Sfx::UiClick, None);
+        match slot {
+            UiSlot::WorldLoad(i) => self.load_slot_and_play(i),
+            UiSlot::WorldNew(i) => self.start_new_world_in(i),
+            UiSlot::WorldDelete(i) => {
+                if self.worlds_delete_armed == Some(i) {
+                    self.delete_slot(i);
+                } else {
+                    self.worlds_delete_armed = Some(i);
+                }
+            }
+            UiSlot::WorldsBack => {
+                self.in_worlds_menu = false;
+                self.worlds_delete_armed = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn click_pause_slot(&mut self, slot: UiSlot) {
+        let msaa = self.audio.settings().graphics_msaa();
+        let rd = self.audio.settings().graphics_rd();
+        let prev = |x: u32| match x {
+            4 => 2,
+            _ => 1,
+        };
+        let next = |x: u32| match x {
+            1 => 2,
+            2 => 4,
+            _ => 4,
+        };
+        match slot {
+            UiSlot::GraphicsMsaaDown => {
+                self.audio.set_graphics(prev(msaa), rd);
+                self.audio.save_settings();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsMsaaUp => {
+                self.audio.set_graphics(next(msaa), rd);
+                self.audio.save_settings();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsRdDown => {
+                let nrd = (rd - 1).clamp(3, 10);
+                self.audio.set_graphics(msaa, nrd);
+                self.audio.save_settings();
+                self.render_dist = self.audio.settings().graphics_rd();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsRdUp => {
+                let nrd = (rd + 1).clamp(3, 10);
+                self.audio.set_graphics(msaa, nrd);
+                self.audio.save_settings();
+                self.render_dist = self.audio.settings().graphics_rd();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            _ => {}
+        }
     }
 
     fn save_and_to_menu(&mut self) {
@@ -1316,6 +1486,8 @@ impl Renderer {
         self.release_cursor();
         self.inventory_open = false;
         self.in_menu = true;
+        self.in_worlds_menu = false;
+        self.in_skin_editor = false;
         self.loading = None;
         self.breaking = None;
         self.break_progress = 0.0;
@@ -1336,6 +1508,11 @@ impl Renderer {
             UiAction::OpenSkin => {
                 self.in_skin_editor = true;
                 self.preview_rect = None;
+            }
+            UiAction::OpenWorlds => {
+                self.refresh_world_slots();
+                self.in_worlds_menu = true;
+                self.worlds_delete_armed = None;
             }
         }
     }
@@ -1566,6 +1743,7 @@ impl Renderer {
             UiSlot::TradeOffer(i) => self.click_trade_offer(i),
             UiSlot::ArmorSlot(k) => self.click_armor_slot(k, right),
             UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
+            _ => {}
         }
     }
 
@@ -2333,8 +2511,11 @@ impl Renderer {
         let save = PlayerSave::from_player(&self.player);
         let mob_saves: Vec<MobSave> = self.mobs.iter().filter(|m| m.health > 0.0).take(64).map(MobSave::from_mob).collect();
         let data = self.world.encode_save6(&save, &mob_saves, self.other_world.as_ref());
+        let path = crate::world::slot_path(self.current_slot);
         log::info!(
-            "world saved: chunks={} meshed={} mobs={} bytes={} sync={}",
+            "world saved: slot={} file={} chunks={} meshed={} mobs={} bytes={} sync={}",
+            self.current_slot + 1,
+            path,
             self.world.chunks.len(),
             self.gpu_chunks.len(),
             mob_saves.len(),
@@ -2342,12 +2523,12 @@ impl Renderer {
             sync
         );
         if sync {
-            if let Err(e) = std::fs::write(SAVE_FILE, data) {
+            if let Err(e) = std::fs::write(&path, data) {
                 log::warn!("save failed: {e}");
             }
         } else {
             std::thread::spawn(move || {
-                if let Err(e) = std::fs::write(SAVE_FILE, data) {
+                if let Err(e) = std::fs::write(&path, data) {
                     log::warn!("async save failed: {e}");
                 }
             });
@@ -2374,10 +2555,20 @@ impl Renderer {
                     if code == KeyCode::Escape {
                         self.in_skin_editor = false;
                     }
+                } else if self.in_worlds_menu {
+                    if code == KeyCode::Escape || code == KeyCode::Backspace {
+                        self.in_worlds_menu = false;
+                        self.worlds_delete_armed = None;
+                    }
                 } else {
                     match code {
                         KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => self.enter_play(),
                         KeyCode::KeyN => self.start_new_world(),
+                        KeyCode::KeyW => {
+                            self.refresh_world_slots();
+                            self.in_worlds_menu = true;
+                            self.worlds_delete_armed = None;
+                        }
                         _ => {}
                     }
                 }
@@ -2475,6 +2666,17 @@ impl Renderer {
                     if let Some(slot) = hit {
                         self.click_editor_slot(slot);
                     }
+                } else if self.in_worlds_menu {
+                    let (mx, my) = self.cursor_pos;
+                    let hit = self
+                        .ui_slots
+                        .iter()
+                        .rev()
+                        .find(|(x, y, w, h, _)| mx >= *x && mx <= *x + *w && my >= *y && my <= *y + *h)
+                        .map(|s| s.4);
+                    if let Some(kind) = hit {
+                        self.click_worlds_slot(kind);
+                    }
                 } else if let Some(action) = self.menu_hover {
                     self.activate_ui(action);
                 }
@@ -2503,8 +2705,19 @@ impl Renderer {
                     if let Some(ch) = self.slider_at(self.cursor_pos.0, self.cursor_pos.1) {
                         self.sound_drag = Some(ch);
                         self.apply_sound_drag(self.cursor_pos.0, ch);
-                    } else if let Some(action) = self.menu_hover {
-                        self.activate_ui(action);
+                    } else {
+                        let (mx, my) = self.cursor_pos;
+                        let hit = self
+                            .ui_slots
+                            .iter()
+                            .rev()
+                            .find(|(x, y, w, h, _)| mx >= *x && mx <= *x + *w && my >= *y && my <= *y + *h)
+                            .map(|s| s.4);
+                        if let Some(kind) = hit {
+                            self.click_pause_slot(kind);
+                        } else if let Some(action) = self.menu_hover {
+                            self.activate_ui(action);
+                        }
                     }
                 } else if self.sound_drag.take().is_some() {
                     self.audio.save_settings();
@@ -4442,6 +4655,8 @@ impl Renderer {
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "NEW WORLD", UiAction::NewWorld, u, false);
         by += bh + gap;
+        self.ui_button(bx, by, bw, bh, "WORLDS", UiAction::OpenWorlds, u, false);
+        by += bh + gap;
         self.ui_button(bx, by, bw, bh, "CHARACTER", UiAction::OpenSkin, u, false);
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "QUIT", UiAction::Quit, u, false);
@@ -4453,7 +4668,7 @@ impl Renderer {
             1.15 * u,
             rgba(0.88, 0.92, 0.97, 0.85),
         );
-        self.hud.text_centered(w * 0.5, h - 28.0 * u, "V0.2  -  ENTER: PLAY  -  N: NEW WORLD  -  M: MUTE", 1.1 * u, rgba(0.70, 0.74, 0.80, 0.80));
+        self.hud.text_centered(w * 0.5, h - 28.0 * u, "V0.2  -  ENTER: PLAY  -  N: NEW WORLD  -  W: WORLDS  -  M: MUTE", 1.1 * u, rgba(0.70, 0.74, 0.80, 0.80));
     }
 
     /// Character editor: live 3D preview on the left, colour swatches for skin/hair/shirt/pants/shoes.
@@ -4563,6 +4778,90 @@ impl Renderer {
         }
     }
 
+    fn pause_mini(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, slot: UiSlot, u: f32) {
+        let (mx, my) = self.cursor_pos;
+        let hovered = mx >= x && mx <= x + w && my >= y && my <= y + h;
+        self.hud.rect(x, y, w, h, if hovered { rgba(0.30, 0.50, 0.24, 0.95) } else { rgba(0.10, 0.12, 0.15, 0.9) });
+        self.hud.frame(x, y, w, h, 1.0 * u, if hovered { rgba(1.0, 1.0, 1.0, 0.9) } else { rgba(1.0, 1.0, 1.0, 0.35) });
+        let sc = 1.15 * u;
+        let tw = Hud::text_width(label, sc) - sc;
+        self.hud.text(x + (w - tw) * 0.5, y + (h - 7.0 * sc) * 0.5, label, sc, rgba(1.0, 1.0, 1.0, 0.95));
+        self.ui_slots.push((x, y, w, h, slot));
+    }
+
+    fn worlds_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, slot: UiSlot, u: f32) {
+        let (mx, my) = self.cursor_pos;
+        let hovered = mx >= x && mx <= x + w && my >= y && my <= y + h;
+        self.hud.rect(x, y, w, h, if hovered { rgba(0.30, 0.50, 0.24, 0.95) } else { rgba(0.12, 0.14, 0.17, 0.92) });
+        self.hud.frame(x, y, w, h, 1.0 * u, if hovered { rgba(1.0, 1.0, 1.0, 0.9) } else { rgba(1.0, 1.0, 1.0, 0.35) });
+        let sc = 1.2 * u;
+        let tw = Hud::text_width(label, sc) - sc;
+        self.hud.text(x + (w - tw) * 0.5, y + (h - 7.0 * sc) * 0.5, label, sc, rgba(1.0, 1.0, 1.0, 0.95));
+        self.ui_slots.push((x, y, w, h, slot));
+    }
+
+    fn build_worlds_hud(&mut self, w: f32, h: f32, u: f32) {
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.06, 0.58));
+        self.draw_logo(w * 0.5, h * 0.07, "WORLDS", 4.4 * u);
+        let rw = 860.0 * u;
+        let px0 = w * 0.5 - rw * 0.5;
+        let row_h = 54.0 * u;
+        let gap = 8.0 * u;
+        let mut y = h * 0.19;
+        let count = crate::world::SAVE_SLOTS;
+        for sl in 0..count {
+            let meta = self.world_slots.get(sl).and_then(|m| m.clone());
+            let active = sl == self.current_slot;
+            self.hud.rect(px0, y, rw, row_h, rgba(0.05, 0.06, 0.08, 0.80));
+            self.hud.frame(
+                px0,
+                y,
+                rw,
+                row_h,
+                1.0 * u,
+                if active { rgba(0.62, 0.85, 0.42, 0.9) } else { rgba(1.0, 1.0, 1.0, 0.25) },
+            );
+            self.hud.text(
+                px0 + 12.0 * u,
+                y + 8.0 * u,
+                &format!("SLOT {}{}", sl + 1, if active { "  (ACTIVE)" } else { "" }),
+                1.45 * u,
+                rgba(1.0, 0.94, 0.70, 0.95),
+            );
+            let bw2 = 110.0 * u;
+            let bh2 = 34.0 * u;
+            let by2 = y + (row_h - bh2) * 0.5;
+            match meta {
+                Some(m) => {
+                    let dayf = (m.time.rem_euclid(DAY_LENGTH) / DAY_LENGTH) * 24.0;
+                    let info = format!(
+                        "SEED {}  -  {}  -  DAY {}  {:02}:{:02}  -  HP {:.0}  -  {:.1} MB",
+                        m.seed,
+                        if m.dimension == Dimension::Nether { "NETHER" } else { "OVERWORLD" },
+                        (m.time / DAY_LENGTH) as i64,
+                        dayf as i32,
+                        (dayf.fract() * 60.0) as i32,
+                        m.health,
+                        m.size as f32 / 1_048_576.0
+                    );
+                    self.hud.text(px0 + 12.0 * u, y + 29.0 * u, &info, 1.05 * u, rgba(0.85, 0.90, 0.97, 0.85));
+                    let del_label = if self.worlds_delete_armed == Some(sl) { "SURE?" } else { "DELETE" };
+                    self.worlds_button(px0 + rw - 12.0 * u - bw2, by2, bw2, bh2, del_label, UiSlot::WorldDelete(sl), u);
+                    self.worlds_button(px0 + rw - 12.0 * u - bw2 * 2.0 - 8.0 * u, by2, bw2, bh2, "LOAD", UiSlot::WorldLoad(sl), u);
+                }
+                None => {
+                    self.hud.text(px0 + 12.0 * u, y + 29.0 * u, "EMPTY SLOT", 1.05 * u, rgba(0.60, 0.64, 0.70, 0.8));
+                    self.worlds_button(px0 + rw - 12.0 * u - bw2, by2, bw2, bh2, "NEW", UiSlot::WorldNew(sl), u);
+                }
+            }
+            y += row_h + gap;
+        }
+        let bw2 = 160.0 * u;
+        let bh2 = 38.0 * u;
+        self.worlds_button(w * 0.5 - bw2 * 0.5, y + 10.0 * u, bw2, bh2, "BACK", UiSlot::WorldsBack, u);
+        self.hud.text_centered(w * 0.5, h - 28.0 * u, "LOAD / NEW / DELETE (CLICK TWICE)   -   ESC: BACK", 1.15 * u, rgba(0.80, 0.84, 0.90, 0.85));
+    }
+
     fn build_pause_hud(&mut self, w: f32, h: f32, u: f32) {
         self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.05, 0.55));
         self.draw_logo(w * 0.5, h * 0.14, "PAUSED", 4.6 * u);
@@ -4592,6 +4891,23 @@ impl Renderer {
             self.hud.text_centered(w * 0.5, y + 6.0 * u, "MUTED - PRESS M TO UNMUTE", 1.15 * u, rgba(1.0, 0.55, 0.45, 0.95));
             y += 16.0 * u;
         }
+        // graphics: render distance (live) and MSAA (next launch)
+        let gy = y + 6.0 * u;
+        self.hud.text_centered(w * 0.5, gy, "GRAPHICS", 1.15 * u, rgba(0.85, 0.90, 0.97, 0.9));
+        let gbh = 22.0 * u;
+        let mut grow = gy + 18.0 * u;
+        let gtxt = rgba(0.92, 0.95, 1.0, 0.95);
+        self.hud.text(bx, grow + 5.0 * u, "DISTANCE", 1.1 * u, gtxt);
+        self.pause_mini(bx + 116.0 * u, grow, 26.0 * u, gbh, "-", UiSlot::GraphicsRdDown, u);
+        self.hud.text_centered(bx + 187.0 * u, grow + 5.0 * u, &format!("{} CHUNKS", self.render_dist), 1.1 * u, gtxt);
+        self.pause_mini(bx + 232.0 * u, grow, 26.0 * u, gbh, "+", UiSlot::GraphicsRdUp, u);
+        grow += gbh + 4.0 * u;
+        self.hud.text(bx, grow + 5.0 * u, "MSAA", 1.1 * u, gtxt);
+        self.pause_mini(bx + 116.0 * u, grow, 26.0 * u, gbh, "-", UiSlot::GraphicsMsaaDown, u);
+        self.hud.text_centered(bx + 187.0 * u, grow + 5.0 * u, &format!("{}X", self.audio.settings().graphics_msaa()), 1.1 * u, gtxt);
+        self.pause_mini(bx + 232.0 * u, grow, 26.0 * u, gbh, "+", UiSlot::GraphicsMsaaUp, u);
+        self.hud.text(bx + 264.0 * u, grow + 5.0 * u, "NEXT RUN", 0.75 * u, rgba(0.65, 0.68, 0.74, 0.9));
+        y = grow + gbh;
         let lines = [
             "WASD MOVE   SPACE JUMP   DOUBLE SPACE / F FLY   SHIFT SNEAK   CTRL SPRINT   C FLY DOWN",
             "LMB BREAK   RMB PLACE   MMB PICK BLOCK   E INVENTORY   1-9 / WHEEL HOTBAR   F3 DEBUG",
@@ -5267,6 +5583,8 @@ impl Renderer {
         if self.in_menu {
             if self.in_skin_editor {
                 self.build_skin_editor_hud(w, h, u);
+            } else if self.in_worlds_menu {
+                self.build_worlds_hud(w, h, u);
             } else {
                 self.build_menu_hud(w, h, u);
             }

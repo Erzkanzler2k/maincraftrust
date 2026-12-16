@@ -216,6 +216,10 @@ impl AudioEngine {
     pub fn save_settings(&self) {
         self.settings.save(&self.settings_path);
     }
+
+    pub fn set_graphics(&mut self, msaa: u32, rd: i32) {
+        self.settings.set_graphics(msaa, rd);
+    }
 }
 
 impl Default for AudioEngine {
