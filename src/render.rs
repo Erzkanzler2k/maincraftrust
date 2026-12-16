@@ -322,6 +322,14 @@ pub struct Renderer {
     /// auto-perf cooldown and sustained-low-fps streak
     auto_perf_cooldown: f32,
     low_fps_streak: u32,
+    /// random world event state: sandstorm, washed-ashore chest, village festival
+    sandstorm_left: f32,
+    sandstorm_cd: f32,
+    beach_chest_cd: f32,
+    festival_cd: f32,
+    festival_left: f32,
+    festival_center: Vec3,
+    festival_burst_timer: f32,
     /// skeleton arrows in flight (transient, not saved)
     arrows: Vec<mobs::Arrow>,
     right_click_pressed: bool,
@@ -1161,6 +1169,13 @@ impl Renderer {
             plate_timer: 0.0,
             auto_perf_cooldown: 0.0,
             low_fps_streak: 0,
+            sandstorm_left: 0.0,
+            sandstorm_cd: 80.0,
+            beach_chest_cd: 120.0,
+            festival_cd: 160.0,
+            festival_left: 0.0,
+            festival_center: Vec3::ZERO,
+            festival_burst_timer: 0.0,
             arrows: Vec::new(),
             right_click_pressed: false,
             break_need_hint: None,
@@ -1611,6 +1626,12 @@ impl Renderer {
         self.plate_timer = 0.0;
         self.auto_perf_cooldown = 2.0;
         self.low_fps_streak = 0;
+        self.sandstorm_left = 0.0;
+        self.sandstorm_cd = 80.0;
+        self.beach_chest_cd = 120.0;
+        self.festival_cd = 160.0;
+        self.festival_left = 0.0;
+        self.festival_burst_timer = 0.0;
         self.debug = false;
         self.toast = None;
         self.loaded_from_save = false;
@@ -1936,7 +1957,7 @@ impl Renderer {
         let seed = self.world.seed;
         let biome = self.world.column_info(pos.0, pos.2).biome;
         match biome {
-            Ocean | Glacier | CrystalFields if pos.1 >= 48 => items::treasure_chest_loot(seed, pos.0, pos.1, pos.2),
+            Ocean | Beach | Glacier | CrystalFields if pos.1 >= 48 => items::treasure_chest_loot(seed, pos.0, pos.1, pos.2),
             Jungle if pos.1 >= 48 => items::treasure_chest_loot(seed, pos.0, pos.1, pos.2),
             Forest | Taiga if pos.1 >= 48 => items::underground_chest_loot(seed, pos.0, pos.1, pos.2),
             _ if pos.1 < 48 => items::underground_chest_loot(seed, pos.0, pos.1, pos.2),
@@ -4474,6 +4495,173 @@ impl Renderer {
         for pos in impacts {
             self.meteor_impact(pos);
         }
+
+        // ---- sandstorm (desert / badlands daytime) ----
+        if self.sandstorm_left > 0.0 {
+            self.sandstorm_left = (self.sandstorm_left - dt).max(0.0);
+            let p = self.player.pos;
+            let n = if self.audio.settings().graphics_particles() >= 50 { 2 } else { 1 };
+            for _ in 0..n {
+                let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                let dist = 4.0 + self.mob_rng.f32() * 14.0;
+                let x = p.x + ang.cos() * dist;
+                let z = p.z + ang.sin() * dist;
+                let y = p.y + (self.mob_rng.f32() - 0.25) * 6.0;
+                let b = self.world.get_block(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+                if b != AIR && b != TALL_GRASS && b != DRY_GRASS && b != DEAD_BUSH {
+                    continue;
+                }
+                let life = 0.9 + self.mob_rng.f32() * 0.9;
+                let j = 0.75 + self.mob_rng.f32() * 0.35;
+                self.particles.push(Particle {
+                    pos: Vec3::new(x, y, z),
+                    vel: Vec3::new(3.5 + self.mob_rng.f32() * 2.5, 0.4 + self.mob_rng.f32() * 0.8, 1.0 + self.mob_rng.f32() * 1.5),
+                    life,
+                    max_life: life,
+                    color: [0.80 * j, 0.62 * j, 0.38 * j, 1.0],
+                    gravity: 0.6,
+                });
+            }
+            let pct = self.audio.settings().graphics_particles() as usize;
+            if pct > 0 {
+                let cap = (400 * pct / 100).max(20);
+                if self.particles.len() > cap {
+                    let excess = self.particles.len() - cap;
+                    self.particles.drain(0..excess);
+                }
+            }
+            if self.sandstorm_left <= 0.0 {
+                self.sandstorm_cd = 600.0 + self.mob_rng.f32() * 600.0;
+            }
+        } else if self.sandstorm_cd > 0.0 {
+            self.sandstorm_cd -= dt;
+            if self.sandstorm_cd <= 0.0 {
+                let p = self.player.pos;
+                let b = self.world.column_info(p.x.floor() as i32, p.z.floor() as i32).biome;
+                if self.world.daylight() > 0.55 && matches!(b, crate::world::Biome::Desert | crate::world::Biome::Badlands) {
+                    self.sandstorm_left = 42.0;
+                    self.toast = Some(("SANDSTORM INCOMING!".into(), 2.8));
+                } else {
+                    self.sandstorm_cd = 15.0;
+                }
+            }
+        }
+
+        // ---- treasure chest washed ashore on a nearby beach ----
+        if self.beach_chest_cd > 0.0 {
+            self.beach_chest_cd -= dt;
+        }
+        if self.beach_chest_cd <= 0.0 {
+            if self.world.daylight() <= 0.5 {
+                self.beach_chest_cd = 5.0;
+            } else {
+                let p = self.player.pos;
+                let mut placed = None;
+                for _ in 0..18 {
+                    let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                    let dist = 14.0 + self.mob_rng.f32() * 26.0;
+                    let x = (p.x + ang.cos() * dist).floor() as i32;
+                    let z = (p.z + ang.sin() * dist).floor() as i32;
+                    if !self.world.is_loaded(x, z) {
+                        continue;
+                    }
+                    let col = self.world.column_info(x, z);
+                    if col.biome != crate::world::Biome::Beach
+                        || col.height < crate::world::SEA_LEVEL
+                        || col.height > crate::world::SEA_LEVEL + 3
+                    {
+                        continue;
+                    }
+                    let top_y = col.height;
+                    let surf = self.world.get_block(x, top_y, z);
+                    if !matches!(surf, SAND | GRAVEL) {
+                        continue;
+                    }
+                    if self.world.get_block(x, top_y + 1, z) != AIR {
+                        continue;
+                    }
+                    if self.world.set_block(x, top_y + 1, z, CHEST) {
+                        placed = Some(Vec3::new(x as f32 + 0.5, top_y as f32 + 1.0, z as f32 + 0.5));
+                        break;
+                    }
+                }
+                if let Some(pos) = placed {
+                    let dx = pos.x - p.x;
+                    let dz = pos.z - p.z;
+                    let dir = items::compass_direction(dx, dz);
+                    let dist = (dx * dx + dz * dz).sqrt();
+                    self.toast = Some((format!("TREASURE CHEST ASHORE: {} {:.0}m", dir, dist), 3.4));
+                    self.audio.play(Sfx::Pickup, Some(pos));
+                    self.beach_chest_cd = 420.0 + self.mob_rng.f32() * 480.0;
+                } else {
+                    self.beach_chest_cd = 20.0;
+                }
+            }
+        }
+
+        // ---- village festival: fireworks at night above a nearby village ----
+        if self.festival_left > 0.0 {
+            self.festival_left -= dt;
+            self.festival_burst_timer -= dt;
+            if self.festival_burst_timer <= 0.0 {
+                self.festival_burst_timer = 0.42;
+                let c = self.festival_center;
+                let bx = c.x + (self.mob_rng.f32() - 0.5) * 14.0;
+                let bz = c.z + (self.mob_rng.f32() - 0.5) * 14.0;
+                let by = c.y + 10.0 + self.mob_rng.f32() * 9.0;
+                let palette: [[f32; 3]; 5] = [
+                    [1.0, 0.45, 0.65],
+                    [1.0, 0.82, 0.3],
+                    [0.4, 0.85, 1.0],
+                    [0.55, 0.95, 0.4],
+                    [1.0, 0.4, 0.3],
+                ];
+                let col = palette[((self.mob_rng.f32() * 5.0) as usize) % 5];
+                for _ in 0..26 {
+                    let a = self.mob_rng.f32() * std::f32::consts::TAU;
+                    let el = (self.mob_rng.f32() - 0.5) * std::f32::consts::PI;
+                    let speed = 2.4 + self.mob_rng.f32() * 3.8;
+                    let life = 0.8 + self.mob_rng.f32() * 0.7;
+                    self.particles.push(Particle {
+                        pos: Vec3::new(bx, by, bz),
+                        vel: Vec3::new(a.cos() * el.cos() * speed, el.sin() * speed, a.sin() * el.cos() * speed),
+                        life,
+                        max_life: life,
+                        color: [col[0], col[1], col[2], 1.0],
+                        gravity: 3.2,
+                    });
+                }
+                self.audio.play(Sfx::Craft, Some(Vec3::new(bx, by, bz)));
+                let pct = self.audio.settings().graphics_particles() as usize;
+                if pct > 0 {
+                    let cap = (400 * pct / 100).max(20);
+                    if self.particles.len() > cap {
+                        let excess = self.particles.len() - cap;
+                        self.particles.drain(0..excess);
+                    }
+                }
+            }
+        } else if self.festival_cd > 0.0 {
+            self.festival_cd -= dt;
+            if self.festival_cd <= 0.0 {
+                let night = self.world.daylight() < 0.3;
+                let near = self
+                    .villagers
+                    .iter()
+                    .find(|v| v.center.distance(self.player.pos) < 48.0)
+                    .map(|v| v.center);
+                if night && near.is_some() {
+                    self.festival_left = 8.0;
+                    self.festival_burst_timer = 0.0;
+                    self.festival_center = near.unwrap();
+                    self.toast = Some(("FESTIVAL IN THE VILLAGE!".into(), 2.8));
+                    self.audio.play(Sfx::VillagerAmbient, Some(self.festival_center));
+                    self.festival_cd = 600.0 + self.mob_rng.f32() * 600.0;
+                } else {
+                    self.festival_cd = 12.0;
+                }
+            }
+        }
     }
 
     fn spawn_caravan_near_player(&mut self) -> bool {
@@ -5720,6 +5908,12 @@ impl Renderer {
                 fog_color[i] += (grey[i].min(1.0) - fog_color[i]) * k;
             }
             fog_end *= 1.0 - 0.22 * precip;
+        }
+        if !dark_dim && self.sandstorm_left > 0.0 && !underwater {
+            let dimf = 0.35 + 0.65 * daylight.min(1.0);
+            fog_color = [0.64 * dimf, 0.50 * dimf, 0.30 * dimf];
+            fog_start = (self.render_dist as f32 * 16.0) * 0.10;
+            fog_end = (self.render_dist as f32 * 16.0) * 0.52;
         }
         if underwater {
             fog_color = [0.06, 0.20, 0.42];
@@ -7119,6 +7313,8 @@ impl Renderer {
         self.chunk_scan_timer = 0.0;
         self.last_chunk = None;
         self.plate_timer = 0.0;
+        self.sandstorm_left = 0.0;
+        self.festival_left = 0.0;
         self.arrows.clear();
         self.mobs.clear();
         self.villagers.clear();

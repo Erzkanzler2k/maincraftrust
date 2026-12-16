@@ -101,6 +101,10 @@ pub const CRYSTAL_SHRINE_CELL: i32 = 256;
 pub const GLACIER_CHAPEL_CELL: i32 = 256;
 pub const MOOR_STONES_CELL: i32 = 192;
 pub const BIRCH_LODGE_CELL: i32 = 224;
+pub const WINDMILL_CELL: i32 = 256;
+pub const LIGHTHOUSE_CELL: i32 = 320;
+pub const OASIS_CELL: i32 = 224;
+pub const PIER_CELL: i32 = 192;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -2652,6 +2656,46 @@ impl World {
                 }
             }
         }
+        // windmills on open temperate plains/meadows/moors (11x11 blades: padding 9)
+        let (gx0, gx1) = ((x0 - 9).div_euclid(WINDMILL_CELL), (x1 + 9).div_euclid(WINDMILL_CELL));
+        let (gz0, gz1) = ((z0 - 9).div_euclid(WINDMILL_CELL), (z1 + 9).div_euclid(WINDMILL_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.windmill_site(gx, gz) {
+                    self.build_windmill(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // desert oases (13x13: padding 9)
+        let (gx0, gx1) = ((x0 - 9).div_euclid(OASIS_CELL), (x1 + 9).div_euclid(OASIS_CELL));
+        let (gz0, gz1) = ((z0 - 9).div_euclid(OASIS_CELL), (z1 + 9).div_euclid(OASIS_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.oasis_site(gx, gz) {
+                    self.build_oasis(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // coastal lighthouses (tower 5x5, gallery 7x7: padding 7)
+        let (gx0, gx1) = ((x0 - 7).div_euclid(LIGHTHOUSE_CELL), (x1 + 7).div_euclid(LIGHTHOUSE_CELL));
+        let (gz0, gz1) = ((z0 - 7).div_euclid(LIGHTHOUSE_CELL), (z1 + 7).div_euclid(LIGHTHOUSE_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.lighthouse_site(gx, gz) {
+                    self.build_lighthouse(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // fishing piers reaching from the shore into the sea (3x14: padding 12)
+        let (gx0, gx1) = ((x0 - 12).div_euclid(PIER_CELL), (x1 + 12).div_euclid(PIER_CELL));
+        let (gz0, gz1) = ((z0 - 12).div_euclid(PIER_CELL), (z1 + 12).div_euclid(PIER_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, di, gy)) = self.pier_site(gx, gz) {
+                    self.build_pier(blocks, cx, cz, wx, wz, di, gy);
+                }
+            }
+        }
         // natural rock arches (13 along the span, 3 deep: padding 8)
         let (gx0, gx1) = ((x0 - 8).div_euclid(ROCK_ARCH_CELL), (x1 + 8).div_euclid(ROCK_ARCH_CELL));
         let (gz0, gz1) = ((z0 - 8).div_euclid(ROCK_ARCH_CELL), (z1 + 8).div_euclid(ROCK_ARCH_CELL));
@@ -2996,6 +3040,24 @@ impl World {
     /// True when (wx, wz) is within `clearance` blocks of any ocean monument footprint (the
     /// monument spans radius 8 around its center); ocean structures use this to avoid
     /// generating on top of a monument.
+    /// True when (wx, wz) is within `clearance` blocks of any village center.
+    fn near_village(&self, wx: i32, wz: i32, clearance: i32) -> bool {
+        let rx0 = (wx - clearance).div_euclid(REGION);
+        let rx1 = (wx + clearance).div_euclid(REGION);
+        let rz0 = (wz - clearance).div_euclid(REGION);
+        let rz1 = (wz + clearance).div_euclid(REGION);
+        for rz in rz0..=rz1 {
+            for rx in rx0..=rx1 {
+                if let Some((vx, vz, _)) = self.village_site(rx, rz) {
+                    if (vx - wx).abs() <= clearance && (vz - wz).abs() <= clearance {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn near_monument(&self, wx: i32, wz: i32, clearance: i32) -> bool {
         let r = clearance + 8;
         let gx0 = (wx - r).div_euclid(MONUMENT_CELL);
@@ -3793,6 +3855,346 @@ impl World {
             self.stamp(blocks, cx, cz, mx, mtop + dy, mz, stone(mx, mtop + dy, mz), true);
         }
         self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz - 2, BLUE_FLOWER, true);
+    }
+
+    /// Windmill site on open temperate plains, meadows, moors or birch groves.
+    pub fn windmill_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(23000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * WINDMILL_CELL + 32 + ((hv % 160) as i32);
+        let wz = gz * WINDMILL_CELL + 32 + (((hv >> 8) % 160) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if !matches!(c.biome, Biome::Plains | Biome::FlowerMeadow | Biome::Moor | Biome::BirchGrove)
+                || c.height <= SEA_LEVEL + 1
+                || c.height > WORLD_HEIGHT as i32 - 24
+            {
+                return None;
+            }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        if self.near_village(wx, wz, 26) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_windmill(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        for dz in -3..=3i32 { for dx in -3..=3i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 { self.stamp(blocks, cx, cz, gx, y, gz, COBBLE, true); }
+            for y in 1..=18 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+            self.stamp(blocks, cx, cz, gx, y0, gz, if dx.abs() <= 2 && dz.abs() <= 2 { COBBLE } else { GRASS }, true);
+        }}
+        let height = 10;
+        for h in 1..=height {
+            for dz in -2..=2i32 { for dx in -2..=2i32 {
+                let edge = dx.abs() == 2 || dz.abs() == 2;
+                if !edge { continue; }
+                let corner = dx.abs() == 2 && dz.abs() == 2;
+                let door = dz == 2 && dx == 0 && h <= 2;
+                let window = !corner && !door && (h == 4 || h == 7) && ((dx == 0 && dz.abs() == 2) || (dz == 0 && dx.abs() == 2));
+                let id = if corner {
+                    OAK_LOG
+                } else if door {
+                    AIR
+                } else if window {
+                    GLASS
+                } else if h <= 2 {
+                    if hash3(wx + dx, y0 + h, wz + dz, self.seed.wrapping_add(23010)) % 3 == 0 { MOSSY_COBBLE } else { COBBLE }
+                } else {
+                    OAK_PLANKS
+                };
+                self.stamp(blocks, cx, cz, wx + dx, y0 + h, wz + dz, id, true);
+            }}
+        }
+        for dz in -2..=2i32 { for dx in -2..=2i32 {
+            self.stamp(blocks, cx, cz, wx + dx, y0 + height, wz + dz, OAK_PLANKS, true);
+        }}
+        for (dx, dz) in [(-2i32, -2i32), (2, -2), (-2, 2), (2, 2)] {
+            self.stamp(blocks, cx, cz, wx + dx, y0 + height + 1, wz + dz, OAK_FENCE, true);
+        }
+        // hub and four lattice sails on the +Z face
+        let hy = y0 + height + 1;
+        let hz = wz + 3;
+        self.stamp(blocks, cx, cz, wx, hy, hz, OAK_LOG, true);
+        self.stamp(blocks, cx, cz, wx, hy, wz + 2, OAK_LOG, true);
+        for k in 1..=5i32 {
+            let arm = if k % 2 == 0 { WOOL_WHITE } else { OAK_FENCE };
+            self.stamp(blocks, cx, cz, wx + k, hy, hz, arm, true);
+            self.stamp(blocks, cx, cz, wx - k, hy, hz, arm, true);
+            self.stamp(blocks, cx, cz, wx, hy + k, hz, arm, true);
+            if hy - k > y0 + 2 {
+                self.stamp(blocks, cx, cz, wx, hy - k, hz, arm, true);
+            }
+            if k <= 4 {
+                self.stamp(blocks, cx, cz, wx + k, hy + 1, hz, WOOL_WHITE, true);
+                self.stamp(blocks, cx, cz, wx - k, hy + 1, hz, WOOL_WHITE, true);
+                self.stamp(blocks, cx, cz, wx + 1, hy + k, hz, WOOL_WHITE, true);
+                self.stamp(blocks, cx, cz, wx - 1, hy + k, hz, WOOL_WHITE, true);
+            }
+        }
+        self.stamp(blocks, cx, cz, wx - 1, y0 + 1, wz - 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 1, y0 + 1, wz - 1, CRAFTING_TABLE, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz - 1, FURNACE, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 2, wz - 1, TORCH, true);
+    }
+
+    /// Desert oasis site in a dry flat patch.
+    pub fn oasis_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(25000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * OASIS_CELL + 28 + ((hv % 160) as i32);
+        let wz = gz * OASIS_CELL + 28 + (((hv >> 8) % 160) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -6..=6i32 { for dx in -6..=6i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::Desert || c.height <= SEA_LEVEL + 2 || c.height > WORLD_HEIGHT as i32 - 16 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 6 { return None; }
+        if self.near_village(wx, wz, 26) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_oasis(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        for dz in -6..=6i32 { for dx in -6..=6i32 {
+            if dx * dx + dz * dz > 36 { continue; }
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 { self.stamp(blocks, cx, cz, gx, y, gz, SAND, true); }
+            for y in 1..=9 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+            self.stamp(blocks, cx, cz, gx, y0, gz, SANDSTONE, true);
+        }}
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let d2 = dx * dx + dz * dz;
+            if d2 > 25 { continue; }
+            let (gx, gz) = (wx + dx, wz + dz);
+            if d2 <= 7 {
+                self.stamp(blocks, cx, cz, gx, y0, gz, WATER, true);
+                self.stamp(blocks, cx, cz, gx, y0 - 1, gz, if d2 <= 2 { GRAVEL } else { SAND }, true);
+                self.stamp(blocks, cx, cz, gx, y0 - 2, gz, SANDSTONE, true);
+            } else if d2 <= 16 {
+                self.stamp(blocks, cx, cz, gx, y0, gz, if hash3(gx, y0, gz, self.seed.wrapping_add(25010)) % 4 == 0 { GRASS } else { SAND }, true);
+                self.stamp(blocks, cx, cz, gx, y0 + 1, gz, AIR, true);
+                if hash3(gx, y0 + 1, gz, self.seed.wrapping_add(25011)) % 9 == 0 {
+                    self.stamp(blocks, cx, cz, gx, y0 + 1, gz, if hash3(gx, 1, gz, self.seed.wrapping_add(25012)) % 2 == 0 { DEAD_BUSH } else { TALL_GRASS }, false);
+                }
+            } else {
+                self.stamp(blocks, cx, cz, gx, y0, gz, SAND, true);
+            }
+        }}
+        for &(ox, oz, th) in &[(-4i32, -3i32, 5i32), (4, 2, 4), (-2, 4, 4)] {
+            let tx = wx + ox;
+            let tz = wz + oz;
+            let cy = y0 + 1;
+            for y in 0..th { self.stamp(blocks, cx, cz, tx, cy + y, tz, JUNGLE_LOG, true); }
+            let top = cy + th;
+            for &(dx, dz) in &[(0i32, 0i32), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                self.stamp(blocks, cx, cz, tx + dx, top, tz + dz, JUNGLE_LEAVES, false);
+            }
+            for &(dx, dz) in &[(1i32, 1i32), (-1, 1), (1, -1), (-1, -1)] {
+                if hash3(tx + dx, top, tz + dz, self.seed.wrapping_add(25013)) % 2 == 0 {
+                    self.stamp(blocks, cx, cz, tx + dx, top, tz + dz, JUNGLE_LEAVES, false);
+                }
+            }
+            self.stamp(blocks, cx, cz, tx + 2, top - 1, tz, JUNGLE_LEAVES, false);
+            self.stamp(blocks, cx, cz, tx - 2, top - 1, tz, JUNGLE_LEAVES, false);
+            self.stamp(blocks, cx, cz, tx, top - 1, tz + 2, JUNGLE_LEAVES, false);
+            self.stamp(blocks, cx, cz, tx, top - 1, tz - 2, JUNGLE_LEAVES, false);
+        }
+        self.stamp(blocks, cx, cz, wx + 5, y0 + 1, wz - 3, CHEST, true);
+        let (kx, kz) = (wx - 5, wz + 4);
+        for y in 1..=3 { self.stamp(blocks, cx, cz, kx, y0 + y, kz, CACTUS, false); }
+    }
+
+    /// Coastal lighthouse site: dry shore within a short walk of open ocean.
+    pub fn lighthouse_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(24000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * LIGHTHOUSE_CELL + 48 + ((hv % 224) as i32);
+        let wz = gz * LIGHTHOUSE_CELL + 48 + (((hv >> 8) % 224) as i32);
+        let c = self.column_info(wx, wz);
+        if matches!(c.biome, Biome::Ocean | Biome::FrozenOcean)
+            || c.height < SEA_LEVEL
+            || c.height > SEA_LEVEL + 8
+            || c.height > WORLD_HEIGHT as i32 - 24
+        {
+            return None;
+        }
+        let dirs = [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)];
+        let mut coast = false;
+        for &(dx, dz) in dirs.iter() {
+            let mut sea = 0;
+            for step in 4..=12i32 {
+                let cc = self.column_info(wx + dx * step, wz + dz * step);
+                if matches!(cc.biome, Biome::Ocean | Biome::FrozenOcean) && cc.height <= SEA_LEVEL - 2 {
+                    sea += 1;
+                }
+            }
+            if sea >= 4 {
+                coast = true;
+                break;
+            }
+        }
+        if !coast { return None; }
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -3..=3i32 { for dx in -3..=3i32 {
+            let cc = self.column_info(wx + dx, wz + dz);
+            if cc.height <= SEA_LEVEL - 2 || cc.height > SEA_LEVEL + 10 { return None; }
+            lo = lo.min(cc.height);
+            hi = hi.max(cc.height);
+        }}
+        if hi - lo > 5 { return None; }
+        if self.near_monument(wx, wz, 6) || self.near_village(wx, wz, 26) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_lighthouse(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, if g <= SEA_LEVEL && y <= SEA_LEVEL + 1 { SAND } else { COBBLE }, true);
+            }
+            for y in 1..=18 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+            self.stamp(blocks, cx, cz, gx, y0, gz, if dx.abs() <= 2 && dz.abs() <= 2 { COBBLE } else { SAND }, true);
+        }}
+        let height = 14;
+        for h in 1..=height {
+            for dz in -2..=2i32 { for dx in -2..=2i32 {
+                let edge = dx.abs() == 2 || dz.abs() == 2;
+                if !edge { continue; }
+                let corner = dx.abs() == 2 && dz.abs() == 2;
+                let door = dz == 2 && dx == 0 && h <= 2;
+                let window = !corner && !door && (h == 5 || h == 9) && ((dx == 0 && dz.abs() == 2) || (dz == 0 && dx.abs() == 2));
+                let id = if door {
+                    AIR
+                } else if corner {
+                    STONE_BRICKS
+                } else if window {
+                    GLASS
+                } else if (h / 2) % 2 == 0 {
+                    BRICKS
+                } else {
+                    STONE_BRICKS
+                };
+                self.stamp(blocks, cx, cz, wx + dx, y0 + h, wz + dz, id, true);
+            }}
+        }
+        for dz in -3..=3i32 { for dx in -3..=3i32 {
+            let inner = dx.abs() <= 2 && dz.abs() <= 2;
+            self.stamp(blocks, cx, cz, wx + dx, y0 + height, wz + dz, if inner { STONE_BRICKS } else { OAK_PLANKS }, true);
+        }}
+        for dz in -2..=2i32 { for dx in -2..=2i32 {
+            let edge = dx.abs() == 2 || dz.abs() == 2;
+            if !edge { continue; }
+            if dx.abs() == 2 && dz.abs() == 2 {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + height + 1, wz + dz, OAK_FENCE, true);
+            } else {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + height + 1, wz + dz, GLASS, true);
+                self.stamp(blocks, cx, cz, wx + dx, y0 + height + 2, wz + dz, GLASS, true);
+            }
+        }}
+        self.stamp(blocks, cx, cz, wx, y0 + height + 1, wz, SEA_LANTERN, true);
+        self.stamp(blocks, cx, cz, wx, y0 + height + 2, wz, SEA_LANTERN, true);
+        for dz in -2..=2i32 { for dx in -2..=2i32 {
+            if dx.abs() == 2 && dz.abs() == 2 { continue; }
+            self.stamp(blocks, cx, cz, wx + dx, y0 + height + 3, wz + dz, BRICKS, true);
+        }}
+        self.stamp(blocks, cx, cz, wx, y0 + height + 4, wz, SEA_LANTERN, true);
+        self.stamp(blocks, cx, cz, wx - 1, y0 + 1, wz - 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 1, y0 + 1, wz - 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 3, wz - 1, TORCH, true);
+    }
+
+    /// Fishing pier site: beach/shore next to open water in a cardinal direction.
+    /// Returns (center x, center z, direction index, ground height).
+    pub fn pier_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(26000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * PIER_CELL + 24 + ((hv % 144) as i32);
+        let wz = gz * PIER_CELL + 24 + (((hv >> 8) % 144) as i32);
+        let c = self.column_info(wx, wz);
+        if !matches!(c.biome, Biome::Beach | Biome::Plains | Biome::BirchGrove | Biome::Moor)
+            || c.height < SEA_LEVEL
+            || c.height > SEA_LEVEL + 3
+        {
+            return None;
+        }
+        let dirs = [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)];
+        let mut chosen: Option<usize> = None;
+        for (di, &(dx, dz)) in dirs.iter().enumerate() {
+            let mut sea = 0;
+            for step in 4..=12i32 {
+                let cc = self.column_info(wx + dx * step, wz + dz * step);
+                if matches!(cc.biome, Biome::Ocean | Biome::FrozenOcean) && cc.height <= SEA_LEVEL - 2 {
+                    sea += 1;
+                }
+            }
+            if sea >= 5 {
+                chosen = Some(di);
+                break;
+            }
+        }
+        let di = chosen?;
+        let (dx, dz) = dirs[di];
+        for side in -1..=1i32 {
+            let sx = if dx != 0 { 0 } else { side };
+            let sz = if dz != 0 { 0 } else { side };
+            let near = self.column_info(wx + sx, wz + sz);
+            if near.height < SEA_LEVEL - 1 { return None; }
+            let far = self.column_info(wx + dx * 11 + sx, wz + dz * 11 + sz);
+            if far.height > SEA_LEVEL - 1 { return None; }
+        }
+        if self.near_monument(wx + dx * 5, wz + dz * 5, 8) || self.near_village(wx, wz, 18) {
+            return None;
+        }
+        Some((wx, wz, di as i32, c.height))
+    }
+
+    fn build_pier(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, di: i32, gy: i32) {
+        let dirs = [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)];
+        let (dx, dz) = dirs[(di.rem_euclid(4)) as usize];
+        let (px, pz) = if dx != 0 { (0i32, 1i32) } else { (1i32, 0i32) };
+        let deck_y = SEA_LEVEL + 1;
+        for step in -1..=12i32 {
+            for side in -1..=1i32 {
+                let x = wx + dx * step + px * side;
+                let z = wz + dz * step + pz * side;
+                for y in deck_y..=(deck_y + 3) { self.stamp(blocks, cx, cz, x, y, z, AIR, true); }
+                self.stamp(blocks, cx, cz, x, deck_y, z, OAK_PLANKS, true);
+                if step >= 4 && step % 2 == 0 && side == 0 {
+                    let g = self.column_info(x, z).height;
+                    for y in (g + 1)..deck_y { self.stamp(blocks, cx, cz, x, y, z, OAK_LOG, true); }
+                }
+            }
+        }
+        let ex = wx + dx * 12;
+        let ez = wz + dz * 12;
+        for a in -2..=2i32 { for b in -2..=2i32 {
+            let x = ex + px * a + dx * b;
+            let z = ez + pz * a + dz * b;
+            for y in (deck_y + 1)..=(deck_y + 3) { self.stamp(blocks, cx, cz, x, y, z, AIR, true); }
+            self.stamp(blocks, cx, cz, x, deck_y, z, OAK_PLANKS, true);
+            if b == 2 && (a == -2 || a == 2) {
+                self.stamp(blocks, cx, cz, x, deck_y + 1, z, OAK_FENCE, true);
+                self.stamp(blocks, cx, cz, x, deck_y + 2, z, TORCH, true);
+            }
+        }}
+        self.stamp(blocks, cx, cz, ex, deck_y + 1, ez, CHEST, true);
+        self.stamp(blocks, cx, cz, ex + px, deck_y + 1, ez + pz, BARREL, true);
+        self.stamp(blocks, cx, cz, ex + dx, deck_y + 1, ez + dz, BARREL, true);
+        for side in [-1i32, 1] {
+            let x = wx - dx + px * side * 2;
+            let z = wz - dz + pz * side * 2;
+            self.stamp(blocks, cx, cz, x, deck_y + 1, z, OAK_FENCE, true);
+            self.stamp(blocks, cx, cz, x, deck_y + 2, z, TORCH, true);
+        }
+        let _ = gy;
     }
 
     /// Birch lodge site in a birch grove.

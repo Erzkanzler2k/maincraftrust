@@ -290,6 +290,33 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
+## Ещё структуры и события (партия 2)
+
+**Структуры**
+- **Windmill** (Plains / Flower Meadow / Moor / Birch Grove, сетка 256): 5×5 башня 10 блоков
+  высотой из булыжника и досок с дверью, окнами, лестничной площадкой, хабом и четырьмя
+  решётчатыми парусами-крыльями 5 блоков; внутри сундук, верстак, печь и факел.
+- **Desert Oasis** (Desert, сетка 224): 13×13 оазис с прудом 5×5 (вода, песок, гравий на дне),
+  травянистым кольцом, тремя «пальмами» из джунглевого дерева и листвы, сундуком и кактусом.
+- **Lighthouse** (побережье рядом с океаном, сетка 320): башня 5×5 в 14 блоков с полосатой
+  кладкой из кирпичей и каменных кирпичей, окнами, галереей, застеклённым фонарным залом
+  с морскими фонарями, крышей и двумя сундуками внутри.
+- **Fishing Pier** (берег/побережье, сетка 192): деревянный пирс 3 в ширину и 14 в длину
+  на сваях с уходящим в океан настилом, концевой площадкой 5×5, бочками, сундуком
+  (лут сокровищ) и факелами на столбах.
+- Все новые структуры обходят деревни (и монументы), чтобы не перекрывать их.
+
+**События**
+- **Sandstorm** (Desert / Badlands днём, раз в ~10–20 минут): на 42 с пустыня затягивается
+  песчаной дымкой — густые частицы песка летят по ветру, туман становится песочным и
+  видимость падает; тост `SANDSTORM INCOMING!`.
+- **Treasure Chest Ashore** (днём, раз в ~7–15 минут): на ближайшем пляже в 14–40 блоках
+  выбрасывает сундук с сокровищным лутом; тост с направлением и расстоянием
+  (`TREASURE CHEST ASHORE: NE 24m`), звук.
+- **Village Festival** (ночью у деревни, раз в ~10–20 минут): над деревней 8 секунд
+  взлетают разноцветные фейерверки (розовые, золотые, голубые, зелёные, красные),
+  тост `FESTIVAL IN THE VILLAGE!`.
+
 ## Протягивание стаков мышью (крафт, инвентарь, сундуки)
 
 - **ЛКМ с зажатием и протягиванием** по слотам: стак из исходного слота (или с курсора)
@@ -1217,8 +1244,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2)
 ```
 
 ## Чего пока нет
