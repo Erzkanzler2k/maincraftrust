@@ -10,6 +10,7 @@ mod render;
 mod shaders;
 mod sound;
 mod stream;
+mod villagers;
 mod world;
 
 use std::sync::Arc;

@@ -322,7 +322,7 @@ fn liquid_at(world: &World, p: Vec3) -> bool {
 }
 
 /// Axis-separated AABB resolution. Returns true if horizontal movement was blocked.
-fn move_mob(world: &World, pos: &mut Vec3, vel: &mut Vec3, hw: f32, h: f32, dt: f32, on_ground: &mut bool, can_step: bool) {
+pub(crate) fn move_mob(world: &World, pos: &mut Vec3, vel: &mut Vec3, hw: f32, h: f32, dt: f32, on_ground: &mut bool, can_step: bool) {
     const EPS: f32 = 0.001;
     let overlaps = |p: Vec3| -> bool {
         let x0 = (p.x - hw + EPS).floor() as i32;

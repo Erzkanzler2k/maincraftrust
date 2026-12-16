@@ -17,6 +17,15 @@ pub const SEA_LEVEL: i32 = 60;
 pub const DAY_LENGTH: f64 = 1200.0; // seconds for a full day/night cycle
 pub const SAVE_FILE: &str = "world.mcr";
 pub const REGION: i32 = 160; // landmark placement region size
+
+/// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
+pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
+    (5, -15, 7, 5, 0),
+    (-13, -14, 5, 5, 1),
+    (-14, 6, 7, 5, 1),
+    (5, 7, 5, 5, 0),
+    (12, -7, 5, 5, 3),
+];
 pub const DUNGEON_CELL: i32 = 112; // dungeon candidate grid
 pub const MINESHAFT_CELL: i32 = 64; // mineshaft hub grid
 
@@ -946,6 +955,21 @@ impl World {
         Some((wx, wz, hv))
     }
 
+    /// Doorstep positions (world x, z) just outside each village house door, in layout order.
+    pub fn village_doorsteps(&self, wx: i32, wz: i32) -> Vec<(i32, i32)> {
+        VILLAGE_HOUSES
+            .iter()
+            .map(|&(ox, oz, w, d, door)| {
+                let (lx, lz) = match door {
+                    0 => (-1, d / 2),
+                    1 => (w, d / 2),
+                    _ => (w / 2, d),
+                };
+                (wx + ox + lx, wz + oz + lz)
+            })
+            .collect()
+    }
+
     /// Entire village layout is deterministic from (center, hash): roads, a roofed well, a tilled
     /// crop plot and five houses, each with a chest (loot is rolled when a chest is first opened).
     fn build_village(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, hv: u32) {
@@ -987,15 +1011,7 @@ impl World {
             }
         }
         self.build_farm(blocks, cx, cz, wx + 11, wz + 4, savanna);
-        // (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
-        let houses: [(i32, i32, i32, i32, u8); 5] = [
-            (5, -15, 7, 5, 0),
-            (-13, -14, 5, 5, 1),
-            (-14, 6, 7, 5, 1),
-            (5, 7, 5, 5, 0),
-            (12, -7, 5, 5, 3),
-        ];
-        for &(ox, oz, w, d, door) in &houses {
+        for &(ox, oz, w, d, door) in &VILLAGE_HOUSES {
             let style = if savanna { 1 } else { rng.int(2) as u8 };
             self.build_house(blocks, cx, cz, wx + ox, wz + oz, w, d, door, style);
             let (dx, dz) = match door {

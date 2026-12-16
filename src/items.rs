@@ -282,6 +282,16 @@ impl Inventory {
         }
     }
 
+    /// Remove exactly `n` of item `id`; returns false and leaves the inventory untouched
+    /// when there are not enough items.
+    pub fn remove_item(&mut self, id: u16, n: u32) -> bool {
+        if self.count(id) < n {
+            return false;
+        }
+        self.consume_id(id, n);
+        true
+    }
+
     pub fn consume_ingredient(&mut self, ing: Ingredient, n: u32) {
         match ing {
             Ingredient::Item(id) => self.consume_id(id, n),
