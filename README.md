@@ -289,6 +289,17 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
+## Рельсы и вагонетки
+
+- **Rails** — блок рельсов (id 136, тайл 119, плоская форма в мешере, не мешает ходьбе);
+  в катакомбах вдоль коридоров теперь лежат рельсы.
+- **Minecart** — предмет (рецепт: 5 железных слитков буквой «П»). ПКМ по рельсам с вагонеткой
+  в руке ставит и садит в неё игрока; ПКМ по рельсам без вагонетки садит в ближайшую.
+- **Езда**: W/A/S/D двигают вагонетку по рельсам (до 7.5 б/с, направление по взгляду
+  выравнивается по оси), Shift — сойти. Вагонетка едет только пока впереди есть рельсы;
+  модели — железный кузов. Вагонетки временные (не сохраняются в сейв).
+- Моды: слоты блоков сдвинуты на 137–147 (до 11 блоков), тайл 119 занят рельсами.
+
 ## Новые структуры и подземелья
 
 - **Разрушенные порталы** (сетка 224): платформа из незерака/обсидиана, частично разбитая рамка
@@ -1014,8 +1025,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts)
 ```
 
 ## Чего пока нет

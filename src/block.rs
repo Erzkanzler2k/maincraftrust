@@ -175,6 +175,7 @@ pub const BREWING_STAND: u8 = 132;
 pub const END_STONE: u8 = 133;
 pub const END_PORTAL_FRAME: u8 = 134;
 pub const END_PORTAL: u8 = 135;
+pub const RAILS: u8 = 136;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -201,7 +202,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 136;
+pub const BLOCK_COUNT: usize = 137;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -378,11 +379,12 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: END_STONE, ..cube("End Stone", t::END_STONE, t::END_STONE, t::END_STONE, true, 1.8) },                 // 133
     BlockDef { drop: END_PORTAL_FRAME, ..cube("End Portal Frame", t::END_STONE, t::END_STONE, t::END_STONE, true, -1.0) },  // 134
     BlockDef { name: "End Portal", kind: BlockKind::Plant, top: t::END_PORTAL, bottom: t::END_PORTAL, side: t::END_PORTAL, solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: true }, // 135
+    BlockDef { name: "Rails", kind: BlockKind::Cube, top: t::RAILS, bottom: t::RAILS, side: t::RAILS, solid: false, opaque: false, hardness: 0.4, drop: RAILS, replaceable: false }, // 136
 ];
 
 /// First id reserved for dynamic data-driven mod blocks (max 12: 136..147).
-pub const MOD_BLOCK_BASE: u8 = 136;
-pub const MOD_BLOCK_COUNT: u8 = 12;
+pub const MOD_BLOCK_BASE: u8 = 137;
+pub const MOD_BLOCK_COUNT: u8 = 11;
 
 #[inline]
 pub fn def(id: u8) -> &'static BlockDef {

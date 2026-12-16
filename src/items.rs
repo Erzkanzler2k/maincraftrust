@@ -68,6 +68,7 @@ pub const ITEM_POTION_FIRE_RES: u16 = 301;
 pub const ITEM_ENDER_PEARL: u16 = 302;
 pub const ITEM_ENDER_EYE: u16 = 303;
 pub const ITEM_DRAGON_EGG: u16 = 304;
+pub const ITEM_MINECART: u16 = 305;
 pub const EFFECT_REGEN: usize = 0;
 pub const EFFECT_SPEED: usize = 1;
 pub const EFFECT_STRENGTH: usize = 2;
@@ -354,6 +355,7 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_ENDER_PEARL => ItemProps { name: "ENDER PEARL", tile: t::QUARTZ, max_stack: 16, tool: None, food: None },
         ITEM_ENDER_EYE => ItemProps { name: "ENDER EYE", tile: t::DIAMOND, max_stack: 64, tool: None, food: None },
         ITEM_DRAGON_EGG => ItemProps { name: "DRAGON EGG", tile: t::OBSIDIAN, max_stack: 1, tool: None, food: None },
+        ITEM_MINECART => ItemProps { name: "MINECART", tile: t::BUCKET, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -1040,6 +1042,7 @@ pub fn recipes() -> &'static [Recipe] {
         v.push(Recipe { result: ItemStack::new(TORCH as u16, 4), pattern: &["C", "S"], key: key(vec![('C', Item(ITEM_CHARCOAL)), ('S', Item(ITEM_STICK))]) });
         v.push(Recipe { result: ItemStack::new(ITEM_FLINT, 1), pattern: &["GG", "GG"], key: key(vec![('G', Item(GRAVEL as u16))]) });
         v.push(Recipe { result: ItemStack::new(ITEM_EMPTY_BOTTLE, 3), pattern: &["G G", " G "], key: key(vec![('G', Item(GLASS as u16))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_MINECART, 1), pattern: &["I I", "III"], key: key(vec![('I', Item(ITEM_IRON_INGOT))]) });
         v.push(Recipe {
             result: ItemStack::new(ITEM_ENDER_EYE, 1),
             pattern: &["DQR"],

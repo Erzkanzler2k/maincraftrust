@@ -223,6 +223,7 @@ pub mod t {
     pub const MYCELIUM_SIDE: u8 = 250;
     pub const END_STONE: u8 = 251;
     pub const END_PORTAL: u8 = 252;
+    pub const RAILS: u8 = 119;
 }
 
 pub type Rgba = [u8; 4];
@@ -2856,6 +2857,19 @@ pub fn build_atlas() -> Vec<u8> {
         for y in 0..TILE { for x in 0..TILE {
             let n = p.noise(x, y, 943) * 0.7 + p.noise(x / 2, y / 2, 944) * 0.3;
             let c = if n > 0.80 { [190, 240, 220, 240] } else if n > 0.55 { [70, 40, 120, 220] } else { [8, 6, 18, 210] };
+            p.put(x, y, c);
+        }}
+    }
+    // 119 rails: sleepers and two metal rails on dark ballast
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::RAILS };
+        p.clear();
+        for y in 0..TILE { for x in 0..TILE {
+            let sleeper = y % 4 == 1 || y % 4 == 2;
+            let rail = x == 4 || x == 5 || x == 10 || x == 11;
+            let c = if rail {
+                if x == 4 || x == 10 { [206, 210, 218, 255] } else { [148, 152, 162, 255] }
+            } else if sleeper { [128, 90, 52, 255] } else { [96, 96, 100, 200] };
             p.put(x, y, c);
         }}
     }

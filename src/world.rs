@@ -2520,7 +2520,13 @@ impl World {
                 for side in -1..=1i32 {
                     let (x, z) = if dx != 0 { (wx + dx * step, wz + side) } else { (wx + side, wz + dz * step) };
                     for y in wy..=(wy + 3) {
-                        let id = if y == wy + 3 || side != 0 { brick(x, y, z) } else { AIR };
+                        let id = if y == wy + 3 || side != 0 {
+                            brick(x, y, z)
+                        } else if y == wy && (step % 2 == 0) {
+                            RAILS
+                        } else {
+                            AIR
+                        };
                         self.stamp(blocks, cx, cz, x, y, z, id, true);
                     }
                     self.stamp(blocks, cx, cz, x, wy - 1, z, brick(x, wy - 1, z), true);

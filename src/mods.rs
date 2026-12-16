@@ -374,7 +374,7 @@ pub fn load_from_dir(dir: &str) {
         }
     }
 
-    const BLOCK_TILES: [u8; 12] = [58, 59, 60, 61, 62, 63, 91, 92, 93, 94, 95, 119];
+    const BLOCK_TILES: [u8; 11] = [58, 59, 60, 61, 62, 63, 91, 92, 93, 94, 95];
     // phase 1: register blocks and items for enabled mods
     for (idx, m) in &enabled_manifests {
         let mod_id = m.id.clone();
@@ -387,7 +387,7 @@ pub fn load_from_dir(dir: &str) {
             }
             let full_id = format!("{}:{}", mod_id, key);
             if st.blocks.len() >= block::MOD_BLOCK_COUNT as usize {
-                errors.push("too many mod blocks (max 12)".to_string());
+                errors.push("too many mod blocks (max 11)".to_string());
                 break;
             }
             let bid = block::MOD_BLOCK_BASE + st.blocks.len() as u8;

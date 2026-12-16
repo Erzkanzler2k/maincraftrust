@@ -148,6 +148,13 @@ enum UiSlot {
     SettingsBack,
 }
 
+/// A rideable minecart resting on rails.
+struct Minecart {
+    pos: Vec3,
+    vel: Vec3,
+    yaw: f32,
+}
+
 /// A dropped item lying in the world.
 struct ItemEntity {
     pos: Vec3,
@@ -240,6 +247,8 @@ pub struct Renderer {
     world_slots: Vec<Option<crate::world::SaveMeta>>,
     worlds_delete_armed: Option<usize>,
     item_entities: Vec<ItemEntity>,
+    minecarts: Vec<Minecart>,
+    riding_cart: Option<usize>,
     /// skeleton arrows in flight (transient, not saved)
     arrows: Vec<mobs::Arrow>,
     right_click_pressed: bool,
@@ -973,6 +982,8 @@ impl Renderer {
             world_slots: Vec::new(),
             worlds_delete_armed: None,
             item_entities: Vec::new(),
+            minecarts: Vec::new(),
+            riding_cart: None,
             arrows: Vec::new(),
             right_click_pressed: false,
             break_need_hint: None,
@@ -1408,6 +1419,8 @@ impl Renderer {
         self.inv_ui = InvUi::None;
         self.held_stack = None;
         self.item_entities.clear();
+        self.minecarts.clear();
+        self.riding_cart = None;
         self.debug = false;
         self.toast = None;
         self.loaded_from_save = false;
@@ -3226,8 +3239,12 @@ impl Renderer {
             let prev_on_ground = self.player.on_ground;
             let prev_in_water = self.player.in_water;
             let prev_vel_y = self.player.vel.y;
-            let Renderer { world, player, .. } = self;
-            player.update(dt, world, input);
+            if self.riding_cart.is_some() {
+                self.update_minecart(dt, input);
+            } else {
+                let Renderer { world, player, .. } = self;
+                player.update(dt, world, input);
+            }
             self.jump_pressed = false;
             let mut death_cued = false;
             // survival death: drop the whole inventory where the player died, then respawn
@@ -3240,7 +3257,7 @@ impl Renderer {
                 self.toast = Some(("YOU DIED - ITEMS DROPPED".into(), 3.0));
             }
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
-            if !self.in_achievements { self.update_interaction(dt); }
+            if !self.in_achievements && self.riding_cart.is_none() { self.update_interaction(dt); }
             // ---- lava contact & burning for the player ----
             let ppos = self.player.pos;
             let eye_p = self.player.eye();
@@ -3780,6 +3797,72 @@ impl Renderer {
         input
     }
 
+    fn update_minecart(&mut self, dt: f32, input: Input) {
+        let Some(ci) = self.riding_cart else { return; };
+        if ci >= self.minecarts.len() {
+            self.riding_cart = None;
+            return;
+        }
+        if input.sneak {
+            let cpos = self.minecarts[ci].pos;
+            self.player.pos = cpos + Vec3::new(0.0, 1.05, 0.0);
+            self.player.vel = Vec3::ZERO;
+            self.riding_cart = None;
+            return;
+        }
+        let f = self.player.forward();
+        let fh = Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
+        let rh = self.player.right();
+        let mut wish = Vec3::ZERO;
+        if input.forward { wish += fh; }
+        if input.back { wish -= fh; }
+        if input.right { wish += rh; }
+        if input.left { wish -= rh; }
+        let cardinal = if wish.length_squared() > 0.01 {
+            let w = wish.normalize();
+            if w.x.abs() >= w.z.abs() { Vec3::new(w.x.signum(), 0.0, 0.0) } else { Vec3::new(0.0, 0.0, w.z.signum()) }
+        } else {
+            Vec3::ZERO
+        };
+        let (cpos, cvel) = {
+            let c = &self.minecarts[ci];
+            (c.pos, c.vel)
+        };
+        let yaw = if cardinal != Vec3::ZERO { cardinal.x.atan2(cardinal.z) } else { self.minecarts[ci].yaw };
+        let speed = if cardinal != Vec3::ZERO { 7.5 } else { 0.0 };
+        let k = 1.0 - (-5.0 * dt).exp();
+        let nvel = Vec3::new(
+            cvel.x + (cardinal.x * speed - cvel.x) * k,
+            0.0,
+            cvel.z + (cardinal.z * speed - cvel.z) * k,
+        );
+        let nx = cpos.x + nvel.x * dt;
+        let nz = cpos.z + nvel.z * dt;
+        let bx = nx.floor() as i32;
+        let bz = nz.floor() as i32;
+        let by = cpos.y.floor() as i32;
+        let mut rail_y = None;
+        for ry in [by, by - 1, by + 1] {
+            if self.world.get_block(bx, ry, bz) == RAILS {
+                rail_y = Some(ry);
+                break;
+            }
+        }
+        let (npos, nvel) = if let Some(ry) = rail_y {
+            (Vec3::new(nx, ry as f32 + 0.12, nz), nvel)
+        } else {
+            (cpos, Vec3::ZERO)
+        };
+        let c = &mut self.minecarts[ci];
+        c.pos = npos;
+        c.vel = nvel;
+        c.yaw = yaw;
+        self.player.pos = npos + Vec3::new(0.0, 0.55, 0.0);
+        self.player.vel = Vec3::ZERO;
+        self.player.on_ground = true;
+        self.player.fall_distance = 0.0;
+    }
+
     fn update_interaction(&mut self, dt: f32) {
         self.prev_jump = self.keys.contains(&KeyCode::Space);
         let eye = self.player.eye();
@@ -3869,6 +3952,34 @@ impl Renderer {
             }
             self.bow_charging = false;
             self.bow_charge = 0.0;
+        }
+        // minecart: place/ride on rails
+        if rclick && !rclick_used {
+            if let Some(h) = hit {
+                let target = h.block + h.normal;
+                let rail_cell = if h.id == RAILS {
+                    Some(h.block)
+                } else if self.world.get_block(target.x, target.y, target.z) == RAILS {
+                    Some(target)
+                } else {
+                    None
+                };
+                if let Some(rc) = rail_cell {
+                    let c = Vec3::new(rc.x as f32 + 0.5, rc.y as f32 + 0.12, rc.z as f32 + 0.5);
+                    if let Some(i) = self.minecarts.iter().position(|m| m.pos.distance(c) < 1.4) {
+                        self.riding_cart = Some(i);
+                        self.audio.play(Sfx::UiClick, Some(c));
+                        rclick_used = true;
+                    } else if held.map_or(false, |s| s.id == items::ITEM_MINECART) {
+                        self.minecarts.push(Minecart { pos: c, vel: Vec3::ZERO, yaw: 0.0 });
+                        let i = self.minecarts.len() - 1;
+                        if !creative { self.consume_held(1); }
+                        self.riding_cart = Some(i);
+                        self.audio.play(Sfx::UiClick, Some(c));
+                        rclick_used = true;
+                    }
+                }
+            }
         }
         // drinking a potion applies its effect and consumes the bottle
         if rclick && !rclick_used {
@@ -4751,6 +4862,7 @@ impl Renderer {
         mobs::build_mob_mesh(&self.mobs, &mut self.mob_v, &mut self.mob_i);
         villagers::build_villager_mesh(&self.villagers, &mut self.mob_v, &mut self.mob_i);
         append_item_entities(&self.item_entities, &mut self.mob_v, &mut self.mob_i);
+        append_minecarts(&self.minecarts, &mut self.mob_v, &mut self.mob_i);
         let mob_v_n = self.mob_v.len().min(MOB_V_CAP);
         let mob_i_n = self.mob_i.len().min(MOB_I_CAP);
         if mob_i_n > 0 {
@@ -5947,6 +6059,8 @@ impl Renderer {
         self.mesh_inflight.clear();
         self.particles.clear();
         self.item_entities.clear();
+        self.minecarts.clear();
+        self.riding_cart = None;
         self.arrows.clear();
         self.mobs.clear();
         self.villagers.clear();
@@ -6673,6 +6787,40 @@ fn append_item_entities(entities: &[ItemEntity], verts: &mut Vec<Vertex>, indice
         }
     }
     let _ = DIRS;
+}
+
+fn append_minecarts(carts: &[Minecart], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    let tile = atlas::t::IRON_INGOT;
+    for c in carts {
+        let (sa, ca) = c.yaw.sin_cos();
+        let center = c.pos + Vec3::new(0.0, 0.26, 0.0);
+        let sz = [0.78f32, 0.42, 0.95];
+        for d in 0..6 {
+            let corners = CORNERS[d];
+            let uv_set = if d == 2 || d == 3 { FLAT_UV } else { SIDE_UV };
+            let start = verts.len() as u32;
+            if start + 4 > 65000 {
+                return;
+            }
+            for k in 0..4 {
+                let cc = corners[k];
+                let lx = (cc[0] as f32 - 0.5) * sz[0];
+                let ly = (cc[1] as f32 - 0.5) * sz[1];
+                let lz = (cc[2] as f32 - 0.5) * sz[2];
+                let wx = lx * ca + lz * sa;
+                let wz = -lx * sa + lz * ca;
+                verts.push(Vertex {
+                    pos: [center.x + wx, center.y + ly, center.z + wz],
+                    uv: mesh::tile_uv(tile, uv_set[k][0], uv_set[k][1]),
+                    light: FACE_SHADE[d] * 1.05,
+                    wave: 0.0,
+                    sky: 1.0,
+                    blk: 0.0,
+                });
+            }
+            indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+        }
+    }
 }
 
 /// Push one box of the player preview model (optionally rotated around X at a pivot, then yawed).

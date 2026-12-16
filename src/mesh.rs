@@ -349,7 +349,7 @@ fn mesh_from_padded_with_light(cx: i32, cz: i32, local: &[u8], sky_l: &[u8], blk
                 if id == AIR {
                     continue;
                 }
-                if matches!(id, OAK_SLAB | OAK_STAIRS | OAK_FENCE | OAK_TRAPDOOR | GLASS_PANE | TABLE) {
+                if matches!(id, OAK_SLAB | OAK_STAIRS | OAK_FENCE | OAK_TRAPDOOR | GLASS_PANE | TABLE | RAILS) {
                     let sky = lsamp(sky_l, px, y, pz);
                     let blk = lsamp(blk_l, px, y, pz);
                     let (tv, ti) = if id == GLASS_PANE {
@@ -588,6 +588,7 @@ fn emit_shape(
             emit_box(out_v, out_i, id, wx, y, wz, [0.4375, 0.65, 0.0], [0.5625, 0.8, 1.0], sky, blk);
         }
         OAK_TRAPDOOR => emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 0.1875, 1.0], sky, blk),
+        RAILS => emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 0.12, 1.0], sky, blk),
         GLASS_PANE => {
             emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.4375], [1.0, 1.0, 0.5625], sky, blk);
             emit_box(out_v, out_i, id, wx, y, wz, [0.4375, 0.0, 0.0], [0.5625, 1.0, 1.0], sky, blk);
