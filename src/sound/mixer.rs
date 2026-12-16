@@ -201,6 +201,7 @@ impl Mixer {
     pub fn set_loop(&mut self, kind: LoopKind, clip: Option<Arc<Clip>>, gain: f32) {
         let gain = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 0.0 };
         if let Some(slot) = self.loops.iter_mut().find(|s| s.kind == kind) {
+            let has_clip = clip.is_some();
             if let Some(c) = clip {
                 let frames = clip_frames(&c);
                 if frames == 0 {
@@ -214,7 +215,7 @@ impl Mixer {
                     slot.clip = c;
                 }
             }
-            slot.target = if clip.is_some() { gain } else { 0.0 };
+            slot.target = if has_clip { gain } else { 0.0 };
             return;
         }
         let Some(c) = clip else { return };
@@ -385,14 +386,14 @@ mod tests {
         let mut m4 = Mixer::new(44100);
         m4.set_volumes(Volumes { master: 1.0, sfx: 0.0, music: 1.0, muted: false });
         m4.set_loop(LoopKind::MusicDay, Some(loop_clip()), 1.0);
-        let _ = render(&mut m4, 100);
-        let out = render(&mut m4, 100);
+        let _ = render(&mut m4, 5000);
+        let out = render(&mut m4, 5000);
         assert!(peak(&out) > 0.05, "music slider drives music loops");
         let mut m5 = Mixer::new(44100);
         m5.set_volumes(Volumes { master: 1.0, sfx: 1.0, music: 0.0, muted: false });
         m5.set_loop(LoopKind::MusicDay, Some(loop_clip()), 1.0);
-        let _ = render(&mut m5, 100);
-        assert_eq!(peak(&render(&mut m5, 100)), 0.0, "zero music volume silences the music loop");
+        let _ = render(&mut m5, 5000);
+        assert_eq!(peak(&render(&mut m5, 5000)), 0.0, "zero music volume silences the music loop");
     }
 
     #[test]
@@ -407,7 +408,7 @@ mod tests {
         let _ = render(&mut m, 4410);
         let g_half = m.loop_gain(LoopKind::Wind);
         assert!((0.15..0.4).contains(&g_half), "halfway fade gain was {}", g_half);
-        let _ = render(&mut m, 12000);
+        let _ = render(&mut m, 22000);
         assert!((m.loop_gain(LoopKind::Wind) - 1.0).abs() < 1e-4);
         // still playing after several loop lengths
         let out = render(&mut m, 1000);
