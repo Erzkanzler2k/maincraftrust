@@ -2879,6 +2879,7 @@ impl Renderer {
                 let Renderer { world, mobs, mob_rng, player, .. } = self;
                 mobs::try_spawn_cave(world, mobs, player.pos, mob_rng);
             }
+            self.world.resolve_redstone_if_dirty();
             self.world.tick_water(dt);
             let quenched = self.world.tick_lava(dt);
             if let Some(&p) = quenched.first() {
@@ -3034,7 +3035,12 @@ impl Renderer {
         }
         if rclick && !rclick_used {
             if let Some(h) = hit {
-                if h.id == CRAFTING_TABLE {
+                if h.id == LEVER {
+                    self.world.toggle_lever(h.block.x, h.block.y, h.block.z);
+                    self.world.resolve_redstone();
+                    self.audio.play(Sfx::UiClick, Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
+                    rclick_used = true;
+                } else if h.id == CRAFTING_TABLE {
                     self.open_inventory(InvUi::Survival { table: true });
                     self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
                     rclick_used = true;
@@ -3247,7 +3253,7 @@ impl Renderer {
         self.world.set_block(pos.x, pos.y, pos.z, AIR);
         self.world.notify_fluid(pos.x, pos.y, pos.z);
         self.spawn_break_particles(pos, id);
-        if is_plant(above) {
+        if is_plant(above) && above != DOOR_OPEN {
             self.world.set_block(pos.x, pos.y + 1, pos.z, AIR);
             self.world.notify_fluid(pos.x, pos.y + 1, pos.z);
         }

@@ -138,6 +138,13 @@ pub struct World {
     pub lava_timer: f32,
     /// positions quenched by water since the last tick (obsidian / cobblestone formed)
     pub lava_events: Vec<(i32, i32, i32)>,
+    /// positions of redstone components (dust, torches, levers, lamps, doors)
+    pub redstone_cells: HashSet<(i32, i32, i32)>,
+    /// levers currently switched on
+    pub levers_on: HashSet<(i32, i32, i32)>,
+    /// computed power level of dust cells (0..15), derived by resolve_redstone()
+    pub dust_power: HashMap<(i32, i32, i32), u8>,
+    pub redstone_dirty: bool,
     /// placed furnaces and their smelting state, keyed by block position
     pub furnaces: HashMap<(i32, i32, i32), FurnaceState>,
     /// opened chests (generated village chests are materialised on first open and stored here)
@@ -159,6 +166,10 @@ impl World {
             lava_queued: HashSet::new(),
             lava_timer: 0.0,
             lava_events: Vec::new(),
+            redstone_cells: HashSet::new(),
+            levers_on: HashSet::new(),
+            dust_power: HashMap::new(),
+            redstone_dirty: false,
             furnaces: HashMap::new(),
             chests: HashMap::new(),
         }
@@ -277,6 +288,9 @@ impl World {
         }
         let chunk = self.generate_chunk(cx, cz);
         self.chunks.insert((cx, cz), chunk);
+        if !self.redstone_cells.is_empty() {
+            self.redstone_dirty = true;
+        }
         for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
             if let Some(n) = self.chunks.get_mut(&(cx + dx, cz + dz)) {
                 n.dirty = true;
@@ -404,11 +418,12 @@ impl World {
         }
 
         // ---- ore veins ----
-        let ores: [(u8, u32, i32, i32, i32); 4] = [
+        let ores: [(u8, u32, i32, i32, i32); 5] = [
             (COAL_ORE, 14, 8, 5, 96),
             (IRON_ORE, 10, 6, 5, 62),
             (GOLD_ORE, 3, 5, 5, 30),
             (DIAMOND_ORE, 2, 4, 4, 15),
+            (REDSTONE_ORE, 8, 6, 5, 24),
         ];
         for (oi, &(ore, veins, size, ymin, ymax)) in ores.iter().enumerate() {
             for v in 0..veins {
@@ -1923,11 +1938,30 @@ impl World {
         chunk.blocks[idx] = id;
         chunk.dirty = true;
         self.edits.entry((cx, cz)).or_default().insert(idx as u16, id);
+        // redstone bookkeeping: component index, lever state cleanup and dirty flag
+        if is_redstone_component(id) {
+            self.redstone_cells.insert((x, y, z));
+        } else {
+            self.redstone_cells.remove(&(x, y, z));
+        }
+        if old == LEVER && id != LEVER {
+            self.levers_on.remove(&(x, y, z));
+        }
+        if is_redstone_component(old) || is_redstone_component(id) {
+            self.redstone_dirty = true;
+        } else {
+            for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                if is_redstone_component(self.get_block(x + dx, y + dy, z + dz)) {
+                    self.redstone_dirty = true;
+                    break;
+                }
+            }
+        }
         // Lighting is baked into chunk meshes and computed per 3x3 chunk window: when an edit
         // changes whether a cell blocks or emits light, every chunk in the 3x3 neighbourhood must
         // rebuild (light reaches up to 14 blocks, so it can cross one chunk border). Water levels
         // and plants-to-air edits don't affect light and keep the cheap border-only invalidation.
-        let light_cell = |b: u8| def(b).opaque || b == TORCH || b == GLOW_MUSHROOM;
+        let light_cell = |b: u8| def(b).opaque || matches!(b, TORCH | GLOW_MUSHROOM | REDSTONE_TORCH | REDSTONE_LAMP_ON) || is_lava(b);
         if light_cell(old) != light_cell(id) {
             for dcz in -1..=1 {
                 for dcx in -1..=1 {
@@ -2289,6 +2323,124 @@ impl World {
         }
     }
 
+    /// Toggle a lever at (x, y, z); returns false if the block is not a lever.
+    pub fn toggle_lever(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.get_block(x, y, z) != LEVER {
+            return false;
+        }
+        let pos = (x, y, z);
+        if !self.levers_on.remove(&pos) {
+            self.levers_on.insert(pos);
+        }
+        self.redstone_dirty = true;
+        true
+    }
+
+    pub fn dust_power_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.dust_power.get(&(x, y, z)).copied().unwrap_or(0)
+    }
+
+    /// Recompute the redstone network when something changed. Returns true if it ran.
+    pub fn resolve_redstone_if_dirty(&mut self) -> bool {
+        if !self.redstone_dirty {
+            return false;
+        }
+        self.resolve_redstone();
+        true
+    }
+
+    /// Rebuild the component index from saved block edits (after loading a world).
+    pub fn rebuild_redstone_state(&mut self) {
+        self.redstone_cells.clear();
+        for (&(cx, cz), map) in &self.edits {
+            for (&idx, &id) in map {
+                if is_redstone_component(id) {
+                    let idx = idx as usize;
+                    let lx = idx % CHUNK_SIZE;
+                    let lz = (idx / CHUNK_SIZE) % CHUNK_SIZE;
+                    let y = idx / (CHUNK_SIZE * CHUNK_SIZE);
+                    self.redstone_cells.insert((cx * 16 + lx as i32, y as i32, cz * 16 + lz as i32));
+                }
+            }
+        }
+        self.redstone_dirty = !self.redstone_cells.is_empty();
+    }
+
+    /// Power propagation: sources (levers switched on, redstone torches) emit 15; dust loses one
+    /// level per block (6-neighbour connectivity); lamps and doors switch on when adjacent to a
+    /// source or to any powered dust. Receiver block ids are swapped to their powered variants.
+    pub fn resolve_redstone(&mut self) {
+        self.redstone_dirty = false;
+        if self.redstone_cells.is_empty() {
+            self.dust_power.clear();
+            return;
+        }
+        const DIRS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+        let is_receiver = |id: u8| matches!(id, REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON | DOOR_CLOSED | DOOR_OPEN);
+        let cells: Vec<(i32, i32, i32)> = self.redstone_cells.iter().copied().collect();
+        let mut power: HashMap<(i32, i32, i32), u8> = HashMap::new();
+        let mut powered: HashSet<(i32, i32, i32)> = HashSet::new();
+        let mut queue: VecDeque<((i32, i32, i32), u8)> = VecDeque::new();
+        let mut sources: Vec<(i32, i32, i32)> = Vec::new();
+        for &p in &cells {
+            if !self.is_loaded(p.0, p.2) {
+                continue;
+            }
+            let id = self.get_block(p.0, p.1, p.2);
+            if id == REDSTONE_TORCH || (id == LEVER && self.levers_on.contains(&p)) {
+                sources.push(p);
+            }
+        }
+        for &s in &sources {
+            for (dx, dy, dz) in DIRS {
+                let n = (s.0 + dx, s.1 + dy, s.2 + dz);
+                let nid = self.get_block(n.0, n.1, n.2);
+                if nid == REDSTONE_WIRE {
+                    if power.get(&n).copied().unwrap_or(0) < 15 {
+                        power.insert(n, 15);
+                        queue.push_back((n, 15));
+                    }
+                } else if is_receiver(nid) {
+                    powered.insert(n);
+                }
+            }
+        }
+        while let Some((p, lv)) = queue.pop_front() {
+            for (dx, dy, dz) in DIRS {
+                let n = (p.0 + dx, p.1 + dy, p.2 + dz);
+                let nid = self.get_block(n.0, n.1, n.2);
+                if nid == REDSTONE_WIRE {
+                    if lv > 1 {
+                        let np = lv - 1;
+                        if power.get(&n).copied().unwrap_or(0) < np {
+                            power.insert(n, np);
+                            queue.push_back((n, np));
+                        }
+                    }
+                } else if is_receiver(nid) {
+                    powered.insert(n);
+                }
+            }
+        }
+        self.dust_power = power;
+        for &p in &cells {
+            if !self.is_loaded(p.0, p.2) {
+                continue;
+            }
+            let id = self.get_block(p.0, p.1, p.2);
+            let (on_id, off_id) = match id {
+                REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON => (REDSTONE_LAMP_ON, REDSTONE_LAMP_OFF),
+                DOOR_CLOSED | DOOR_OPEN => (DOOR_OPEN, DOOR_CLOSED),
+                _ => continue,
+            };
+            let want = if powered.contains(&p) { on_id } else { off_id };
+            if id != want {
+                self.set_block(p.0, p.1, p.2, want);
+            }
+        }
+        self.redstone_dirty = false;
+    }
+
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<RayHit> {
         let dir = dir.normalize_or_zero();
         if dir == Vec3::ZERO {
@@ -2350,7 +2502,7 @@ impl World {
     /// Serialize the whole save file into memory (writing to disk can then happen on a worker).
     pub fn encode_save(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave]) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"MCR4");
+        out.extend_from_slice(b"MCR5");
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.time.to_le_bytes());
         for v in [self.spawn.x, self.spawn.y, self.spawn.z] {
@@ -2390,6 +2542,15 @@ impl World {
             out.extend_from_slice(&z.to_le_bytes());
             state.write(&mut out);
         }
+        // levers switched on (MCR5): dust/lamp/door states are derived and recomputed on load
+        let mut levers: Vec<&(i32, i32, i32)> = self.levers_on.iter().collect();
+        levers.sort();
+        out.extend_from_slice(&(levers.len() as u32).to_le_bytes());
+        for &&(x, y, z) in &levers {
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+            out.extend_from_slice(&z.to_le_bytes());
+        }
         out
     }
 
@@ -2398,7 +2559,9 @@ impl World {
         fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
         let mut r = Cursor { data: &data, pos: 0 };
         let magic = r.take(4)?;
-        let version = if magic == b"MCR4" {
+        let version = if magic == b"MCR5" {
+            5
+        } else if magic == b"MCR4" {
             4
         } else if magic == b"MCR3" {
             3
@@ -2470,12 +2633,26 @@ impl World {
                 }
             }
         }
+        let mut levers_on: HashSet<(i32, i32, i32)> = HashSet::new();
+        if version >= 5 {
+            if let Some(cnt) = r.take(4) {
+                let count = u32::from_le_bytes(cnt.try_into().ok()?).min(4096);
+                for _ in 0..count {
+                    let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    levers_on.insert((x, y, z));
+                }
+            }
+        }
         let mut world = World::new(seed);
         world.time = time.rem_euclid(DAY_LENGTH);
         world.spawn = Vec3::new(sx, sy, sz);
         world.edits = edits;
         world.furnaces = furnaces;
         world.chests = chests;
+        world.levers_on = levers_on;
+        world.rebuild_redstone_state();
         Some((world, player, mobs))
     }
 
@@ -3399,6 +3576,97 @@ mod tests {
             }
         }
         assert!(found_any > 0, "deep caves should hold lava lakes in at least one seed");
+    }
+
+
+    #[test]
+    fn redstone_dust_powers_lamp_and_door() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        // lever - dust line (x 2..6) - lamp at x 7; door adjacent to dust at (4, y, 5)
+        w.set_block(1, y, 4, LEVER);
+        for x in 2..=6 {
+            w.set_block(x, y, 4, REDSTONE_WIRE);
+        }
+        w.set_block(7, y, 4, REDSTONE_LAMP_OFF);
+        w.set_block(4, y, 5, DOOR_CLOSED);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(7, y, 4), REDSTONE_LAMP_OFF, "unpowered lamp stays off");
+        assert_eq!(w.get_block(4, y, 5), DOOR_CLOSED, "unpowered door stays closed");
+        assert_eq!(w.dust_power_at(2, y, 4), 0);
+
+        // switch the lever on
+        assert!(w.toggle_lever(1, y, 4));
+        w.resolve_redstone();
+        assert_eq!(w.dust_power_at(2, y, 4), 15, "dust next to the lever gets full power");
+        assert_eq!(w.dust_power_at(3, y, 4), 14);
+        assert_eq!(w.dust_power_at(6, y, 4), 11);
+        assert_eq!(w.get_block(7, y, 4), REDSTONE_LAMP_ON, "powered lamp lights up");
+        assert_eq!(w.get_block(4, y, 5), DOOR_OPEN, "powered door opens");
+
+        // switch it off again
+        assert!(w.toggle_lever(1, y, 4));
+        w.resolve_redstone();
+        assert_eq!(w.dust_power_at(2, y, 4), 0);
+        assert_eq!(w.get_block(7, y, 4), REDSTONE_LAMP_OFF);
+        assert_eq!(w.get_block(4, y, 5), DOOR_CLOSED);
+
+        // power a segment with a redstone torch, break the line -> far side loses power
+        w.set_block(1, y, 4, REDSTONE_TORCH);
+        w.resolve_redstone();
+        assert_eq!(w.dust_power_at(2, y, 4), 15, "redstone torch is a 15 source");
+        assert_eq!(w.get_block(7, y, 4), REDSTONE_LAMP_ON);
+        w.set_block(4, y, 4, AIR);
+        w.resolve_redstone();
+        assert_eq!(w.dust_power_at(3, y, 4), 14, "left segment still powered");
+        assert_eq!(w.dust_power_at(5, y, 4), 0, "right segment is cut off");
+        assert_eq!(w.get_block(7, y, 4), REDSTONE_LAMP_OFF);
+        assert_eq!(w.get_block(4, y, 5), DOOR_CLOSED, "door next to broken dust closes");
+
+        // direct lever -> lamp with no dust in between
+        let (mut w2, py2) = water_arena();
+        let y2 = py2 + 1;
+        w2.set_block(1, y2, 4, LEVER);
+        w2.set_block(2, y2, 4, REDSTONE_LAMP_OFF);
+        w2.toggle_lever(1, y2, 4);
+        w2.resolve_redstone();
+        assert_eq!(w2.get_block(2, y2, 4), REDSTONE_LAMP_ON);
+        // breaking a lever clears its state and turns the lamp off
+        w2.set_block(1, y2, 4, AIR);
+        w2.resolve_redstone();
+        assert!(!w2.levers_on.contains(&(1, y2, 4)));
+        assert_eq!(w2.get_block(2, y2, 4), REDSTONE_LAMP_OFF);
+    }
+
+    #[test]
+    fn redstone_lever_state_survives_mcr5_save() {
+        use crate::player::{Player, PlayerSave};
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(1, y, 4, LEVER);
+        for x in 2..=4 {
+            w.set_block(x, y, 4, REDSTONE_WIRE);
+        }
+        w.set_block(5, y, 4, REDSTONE_LAMP_OFF);
+        w.toggle_lever(1, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON);
+        let p = Player::new(Vec3::new(4.5, py as f32 + 3.0, 4.5));
+        let ps = PlayerSave::from_player(&p);
+        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr5.mcr", std::process::id()));
+        let path = path_buf.to_str().unwrap().to_string();
+        w.save(&path, &ps, &[]).expect("save MCR5");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], b"MCR5", "redstone save uses MCR5 magic");
+        let (mut w2, _ps2, _mobs) = World::load(&path).expect("load MCR5");
+        assert!(w2.levers_on.contains(&(1, y, 4)), "lever state restored");
+        assert!(!w2.redstone_cells.is_empty(), "redstone cells rebuilt from edits");
+        // chunks are generated lazily; once the arena chunk exists redstone resolves again
+        w2.ensure_chunk(0, 0);
+        w2.resolve_redstone();
+        assert_eq!(w2.get_block(5, y, 4), REDSTONE_LAMP_ON, "lamp re-lights after load");
+        assert_eq!(w2.dust_power_at(2, y, 4), 15);
+        let _ = std::fs::remove_file(&path);
     }
 
 }

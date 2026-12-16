@@ -126,6 +126,16 @@ pub mod t {
     pub const TORCH: u8 = 146;
     /// bright lava crust tile (source and flowing lava blocks)
     pub const LAVA: u8 = 147;
+    // redstone tiles (row 9 cols 4-12, item tile row 9 col 13)
+    pub const REDSTONE_ORE: u8 = 148;
+    pub const REDSTONE_WIRE: u8 = 149;
+    pub const REDSTONE_TORCH: u8 = 150;
+    pub const LEVER: u8 = 151;
+    pub const REDSTONE_LAMP_OFF: u8 = 152;
+    pub const REDSTONE_LAMP_ON: u8 = 153;
+    pub const DOOR_CLOSED: u8 = 154;
+    pub const DOOR_OPEN: u8 = 155;
+    pub const REDSTONE_DUST: u8 = 156;
 }
 
 pub type Rgba = [u8; 4];
@@ -1027,6 +1037,150 @@ pub fn build_atlas() -> Vec<u8> {
             }
         }
     }
+    // 148 redstone ore: grey stone with glowing red flecks
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::REDSTONE_ORE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let n = p.noise(x, y, 101);
+                let n2 = p.noise(x / 2, y / 2, 102);
+                let v = n * 0.55 + n2 * 0.45;
+                let base = if v > 0.62 { [132, 132, 136] } else if v > 0.4 { [116, 116, 120] } else { [98, 98, 102] };
+                let fleck = p.noise(x, y, 103) > 0.80 && p.noise(x / 2, y / 2, 104) > 0.45;
+                let c = if fleck { [206, 38, 32] } else { base };
+                p.put(x, y, shade(c, (p.noise(x, y, 105) - 0.5) * 16.0));
+            }
+        }
+        // a few bright crystal cores
+        for (cx, cy) in [(3usize, 4usize), (9, 6), (6, 11), (12, 12)] {
+            p.put(cx, cy, [255, 96, 70, 255]);
+            p.put(cx + 1, cy, [236, 60, 44, 255]);
+            p.put(cx, cy + 1, [190, 34, 28, 255]);
+        }
+    }
+    // 149 redstone dust wire: cross-shaped bright red line (cross sprite)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::REDSTONE_WIRE };
+        p.clear();
+        for i in 2..14 {
+            let c = if i % 3 == 0 { [232, 52, 40, 255] } else { [168, 26, 22, 255] };
+            p.put(i, 7, c);
+            p.put(i, 8, c);
+            p.put(7, i, c);
+            p.put(8, i, c);
+        }
+        for (x, y) in [(7usize, 7usize), (8, 8), (7, 8), (8, 7)] {
+            p.put(x, y, [255, 96, 74, 255]);
+        }
+    }
+    // 150 redstone torch: wooden stick with a glowing red head (cross sprite)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::REDSTONE_TORCH };
+        p.clear();
+        for y in 7..16 {
+            p.put(7, y, [120, 86, 48, 255]);
+            p.put(8, y, [152, 112, 66, 255]);
+        }
+        for y in 3..7 {
+            for x in 6..10 {
+                if (x == 6 || x == 9) && (y == 3 || y == 6) {
+                    continue;
+                }
+                let c = if y <= 4 && (7..9).contains(&x) { [255, 132, 98, 255] } else { [212, 44, 34, 255] };
+                p.put(x, y, c);
+            }
+        }
+    }
+    // 151 lever: stone base with a red-tipped stick leaning to one side (cross sprite)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::LEVER };
+        p.clear();
+        for y in 11..14 {
+            for x in 5..11 {
+                let c = if (x + y) % 2 == 0 { [118, 118, 122, 255] } else { [96, 96, 100, 255] };
+                p.put(x, y, c);
+            }
+        }
+        for i in 0..7 {
+            p.put(7 + i / 3, 11 - i, if i > 4 { [220, 46, 36, 255] } else { [148, 108, 62, 255] });
+        }
+    }
+    // 152/153 redstone lamp: dark frame with a glowing grid; off is dim, on is bright yellow
+    for (tile, on) in [(t::REDSTONE_LAMP_OFF, false), (t::REDSTONE_LAMP_ON, true)] {
+        let mut p = Painter { buf: &mut buf, tile };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let border = x < 2 || y < 2 || x > 13 || y > 13;
+                let grid = x % 4 == 0 || y % 4 == 0;
+                let n = (p.noise(x, y, 120) - 0.5) * 12.0;
+                let c = if border {
+                    if on { [150, 96, 44] } else { [92, 66, 42] }
+                } else if grid {
+                    if on { [206, 132, 48] } else { [70, 48, 32] }
+                } else if on {
+                    let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+                    if d < 3.0 { [255, 246, 178] } else if d < 5.0 { [255, 214, 96] } else { [250, 170, 52] }
+                } else {
+                    [116, 78, 46]
+                };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 154 closed door: wooden panel with dark frame, hinges and a handle
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::DOOR_CLOSED };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let frame = x < 2 || x > 13 || y < 2 || y > 13;
+                let seam = x == 8 || y == 8;
+                let n = (p.noise(x, y, 130) - 0.5) * 12.0;
+                let c = if frame {
+                    [92, 64, 36]
+                } else if seam {
+                    [116, 82, 46]
+                } else {
+                    [158, 118, 68]
+                };
+                p.put(x, y, shade(c, n));
+            }
+        }
+        for y in 5..8 {
+            p.put(11, y, [56, 44, 34, 255]);
+        }
+        p.put(12, 6, [56, 44, 34, 255]);
+    }
+    // 155 open door: slim ajar wooden panel (cross sprite, transparent around)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::DOOR_OPEN };
+        p.clear();
+        for y in 1..15 {
+            for x in 5..11 {
+                let frame = x == 5 || x == 10 || y == 1 || y == 14;
+                let seam = y == 7;
+                let c = if frame { [92, 64, 36, 255] } else if seam { [116, 82, 46, 255] } else { [166, 126, 74, 255] };
+                p.put(x, y, c);
+            }
+        }
+        // window gap
+        for y in 3..6 {
+            for x in 7..9 {
+                p.put(x, y, [0, 0, 0, 0]);
+            }
+        }
+    }
+    // 156 redstone dust item: small pile of glowing red powder
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::REDSTONE_DUST };
+        p.clear();
+        for y in 8..13 {
+            let half = (13 - y) / 2 + 1;
+            for x in (8 - half)..(8 + half) {
+                let c = if y >= 11 { [148, 28, 24, 255] } else if (x + y) % 2 == 0 { [232, 56, 44, 255] } else { [200, 40, 32, 255] };
+                p.put(x, y, c);
+            }
+        }
+    }
     // 32 bookshelf
     {
         let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
@@ -1761,6 +1915,11 @@ mod tests {
         assert!(water[2] > water[0], "water is not blue: {water:?}");
         let lava = tile_avg(&buf, t::LAVA);
         assert!(lava[0] > lava[1] && lava[1] > lava[2] && lava[0] > 0.6, "lava is not glowing orange: {lava:?}");
+        let lamp_off = tile_avg(&buf, t::REDSTONE_LAMP_OFF);
+        let lamp_on = tile_avg(&buf, t::REDSTONE_LAMP_ON);
+        assert!(lamp_on[0] > lamp_off[0] + 0.2 && lamp_on[0] > lamp_on[2], "lamp on must glow brighter than off: {lamp_on:?} vs {lamp_off:?}");
+        let ore = tile_avg(&buf, t::REDSTONE_ORE);
+        assert!(ore[0] > ore[1], "redstone ore should have red flecks: {ore:?}");
         let cherry = tile_avg(&buf, t::CHERRY_LEAVES);
         assert!(cherry[0] > 0.7 && cherry[2] > 0.55, "cherry leaves are not pink: {cherry:?}");
         let terra = tile_avg(&buf, t::TERRA_ORANGE);

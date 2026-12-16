@@ -111,6 +111,15 @@ pub const LAVA_FLOW2: u8 = 77;
 pub const LAVA_FLOW3: u8 = 78;
 pub const LAVA_FLOW4: u8 = 79;
 pub const LAVA_FALLING: u8 = 80;
+// redstone: ore, dust wire, torch, lever, lamp (off/on) and door (closed/open)
+pub const REDSTONE_ORE: u8 = 81;
+pub const REDSTONE_WIRE: u8 = 82;
+pub const REDSTONE_TORCH: u8 = 83;
+pub const LEVER: u8 = 84;
+pub const REDSTONE_LAMP_OFF: u8 = 85;
+pub const REDSTONE_LAMP_ON: u8 = 86;
+pub const DOOR_CLOSED: u8 = 87;
+pub const DOOR_OPEN: u8 = 88;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -137,7 +146,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 81;
+pub const BLOCK_COUNT: usize = 89;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -237,6 +246,14 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     lava(), // 78 LAVA_FLOW3
     lava(), // 79 LAVA_FLOW4
     lava(), // 80 LAVA_FALLING
+    BlockDef { drop: REDSTONE_ORE, ..cube("Redstone Ore", t::REDSTONE_ORE, t::REDSTONE_ORE, t::REDSTONE_ORE, true, 3.0) }, // 81
+    plant("Redstone Dust", t::REDSTONE_WIRE, REDSTONE_WIRE),                              // 82
+    plant("Redstone Torch", t::REDSTONE_TORCH, REDSTONE_TORCH),                           // 83
+    plant("Lever", t::LEVER, LEVER),                                                      // 84
+    BlockDef { drop: REDSTONE_LAMP_OFF, ..cube("Redstone Lamp", t::REDSTONE_LAMP_OFF, t::REDSTONE_LAMP_OFF, t::REDSTONE_LAMP_OFF, true, 0.3) }, // 85
+    BlockDef { drop: REDSTONE_LAMP_OFF, ..cube("Redstone Lamp", t::REDSTONE_LAMP_ON, t::REDSTONE_LAMP_ON, t::REDSTONE_LAMP_ON, true, 0.3) },   // 86
+    BlockDef { drop: DOOR_CLOSED, ..cube("Door", t::DOOR_CLOSED, t::DOOR_CLOSED, t::DOOR_CLOSED, true, 1.2) }, // 87
+    BlockDef { drop: DOOR_CLOSED, ..plant("Open Door", t::DOOR_OPEN, DOOR_CLOSED) },      // 88
 ];
 
 #[inline]
@@ -308,10 +325,27 @@ pub fn flow_lava(level: u8) -> u8 {
     LAVA_FLOW1 + (level.clamp(1, LAVA_FLOW_MAX) - 1)
 }
 
+#[inline]
+pub fn is_redstone_dust(id: u8) -> bool {
+    id == REDSTONE_WIRE
+}
+
+/// Blocks that take part in the redstone network (dust, sources, receivers).
+#[inline]
+pub fn is_redstone_component(id: u8) -> bool {
+    matches!(id, REDSTONE_WIRE | REDSTONE_TORCH | LEVER | REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON | DOOR_CLOSED | DOOR_OPEN)
+}
+
 /// Blocks the player can select in the inventory.
 pub fn placeable() -> Vec<u8> {
     (1..BLOCK_COUNT as u8)
-        .filter(|&id| id != BEDROCK && id != SPAWNER && def(id).kind != BlockKind::Liquid)
+        .filter(|&id| {
+            id != BEDROCK
+                && id != SPAWNER
+                && id != REDSTONE_LAMP_ON
+                && id != DOOR_OPEN
+                && def(id).kind != BlockKind::Liquid
+        })
         .collect()
 }
 

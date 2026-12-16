@@ -18,6 +18,7 @@ pub const ITEM_RAW_IRON: u16 = 105;
 pub const ITEM_RAW_GOLD: u16 = 106;
 pub const ITEM_BONE: u16 = 107;
 pub const ITEM_STRING: u16 = 108;
+pub const ITEM_REDSTONE_DUST: u16 = 109;
 
 /// tool ids: TOOL_ITEM_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
 pub const TOOL_ITEM_BASE: u16 = 110;
@@ -126,6 +127,7 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_RAW_GOLD => ItemProps { name: "RAW GOLD", tile: t::RAW_GOLD, max_stack: 64, tool: None, food: None },
         ITEM_BONE => ItemProps { name: "BONE", tile: t::BONE, max_stack: 64, tool: None, food: None },
         ITEM_STRING => ItemProps { name: "STRING", tile: t::STRING, max_stack: 64, tool: None, food: None },
+        ITEM_REDSTONE_DUST => ItemProps { name: "REDSTONE DUST", tile: t::REDSTONE_DUST, max_stack: 64, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -148,7 +150,7 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
     match block {
         STONE | COBBLE | MOSSY_COBBLE | BRICKS | STONE_BRICKS | FURNACE | COAL_ORE | SPAWNER => (Some(ToolKind::Pickaxe), Some(0)),
         IRON_ORE | GOLD_ORE => (Some(ToolKind::Pickaxe), Some(1)),
-        DIAMOND_ORE => (Some(ToolKind::Pickaxe), Some(2)),
+        DIAMOND_ORE | REDSTONE_ORE => (Some(ToolKind::Pickaxe), Some(2)),
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
@@ -212,6 +214,10 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
         IRON_ORE => Some(ItemStack::new(ITEM_RAW_IRON, 1)),
         GOLD_ORE => Some(ItemStack::new(ITEM_RAW_GOLD, 1)),
         DIAMOND_ORE => Some(ItemStack::new(ITEM_DIAMOND, 1)),
+        REDSTONE_ORE => Some(ItemStack::new(ITEM_REDSTONE_DUST, 3)),
+        REDSTONE_WIRE => Some(ItemStack::new(ITEM_REDSTONE_DUST, 1)),
+        REDSTONE_LAMP_ON => Some(ItemStack::new(REDSTONE_LAMP_OFF as u16, 1)),
+        DOOR_OPEN => Some(ItemStack::new(DOOR_CLOSED as u16, 1)),
         _ => {
             // AIR (e.g. spawner) and liquids drop nothing; every solid placeable block drops itself
             let d = def(block).drop;
@@ -448,8 +454,21 @@ pub fn recipes() -> &'static [Recipe] {
         v.push(Recipe { result: ItemStack::new(CRAFTING_TABLE as u16, 1), pattern: &["PP", "PP"], key: key(vec![('P', Item(plank))]) });
         // torch: a lump of coal on top of a stick (works in the 2x2 and 3x3 grids)
         v.push(Recipe { result: ItemStack::new(TORCH as u16, 4), pattern: &["C", "S"], key: key(vec![('C', Item(ITEM_COAL)), ('S', Item(ITEM_STICK))]) });
+        // redstone: dust on stick -> torch, stick on cobble -> lever, glass ring -> lamp, planks -> door
+        v.push(Recipe { result: ItemStack::new(REDSTONE_TORCH as u16, 1), pattern: &["R", "S"], key: key(vec![('R', Item(ITEM_REDSTONE_DUST)), ('S', Item(ITEM_STICK))]) });
+        v.push(Recipe { result: ItemStack::new(LEVER as u16, 1), pattern: &["S", "C"], key: key(vec![('S', Item(ITEM_STICK)), ('C', Item(COBBLE as u16))]) });
         // crafting table (3x3) recipes
         v.push(Recipe { result: ItemStack::new(FURNACE as u16, 1), pattern: &["CCC", "C C", "CCC"], key: key(vec![('C', Item(COBBLE as u16))]) });
+        v.push(Recipe {
+            result: ItemStack::new(REDSTONE_LAMP_OFF as u16, 1),
+            pattern: &[" G ", "GRG", " G "],
+            key: key(vec![('G', Item(GLASS as u16)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(DOOR_CLOSED as u16, 1),
+            pattern: &["PP", "PP", "PP"],
+            key: key(vec![('P', Item(plank))]),
+        });
         let materials: [(u16, u8); 4] = [(plank, 0), (COBBLE as u16, 1), (ITEM_IRON_INGOT, 2), (ITEM_DIAMOND, 3)];
         for (mat, tier) in materials {
             let m = vec![('M', Item(mat)), ('S', Item(ITEM_STICK))];
@@ -1141,4 +1160,57 @@ mod tests {
         assert_eq!(block_of_item(ITEM_BONE), None);
         assert_eq!(block_of_item(ITEM_STRING), None);
     }
+
+    #[test]
+    fn redstone_recipes_drops_and_mining_rules() {
+        // redstone torch: dust over stick (2x2)
+        let mut grid: [Option<ItemStack>; 9] = [None; 9];
+        grid[0] = Some(ItemStack::new(ITEM_REDSTONE_DUST, 1));
+        grid[2] = Some(ItemStack::new(ITEM_STICK, 1));
+        let i = match_recipe(&grid, 2).expect("redstone torch recipe");
+        assert_eq!(recipes()[i].result.id, REDSTONE_TORCH as u16);
+        // lever: stick over cobble (2x2)
+        let mut grid: [Option<ItemStack>; 9] = [None; 9];
+        grid[0] = Some(ItemStack::new(ITEM_STICK, 1));
+        grid[2] = Some(ItemStack::new(COBBLE as u16, 1));
+        let i = match_recipe(&grid, 2).expect("lever recipe");
+        assert_eq!(recipes()[i].result.id, LEVER as u16);
+        // lamp: glass ring around redstone dust (3x3)
+        let mut grid: [Option<ItemStack>; 9] = [None; 9];
+        for k in [1usize, 3, 5, 7] {
+            grid[k] = Some(ItemStack::new(GLASS as u16, 1));
+        }
+        grid[4] = Some(ItemStack::new(ITEM_REDSTONE_DUST, 1));
+        let i = match_recipe(&grid, 3).expect("redstone lamp recipe");
+        assert_eq!(recipes()[i].result.id, REDSTONE_LAMP_OFF as u16);
+        // door: 2x3 planks
+        let mut grid: [Option<ItemStack>; 9] = [None; 9];
+        for k in [0usize, 1, 3, 4, 6, 7] {
+            grid[k] = Some(ItemStack::new(OAK_PLANKS as u16, 1));
+        }
+        let i = match_recipe(&grid, 3).expect("door recipe");
+        assert_eq!(recipes()[i].result.id, DOOR_CLOSED as u16);
+
+        // drops
+        let ore = block_drop(REDSTONE_ORE).expect("ore drops dust");
+        assert_eq!((ore.id, ore.count), (ITEM_REDSTONE_DUST, 3));
+        let wire = block_drop(REDSTONE_WIRE).expect("wire drops dust");
+        assert_eq!((wire.id, wire.count), (ITEM_REDSTONE_DUST, 1));
+        assert_eq!(block_drop(REDSTONE_LAMP_ON).map(|s| s.id), Some(REDSTONE_LAMP_OFF as u16));
+        assert_eq!(block_drop(DOOR_OPEN).map(|s| s.id), Some(DOOR_CLOSED as u16));
+        assert_eq!(block_drop(DOOR_CLOSED).map(|s| s.id), Some(DOOR_CLOSED as u16));
+        // mining rules: redstone ore needs an iron pickaxe
+        assert!(break_time(REDSTONE_ORE, None).is_none());
+        assert!(break_time(REDSTONE_ORE, Some(ItemStack::new(tool_item(1, ToolKind::Pickaxe), 1))).is_none());
+        assert!(break_time(REDSTONE_ORE, Some(ItemStack::new(tool_item(2, ToolKind::Pickaxe), 1))).is_some());
+        // derived states are not offered as selectable blocks, base items are
+        let cat = placeable();
+        assert!(!cat.contains(&REDSTONE_LAMP_ON) && !cat.contains(&DOOR_OPEN));
+        for b in [REDSTONE_ORE, REDSTONE_WIRE, REDSTONE_TORCH, LEVER, REDSTONE_LAMP_OFF, DOOR_CLOSED] {
+            assert!(cat.contains(&b), "block {} should be placeable", b);
+        }
+        assert_eq!(item_props(ITEM_REDSTONE_DUST).name, "REDSTONE DUST");
+        assert_eq!(item_props(ITEM_REDSTONE_DUST).max_stack, 64);
+    }
+
 }

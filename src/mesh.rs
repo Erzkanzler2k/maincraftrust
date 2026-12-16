@@ -37,6 +37,8 @@ pub fn light_emission(id: u8) -> u8 {
         TORCH => 14,
         GLOW_MUSHROOM => 11,
         LAVA | LAVA_FLOW1 | LAVA_FLOW2 | LAVA_FLOW3 | LAVA_FLOW4 | LAVA_FALLING => 15,
+        REDSTONE_LAMP_ON => 15,
+        REDSTONE_TORCH => 9,
         _ => 0,
     }
 }
@@ -737,6 +739,15 @@ mod tests {
             .count();
         assert_eq!(lava_in_shadow, 0, "lava must not cast sun shadows");
         assert!(lava_after > 0, "lava indices must exist after the shadow split");
+    }
+
+
+    #[test]
+    fn redstone_emitters_light_map() {
+        assert_eq!(light_emission(REDSTONE_TORCH), 9);
+        assert_eq!(light_emission(REDSTONE_LAMP_ON), 15);
+        assert_eq!(light_emission(REDSTONE_LAMP_OFF), 0);
+        assert_eq!(light_emission(REDSTONE_ORE), 0);
     }
 
 }
