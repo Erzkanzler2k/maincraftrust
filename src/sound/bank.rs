@@ -126,7 +126,6 @@ fn family_of(id: u8) -> Family {
 }
 
 fn block_voice(id: u8) -> BlockVoice {
-    let id = id.min(BLOCK_COUNT as u8 - 1);
     let family = family_of(id);
     // Bijective modular cycles: (semitone, decay, bright, harm) is unique across the registry.
     // Variations are deliberately narrow (±3 semitones) so every block keeps its material lane:

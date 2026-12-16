@@ -348,6 +348,10 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - **Рюкзак и хранение**: предмет **Backpack** (рецепт: сундук в рамке из 8 досок, ПКМ —
   открыть портативные 9 слотов; содержимое сохраняется в сейв-файле). В любом открытом
   инвентаре клавиша `R` сортирует и уплотняет стаки (броня не трогается).
+- **Моды глубже**: моды теперь добавляют не только предметы, рецепты и лут, но и **блоки**
+  (цветные кубы с твёрдостью, до 12 блоков: id 136–147, свои тайлы из свободных слотов атласа;
+  их можно ставить, ломать, использовать в рецептах/луте) и **оружие** (`damage`, `cooldown`,
+  `reach`, `durability`). Экран MODS показывает `ITEMS / BLOCKS / RECIPES / LOOT`.
 - **Моды (data-driven)**: папка `mods/` (или `MCR_MODS_DIR`): папки с `mod.json` или отдельные
   `*.json`. Поддерживаются новые предметы (цвет, max_stack, еда), shaped-рецепты, лут мобов и
   сундуков. Экран **MODS** в главном меню (кнопка или `O`): список модов, ошибки парсинга,
@@ -986,8 +990,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper)
 ```
 
 ## Чего пока нет

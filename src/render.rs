@@ -5331,7 +5331,7 @@ impl Renderer {
             let meta = if let Some(err) = &e.error {
                 format!("ERROR: {}", err)
             } else {
-                let mut m = format!("{} ITEMS  {} RECIPES  {} LOOT", e.item_count, e.recipe_count, e.loot_count);
+                let mut m = format!("{} ITEMS  {} BLOCKS  {} RECIPES  {} LOOT", e.item_count, e.block_count, e.recipe_count, e.loot_count);
                 if !e.description.is_empty() { m.push_str("  -  "); m.push_str(&e.description); }
                 m
             };

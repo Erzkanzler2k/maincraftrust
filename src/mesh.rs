@@ -43,6 +43,7 @@ pub fn light_emission(id: u8) -> u8 {
         FIRE => 15,
         NETHER_PORTAL => 11,
         REDSTONE_TORCH => 9,
+        x if x >= MOD_BLOCK_BASE => crate::mods::mod_block_light(x),
         _ => 0,
     }
 }

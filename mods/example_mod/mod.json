@@ -4,12 +4,76 @@
   "version": "1.0",
   "description": "Test data-driven mod: ruby item, craftable from diamonds, drops from zombies",
   "items": [
-    {"id": "ruby", "name": "Ruby", "color": [214, 44, 76], "max_stack": 64}
+    {
+      "id": "ruby",
+      "name": "Ruby",
+      "color": [
+        214,
+        44,
+        76
+      ],
+      "max_stack": 64
+    },
+    {
+      "id": "ruby_sword",
+      "name": "Ruby Sword",
+      "color": [
+        220,
+        44,
+        76
+      ],
+      "max_stack": 1,
+      "damage": 8.0,
+      "cooldown": 0.55,
+      "durability": 260
+    }
   ],
   "recipes": [
-    {"result": "example_mod:ruby", "count": 1, "pattern": ["QQ", "QQ"], "key": {"Q": "quartz"}}
+    {
+      "result": "example_mod:ruby",
+      "count": 1,
+      "pattern": [
+        "QQ",
+        "QQ"
+      ],
+      "key": {
+        "Q": "quartz"
+      }
+    },
+    {
+      "result": "example_mod:ruby_block",
+      "count": 1,
+      "pattern": [
+        "RRR",
+        "RRR",
+        "RRR"
+      ],
+      "key": {
+        "R": "example_mod:ruby"
+      }
+    }
   ],
   "loot": [
-    {"item": "example_mod:ruby", "min": 1, "max": 2, "chance": 0.25, "target": "zombie"}
+    {
+      "item": "example_mod:ruby",
+      "min": 1,
+      "max": 2,
+      "chance": 0.25,
+      "target": "zombie"
+    }
+  ],
+  "blocks": [
+    {
+      "id": "ruby_block",
+      "name": "Ruby Block",
+      "color": [
+        214,
+        44,
+        76
+      ],
+      "hardness": 2.0,
+      "solid": true,
+      "opaque": true
+    }
   ]
 }

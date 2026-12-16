@@ -380,8 +380,18 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { name: "End Portal", kind: BlockKind::Plant, top: t::END_PORTAL, bottom: t::END_PORTAL, side: t::END_PORTAL, solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: true }, // 135
 ];
 
+/// First id reserved for dynamic data-driven mod blocks (max 12: 136..147).
+pub const MOD_BLOCK_BASE: u8 = 136;
+pub const MOD_BLOCK_COUNT: u8 = 12;
+
 #[inline]
 pub fn def(id: u8) -> &'static BlockDef {
+    if id >= MOD_BLOCK_BASE {
+        if let Some(d) = crate::mods::mod_block_def(id) {
+            return d;
+        }
+        return &BLOCKS[0];
+    }
     &BLOCKS[(id as usize).min(BLOCK_COUNT - 1)]
 }
 
@@ -505,7 +515,8 @@ pub fn is_redstone_component(id: u8) -> bool {
 
 /// Blocks the player can select in the inventory.
 pub fn placeable() -> Vec<u8> {
-    (1..BLOCK_COUNT as u8)
+    let mod_ids = MOD_BLOCK_BASE..MOD_BLOCK_BASE + MOD_BLOCK_COUNT;
+    (1..BLOCK_COUNT as u8).chain(mod_ids)
         .filter(|&id| {
             id != BEDROCK
                 && id != SPAWNER

@@ -2911,7 +2911,7 @@ pub fn skin_palette(row: usize) -> &'static [[u8; 3]] {
 /// Paint the six player-skin tiles into an atlas buffer (called at startup and by the editor).
 /// Paint registered mod item tiles (235..) with each item's colour.
 pub fn paint_mod_tiles(buf: &mut [u8]) {
-    for (tile, col) in crate::mods::painted_item_tiles() {
+    for (tile, col) in crate::mods::painted_tiles() {
         let mut p = Painter { buf, tile };
         p.clear();
         let dark = [col[0].saturating_sub(70), col[1].saturating_sub(70), col[2].saturating_sub(70), 255];

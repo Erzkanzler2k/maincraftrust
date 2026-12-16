@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
 
-use crate::block;
+use crate::block::{self, BlockDef, BlockKind};
 use crate::items::{self, Ingredient, ItemProps, ItemStack, Recipe};
 use crate::noise::Rng;
 
@@ -26,6 +26,7 @@ pub struct ModEntry {
     pub enabled: bool,
     pub path: String,
     pub item_count: usize,
+    pub block_count: usize,
     pub recipe_count: usize,
     pub loot_count: usize,
     pub error: Option<String>,
@@ -41,6 +42,19 @@ struct ModItemDef {
     color: [u8; 3],
     max_stack: u8,
     food: Option<f32>,
+    damage: f32,
+    cooldown: f32,
+    reach: f32,
+    durability: u16,
+}
+
+#[derive(Clone)]
+struct ModBlockDef {
+    mod_id: String,
+    key: String,
+    full_id: String,
+    def: &'static BlockDef,
+    color: [u8; 3],
 }
 
 #[derive(Clone)]
@@ -63,13 +77,14 @@ struct ModState {
     dir: String,
     entries: Vec<ModEntry>,
     items: Vec<ModItemDef>,
+    blocks: Vec<ModBlockDef>,
     recipes: Vec<ModRecipeDef>,
     loot: Vec<ModLootDef>,
 }
 
 impl ModState {
     fn empty() -> Self {
-        Self { dir: String::new(), entries: Vec::new(), items: Vec::new(), recipes: Vec::new(), loot: Vec::new() }
+        Self { dir: String::new(), entries: Vec::new(), items: Vec::new(), blocks: Vec::new(), recipes: Vec::new(), loot: Vec::new() }
     }
 }
 
@@ -91,6 +106,8 @@ struct Manifest {
     #[serde(default)]
     items: Vec<ItemSpec>,
     #[serde(default)]
+    blocks: Vec<BlockSpec>,
+    #[serde(default)]
     recipes: Vec<RecipeSpec>,
     #[serde(default)]
     loot: Vec<LootSpec>,
@@ -105,7 +122,33 @@ struct ItemSpec {
     max_stack: u8,
     #[serde(default)]
     food: Option<f32>,
+    #[serde(default)]
+    damage: f32,
+    #[serde(default)]
+    cooldown: f32,
+    #[serde(default)]
+    reach: f32,
+    #[serde(default)]
+    durability: u16,
 }
+
+#[derive(Deserialize, Clone)]
+struct BlockSpec {
+    id: String,
+    name: String,
+    color: [u8; 3],
+    #[serde(default = "default_hardness")]
+    hardness: f32,
+    #[serde(default = "default_true")]
+    solid: bool,
+    #[serde(default = "default_true")]
+    opaque: bool,
+    #[serde(default)]
+    light: u8,
+}
+
+fn default_hardness() -> f32 { 1.5 }
+fn default_true() -> bool { true }
 
 #[derive(Deserialize, Clone)]
 struct RecipeSpec {
@@ -201,6 +244,16 @@ fn resolve_ref(st: &ModState, own_mod: &str, r: &str) -> Option<u16> {
     if let Some(p) = st.items.iter().position(|i| i.mod_id == own_mod && (i.key == norm(r) || i.full_id == format!("{}:{}", own_mod, norm(r)))) {
         return Some(MOD_ITEM_BASE + p as u16);
     }
+    let own_b = format!("{}:{}", own_mod, norm(r));
+    if let Some(p) = st.blocks.iter().position(|b| b.mod_id == own_mod && (b.key == norm(r) || b.full_id == own_b)) {
+        return Some(block::MOD_BLOCK_BASE as u16 + p as u16);
+    }
+    if let Some((mid, key)) = r.split_once(':') {
+        let full = format!("{}:{}", norm(mid), norm(key));
+        if let Some(p) = st.blocks.iter().position(|b| b.full_id == full) {
+            return Some(block::MOD_BLOCK_BASE as u16 + p as u16);
+        }
+    }
     vanilla_item(r)
 }
 
@@ -290,7 +343,7 @@ pub fn load_from_dir(dir: &str) {
             if st.entries.iter().any(|e| e.id == id) {
                 st.entries.push(ModEntry {
                     id: format!("{}#{}", id, stem), name: id, version: String::new(), description: String::new(),
-                    enabled: false, path, item_count: 0, recipe_count: 0, loot_count: 0,
+                    enabled: false, path, item_count: 0, block_count: 0, recipe_count: 0, loot_count: 0,
                     error: Some("duplicate mod id".to_string()),
                 });
                 continue;
@@ -305,6 +358,7 @@ pub fn load_from_dir(dir: &str) {
                 enabled,
                 path,
                 item_count: m.items.len(),
+                block_count: m.blocks.len(),
                 recipe_count: m.recipes.len(),
                 loot_count: m.loot.len(),
                 error: None,
@@ -315,15 +369,44 @@ pub fn load_from_dir(dir: &str) {
         } else {
             st.entries.push(ModEntry {
                 id: stem.clone(), name: stem, version: String::new(), description: String::new(),
-                enabled: false, path, item_count: 0, recipe_count: 0, loot_count: 0, error: err,
+                enabled: false, path, item_count: 0, block_count: 0, recipe_count: 0, loot_count: 0, error: err,
             });
         }
     }
 
-    // phase 1: register items for enabled mods
+    const BLOCK_TILES: [u8; 12] = [58, 59, 60, 61, 62, 63, 91, 92, 93, 94, 95, 119];
+    // phase 1: register blocks and items for enabled mods
     for (idx, m) in &enabled_manifests {
         let mod_id = m.id.clone();
         let mut errors: Vec<String> = Vec::new();
+        for spec in &m.blocks {
+            let key = norm(&spec.id);
+            if !sanitize_id(&key) {
+                errors.push(format!("bad block id '{}'", spec.id));
+                continue;
+            }
+            let full_id = format!("{}:{}", mod_id, key);
+            if st.blocks.len() >= block::MOD_BLOCK_COUNT as usize {
+                errors.push("too many mod blocks (max 12)".to_string());
+                break;
+            }
+            let bid = block::MOD_BLOCK_BASE + st.blocks.len() as u8;
+            let tile = BLOCK_TILES[st.blocks.len()];
+            let name: &'static str = Box::leak(spec.name.clone().into_boxed_str());
+            let def: &'static BlockDef = Box::leak(Box::new(BlockDef {
+                name,
+                kind: BlockKind::Cube,
+                top: tile,
+                bottom: tile,
+                side: tile,
+                solid: spec.solid,
+                opaque: spec.opaque && spec.solid,
+                hardness: spec.hardness.max(0.05),
+                drop: bid,
+                replaceable: false,
+            }));
+            st.blocks.push(ModBlockDef { mod_id: mod_id.clone(), key: key.clone(), full_id, def, color: spec.color });
+        }
         for spec in &m.items {
             let key = norm(&spec.id);
             if !sanitize_id(&key) {
@@ -350,6 +433,10 @@ pub fn load_from_dir(dir: &str) {
                 color: spec.color,
                 max_stack: spec.max_stack.clamp(1, 64),
                 food: spec.food,
+                damage: spec.damage.max(0.0),
+                cooldown: spec.cooldown.max(0.0),
+                reach: spec.reach.max(0.0),
+                durability: spec.durability,
             });
         }
         if !errors.is_empty() {
@@ -484,6 +571,45 @@ pub fn mod_item_props(id: u16) -> Option<ItemProps> {
     })
 }
 
+fn mod_item_field<T>(id: u16, f: impl FnOnce(&ModItemDef) -> T) -> Option<T> {
+    let idx = id.checked_sub(MOD_ITEM_BASE)? as usize;
+    let st = state().lock().ok()?;
+    let it = st.items.get(idx)?;
+    Some(f(it))
+}
+
+pub fn mod_item_damage(id: u16) -> Option<f32> { mod_item_field(id, |i| i.damage) }
+pub fn mod_item_cooldown(id: u16) -> Option<f32> { mod_item_field(id, |i| i.cooldown) }
+pub fn mod_item_reach(id: u16) -> Option<f32> { mod_item_field(id, |i| i.reach) }
+pub fn mod_item_durability(id: u16) -> Option<u16> {
+    let d = mod_item_field(id, |i| i.durability)?;
+    if d > 0 { Some(d) } else { None }
+}
+
+pub fn mod_block_def(id: u8) -> Option<&'static BlockDef> {
+    let idx = id.checked_sub(block::MOD_BLOCK_BASE)? as usize;
+    let st = state().lock().ok()?;
+    st.blocks.get(idx).map(|b| b.def)
+}
+
+pub fn mod_block_def_by_item(id: u16) -> Option<&'static BlockDef> {
+    if !is_mod_block_id(id) { return None; }
+    mod_block_def(id as u8)
+}
+
+pub fn is_mod_block_id(id: u16) -> bool {
+    let Some(idx) = id.checked_sub(block::MOD_BLOCK_BASE as u16) else { return false };
+    if idx >= block::MOD_BLOCK_COUNT as u16 { return false; }
+    state().lock().map(|st| (idx as usize) < st.blocks.len()).unwrap_or(false)
+}
+
+pub fn mod_block_light(id: u8) -> u8 {
+    // light value isn't stored in BlockDef; derive a stable glow for mod blocks named *glow* is not possible,
+    // so mod blocks stay unlit unless extended later.
+    let _ = id;
+    0
+}
+
 /// (tile id, rgb colour) for every registered mod item.
 pub fn painted_item_tiles() -> Vec<(u8, [u8; 3])> {
     let st = match state().lock() {
@@ -491,6 +617,19 @@ pub fn painted_item_tiles() -> Vec<(u8, [u8; 3])> {
         Err(_) => return Vec::new(),
     };
     st.items.iter().map(|i| (i.tile, i.color)).collect()
+}
+
+/// All painted mod tiles: item icons plus mod block faces.
+pub fn painted_tiles() -> Vec<(u8, [u8; 3])> {
+    let st = match state().lock() {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let mut out: Vec<(u8, [u8; 3])> = st.items.iter().map(|i| (i.tile, i.color)).collect();
+    for b in &st.blocks {
+        out.push((b.def.top, b.color));
+    }
+    out
 }
 
 pub fn append_recipes(v: &mut Vec<Recipe>) {

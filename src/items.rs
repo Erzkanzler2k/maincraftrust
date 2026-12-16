@@ -210,6 +210,8 @@ impl ItemStack {
             BATTLEAXE_DURABILITY
         } else if id == ITEM_CROSSBOW {
             CROSSBOW_DURABILITY
+        } else if let Some(d) = crate::mods::mod_item_durability(id) {
+            d
         } else {
             0
         };
@@ -259,6 +261,9 @@ pub fn item_props(id: u16) -> ItemProps {
     }
     if let Some(p) = crate::mods::mod_item_props(id) {
         return p;
+    }
+    if let Some(bd) = crate::mods::mod_block_def_by_item(id) {
+        return ItemProps { name: bd.name, tile: bd.top, max_stack: 64, tool: None, food: None };
     }
     if let Some((kind, tier)) = tool_info(id) {
         let name = match kind {
@@ -355,7 +360,7 @@ pub fn item_props(id: u16) -> ItemProps {
 
 /// The block placed by a block item, if this item is a placeable block.
 pub fn block_of_item(id: u16) -> Option<u8> {
-    if (1..BLOCK_COUNT as u16).contains(&id) {
+    if (1..BLOCK_COUNT as u16).contains(&id) || crate::mods::is_mod_block_id(id) {
         let b = id as u8;
         if def(b).kind != BlockKind::Liquid && b != BEDROCK && b != SPAWNER {
             return Some(b);
@@ -427,6 +432,9 @@ pub fn break_time(block: u8, held: Option<ItemStack>) -> Option<f32> {
 }
 
 pub fn attack_damage(held: Option<ItemStack>) -> f32 {
+    if let Some(d) = held.and_then(|s| crate::mods::mod_item_damage(s.id)) {
+        if d > 0.0 { return d; }
+    }
     match held.map(|s| s.id) {
         Some(ITEM_SPEAR) => 6.0,
         Some(ITEM_HAMMER) => 7.5,
@@ -442,6 +450,9 @@ pub fn attack_damage(held: Option<ItemStack>) -> f32 {
 
 /// Melee swing cooldown (seconds) for the held item.
 pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
+    if let Some(c) = held.and_then(|s| crate::mods::mod_item_cooldown(s.id)) {
+        if c > 0.0 { return c; }
+    }
     match held.map(|s| s.id) {
         Some(ITEM_HAMMER) => 0.78,
         Some(ITEM_SPEAR) => 0.55,
@@ -453,6 +464,9 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
 
 /// Extra melee reach in blocks granted by the held weapon (spear pokes further).
 pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
+    if let Some(r) = held.and_then(|s| crate::mods::mod_item_reach(s.id)) {
+        return r;
+    }
     match held.map(|s| s.id) {
         Some(ITEM_SPEAR) => 1.5,
         _ => 0.0,
@@ -461,7 +475,9 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
-    tool_info(id).is_some() || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE)
+    tool_info(id).is_some()
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE)
+        || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
 /// 8-way compass label for a direction vector (Minecraft convention: -Z is north, +X is east).
@@ -546,7 +562,7 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
         _ => {
             // AIR (e.g. spawner) and liquids drop nothing; every solid placeable block drops itself
             let d = def(block).drop;
-            if d != AIR && !is_water(d) && d < BLOCK_COUNT as u8 && d != BEDROCK {
+            if d != AIR && !is_water(d) && (d < BLOCK_COUNT as u8 || d >= crate::block::MOD_BLOCK_BASE) && d != BEDROCK {
                 Some(ItemStack::new(d as u16, 1))
             } else {
                 None
