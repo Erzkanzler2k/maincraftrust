@@ -271,6 +271,17 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   (направление, задержка, выход); питание пыли/ламп/дверей восстанавливается пересчётом при
   загрузке (старые MCR1–MCR7 читаются).
 
+## Зелья и алхимия
+
+- **Empty Bottle** (3 стекла → 3 бутылки) и **Brewing Stand** (железный слиток + 3 булыжника).
+- ПКМ по варочной стойке варит зелье из бутылки и ингредиентов в инвентаре:
+  - **Potion of Healing** — светящийся гриб + редстоун (регенерация 20 с, +1 HP/с);
+  - **Potion of Speed** — одуванчик + редстоун (скорость +40% на 30 с);
+  - **Potion of Strength** — красный грибный блок + редстоун (урон +3 на 30 с);
+  - **Potion of Night Vision** — светящийся гриб + золотой слиток (яркий экран 60 с);
+  - **Potion of Fire Resistance** — пещерный гриб + золотой слиток (половинный урон 45 с).
+- Зелья пьются ПКМ; активные эффекты с таймерами показываются в HUD.
+
 ## Новые инструменты, оружие, утилиты и моды
 
 - **Медь и обсидиан**: новая руда **Copper Ore** (id 116, кирка ≥ каменной, дропает Raw Copper,
@@ -952,8 +963,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy)
 ```
 
 ## Чего пока нет

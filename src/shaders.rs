@@ -514,6 +514,10 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     if (underwater > 0.5) {
         col = mix(col, col * vec3<f32>(0.55, 0.86, 1.15) + vec3<f32>(0.0, 0.02, 0.07), 0.7);
     }
+    // night vision potion: brighten the whole frame softly (g.screen.z)
+    if (g.screen.z > 0.01) {
+        col = mix(col, col * 1.65 + vec3<f32>(0.045, 0.055, 0.07), clamp(g.screen.z, 0.0, 1.0) * 0.85);
+    }
     // bloom: gather bright pixels (sky, sun, highlights) in three rings around the fragment
     let texel = vec2<f32>(1.0 / max(g.screen.x, 1.0), 1.0 / max(g.screen.y, 1.0));
     var bloom = vec3<f32>(0.0);

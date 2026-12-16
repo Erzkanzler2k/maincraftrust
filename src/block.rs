@@ -171,6 +171,7 @@ pub const BLUE_FLOWER: u8 = 128;
 pub const WHITE_FLOWER: u8 = 129;
 pub const AUTUMN_LOG: u8 = 130;
 pub const AUTUMN_LEAVES: u8 = 131;
+pub const BREWING_STAND: u8 = 132;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -197,7 +198,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 132;
+pub const BLOCK_COUNT: usize = 133;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -370,6 +371,7 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     plant("White Daisy", t::WHITE_FLOWER, WHITE_FLOWER),                                                                   // 129
     BlockDef { drop: AUTUMN_LOG, ..cube("Autumn Log", t::AUTUMN_LOG_TOP, t::AUTUMN_LOG_TOP, t::AUTUMN_LOG_SIDE, true, 1.0) }, // 130
     BlockDef { drop: AUTUMN_LEAVES, ..cube("Autumn Leaves", t::AUTUMN_LEAVES, t::AUTUMN_LEAVES, t::AUTUMN_LEAVES, false, 0.2) }, // 131
+    BlockDef { drop: BREWING_STAND, ..cube("Brewing Stand", t::CRAFT_TOP, t::FURNACE_SIDE, t::FURNACE_SIDE, true, 1.2) }, // 132
 ];
 
 #[inline]

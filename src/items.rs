@@ -59,6 +59,18 @@ pub const ITEM_GOLDEN_STEAK: u16 = 292;
 pub const ITEM_TRAIL_MIX: u16 = 293;
 pub const ITEM_ROAST: u16 = 294;
 pub const ITEM_NETHER_STEW: u16 = 295;
+pub const ITEM_EMPTY_BOTTLE: u16 = 296;
+pub const ITEM_POTION_HEALING: u16 = 297;
+pub const ITEM_POTION_SPEED: u16 = 298;
+pub const ITEM_POTION_STRENGTH: u16 = 299;
+pub const ITEM_POTION_NIGHT_VISION: u16 = 300;
+pub const ITEM_POTION_FIRE_RES: u16 = 301;
+pub const EFFECT_REGEN: usize = 0;
+pub const EFFECT_SPEED: usize = 1;
+pub const EFFECT_STRENGTH: usize = 2;
+pub const EFFECT_NIGHT_VISION: usize = 3;
+pub const EFFECT_FIRE_RES: usize = 4;
+pub const EFFECT_NAMES: [&str; 5] = ["REGEN", "SPEED", "STRENGTH", "NIGHT VISION", "FIRE RES"];
 pub const DAGGER_DURABILITY: u16 = 140;
 pub const BATTLEAXE_DURABILITY: u16 = 420;
 pub const CROSSBOW_DURABILITY: u16 = 465;
@@ -325,6 +337,12 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_TRAIL_MIX => ItemProps { name: "TRAIL MIX", tile: t::FOOD_BASE + 6, max_stack: 64, tool: None, food: Some((6.0, false)) },
         ITEM_ROAST => ItemProps { name: "PORK ROAST", tile: t::FOOD_BASE, max_stack: 64, tool: None, food: Some((9.0, false)) },
         ITEM_NETHER_STEW => ItemProps { name: "GLOW STEW", tile: t::FOOD_BASE + 4, max_stack: 64, tool: None, food: Some((10.0, false)) },
+        ITEM_EMPTY_BOTTLE => ItemProps { name: "EMPTY BOTTLE", tile: t::BUCKET, max_stack: 64, tool: None, food: None },
+        ITEM_POTION_HEALING => ItemProps { name: "POTION OF HEALING", tile: t::FOOD_BASE + 2, max_stack: 1, tool: None, food: None },
+        ITEM_POTION_SPEED => ItemProps { name: "POTION OF SPEED", tile: t::DIAMOND, max_stack: 1, tool: None, food: None },
+        ITEM_POTION_STRENGTH => ItemProps { name: "POTION OF STRENGTH", tile: t::GOLD_INGOT, max_stack: 1, tool: None, food: None },
+        ITEM_POTION_NIGHT_VISION => ItemProps { name: "POTION OF NIGHT VISION", tile: t::COMPASS, max_stack: 1, tool: None, food: None },
+        ITEM_POTION_FIRE_RES => ItemProps { name: "POTION OF FIRE RESISTANCE", tile: t::LAVA, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -467,6 +485,39 @@ pub fn wear_held(stack: &mut ItemStack) -> bool {
         stack.dur == 0
     } else {
         false
+    }
+}
+
+/// Brew one potion at a Brewing Stand from ingredients carried in the inventory.
+/// Returns the potion item id (consuming the empty bottle + ingredients) or None.
+pub fn brew_potion(inv: &mut Inventory) -> Option<u16> {
+    const RECIPES_POTION: [(u16, [u16; 3]); 5] = [
+        (ITEM_POTION_HEALING, [ITEM_EMPTY_BOTTLE, GLOW_MUSHROOM as u16, ITEM_REDSTONE_DUST]),
+        (ITEM_POTION_SPEED, [ITEM_EMPTY_BOTTLE, DANDELION as u16, ITEM_REDSTONE_DUST]),
+        (ITEM_POTION_STRENGTH, [ITEM_EMPTY_BOTTLE, MUSHROOM_CAP_RED as u16, ITEM_REDSTONE_DUST]),
+        (ITEM_POTION_NIGHT_VISION, [ITEM_EMPTY_BOTTLE, GLOW_MUSHROOM as u16, ITEM_GOLD_INGOT]),
+        (ITEM_POTION_FIRE_RES, [ITEM_EMPTY_BOTTLE, CAVE_MUSHROOM as u16, ITEM_GOLD_INGOT]),
+    ];
+    for (out, ing) in RECIPES_POTION {
+        if ing.iter().all(|&id| inv.count(id) >= 1) {
+            for id in ing {
+                inv.remove_item(id, 1);
+            }
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// Effect applied by drinking a potion: (effect index, seconds).
+pub fn potion_effect(id: u16) -> Option<(usize, f32)> {
+    match id {
+        ITEM_POTION_HEALING => Some((EFFECT_REGEN, 20.0)),
+        ITEM_POTION_SPEED => Some((EFFECT_SPEED, 30.0)),
+        ITEM_POTION_STRENGTH => Some((EFFECT_STRENGTH, 30.0)),
+        ITEM_POTION_NIGHT_VISION => Some((EFFECT_NIGHT_VISION, 60.0)),
+        ITEM_POTION_FIRE_RES => Some((EFFECT_FIRE_RES, 45.0)),
+        _ => None,
     }
 }
 
@@ -964,6 +1015,12 @@ pub fn recipes() -> &'static [Recipe] {
         v.push(Recipe { result: ItemStack::new(ITEM_ROPE, 3), pattern: &["S", "S", "S"], key: key(vec![('S', Item(ITEM_STRING))]) });
         v.push(Recipe { result: ItemStack::new(TORCH as u16, 4), pattern: &["C", "S"], key: key(vec![('C', Item(ITEM_CHARCOAL)), ('S', Item(ITEM_STICK))]) });
         v.push(Recipe { result: ItemStack::new(ITEM_FLINT, 1), pattern: &["GG", "GG"], key: key(vec![('G', Item(GRAVEL as u16))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_EMPTY_BOTTLE, 3), pattern: &["G G", " G "], key: key(vec![('G', Item(GLASS as u16))]) });
+        v.push(Recipe {
+            result: ItemStack::new(BREWING_STAND as u16, 1),
+            pattern: &[" I ", "CCC"],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('C', Item(COBBLE as u16))]),
+        });
         for (ingot, nugget) in [(ITEM_IRON_INGOT, ITEM_IRON_NUGGET), (ITEM_GOLD_INGOT, ITEM_GOLD_NUGGET), (ITEM_COPPER_INGOT, ITEM_COPPER_NUGGET)] {
             v.push(Recipe { result: ItemStack::new(nugget, 9), pattern: &["I"], key: key(vec![('I', Item(ingot))]) });
             v.push(Recipe { result: ItemStack::new(ingot, 1), pattern: &["NNN", "NNN", "NNN"], key: key(vec![('N', Item(nugget))]) });

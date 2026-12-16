@@ -3794,6 +3794,19 @@ impl Renderer {
             self.bow_charging = false;
             self.bow_charge = 0.0;
         }
+        // drinking a potion applies its effect and consumes the bottle
+        if rclick && !rclick_used {
+            if let Some(st) = held {
+                if let Some((effect, secs)) = items::potion_effect(st.id) {
+                    self.player.add_effect(effect, secs);
+                    self.consume_held(1);
+                    self.audio.play(Sfx::Eat, None);
+                    self.toast = Some((format!("{} {}s", items::EFFECT_NAMES[effect], secs as i32), 1.5));
+                    self.place_cooldown = 0.35;
+                    rclick_used = true;
+                }
+            }
+        }
         // right-click with a Backpack opens the portable 9-slot storage
         if rclick && !rclick_used && held.map_or(false, |s| s.id == items::ITEM_BACKPACK) {
             self.open_inventory(InvUi::Backpack);
@@ -3915,6 +3928,22 @@ impl Renderer {
                     self.open_inventory(InvUi::Chest((h.block.x, h.block.y, h.block.z)));
                     self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
                     rclick_used = true;
+                } else if h.id == BREWING_STAND {
+                    let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5);
+                    if let Some(pid) = items::brew_potion(&mut self.player.inv) {
+                        let st = ItemStack::new(pid, 1);
+                        if let Some(left) = self.player.inv.add(st) {
+                            self.scatter_item(c + Vec3::new(0.0, 0.4, 0.0), left);
+                        }
+                        self.toast = Some((format!("BREWED {}", items::item_props(pid).name), 1.5));
+                        self.audio.play(Sfx::Craft, Some(c));
+                        self.spawn_particles_at(c + Vec3::new(0.0, 0.6, 0.0), atlas::t::GLOW_MUSHROOM, 8);
+                        self.place_cooldown = 0.4;
+                    } else {
+                        self.toast = Some(("NEED EMPTY BOTTLE + HERBS/REDSTONE/GOLD".into(), 1.8));
+                        self.audio.play(Sfx::CraftFail, Some(c));
+                    }
+                    rclick_used = true;
                 }
             }
             if !rclick_used && !creative && self.place_cooldown <= 0.0 {
@@ -3948,7 +3977,7 @@ impl Renderer {
                 self.attack_cooldown = items::attack_cooldown(held);
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
-                let dmg = items::attack_damage(held) + self.mob_rng.f32() * 0.5;
+                let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.mob_rng.f32() * 0.5;
                 let village;
                 {
                     let v = &mut self.villagers[idx];
@@ -3975,7 +4004,7 @@ impl Renderer {
                 self.attack_cooldown = items::attack_cooldown(held);
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
-                let dmg = items::attack_damage(held) + self.mob_rng.f32() * 0.5;
+                let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.mob_rng.f32() * 0.5;
                 let tile;
                 let mob_kind;
                 {
@@ -4505,7 +4534,7 @@ impl Renderer {
             sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
             fog_color: [fog_color[0], fog_color[1], fog_color[2], 1.0],
             params: [self.tick, fog_start, fog_end, daylight_sh],
-            screen: [w, h, 0.0, 0.0],
+            screen: [w, h, if self.player.night_vision() { 1.0 } else { 0.0 }, 0.0],
             fx: [
                 if underwater { 1.0 } else { 0.0 },
                 if cinematic { 0.0 } else { (self.player.damage_flash / 0.5).clamp(0.0, 1.0) },
@@ -6125,6 +6154,14 @@ impl Renderer {
             if has(items::ITEM_MAP) {
                 let p = self.player.pos;
                 self.hud.text(18.0 * u, uy, &format!("MAP: X {:.0}  Y {:.0}  Z {:.0}", p.x, p.y, p.z), 1.25 * u, rgba(0.86, 0.95, 0.82, 0.92));
+                uy += 18.0 * u;
+            }
+            let fx: Vec<String> = (0..5)
+                .filter(|&i| self.player.effects[i] > 0.0)
+                .map(|i| format!("{} {}s", items::EFFECT_NAMES[i], self.player.effects[i].ceil() as i32))
+                .collect();
+            if !fx.is_empty() {
+                self.hud.text(18.0 * u, uy, &fx.join("  "), 1.2 * u, rgba(0.72, 0.96, 0.88, 0.95));
             }
         }
 

@@ -62,6 +62,8 @@ pub struct Player {
     pub inv: Inventory,
     /// portable 9-slot backpack opened by right-clicking a carried Backpack
     pub backpack: [Option<ItemStack>; 9],
+    /// active potion effect timers: regen, speed, strength, night vision, fire resistance
+    pub effects: [f32; 5],
     pub selected: usize,
     pub hunger: f32,
     pub exhaustion: f32,
@@ -90,6 +92,7 @@ impl Player {
             mode: GameMode::Survival,
             inv: Inventory::new(),
             backpack: [None; 9],
+            effects: [0.0; 5],
             selected: 0,
             hunger: 20.0,
             exhaustion: 0.0,
@@ -152,6 +155,9 @@ impl Player {
         }
         let reduction = ((points as f32) * 0.04).min(0.8);
         let mut amount = amount * (1.0 - reduction);
+        if self.has_effect(crate::items::EFFECT_FIRE_RES) {
+            amount *= 0.5;
+        }
         // a carried shield soaks half the damage and wears out instead
         if let Some(si) = self.inv.shield_slot() {
             amount *= 0.5;
@@ -179,6 +185,29 @@ impl Player {
         self.regen_timer = 0.0;
     }
 
+    pub fn add_effect(&mut self, effect: usize, secs: f32) {
+        if effect < self.effects.len() {
+            self.effects[effect] = self.effects[effect].max(secs);
+        }
+    }
+
+    pub fn has_effect(&self, effect: usize) -> bool {
+        effect < self.effects.len() && self.effects[effect] > 0.0
+    }
+
+    /// Extra melee damage while the Strength potion is active.
+    pub fn strength_bonus(&self) -> f32 {
+        if self.has_effect(crate::items::EFFECT_STRENGTH) { 3.0 } else { 0.0 }
+    }
+
+    pub fn night_vision(&self) -> bool {
+        self.has_effect(crate::items::EFFECT_NIGHT_VISION)
+    }
+
+    pub fn fire_resistant(&self) -> bool {
+        self.has_effect(crate::items::EFFECT_FIRE_RES)
+    }
+
     pub fn respawn(&mut self) {
         self.pos = self.spawn;
         self.vel = Vec3::ZERO;
@@ -187,6 +216,7 @@ impl Player {
         self.fall_distance = 0.0;
         self.damage_flash = 0.0;
         self.starve_timer = 0.0;
+        self.effects = [0.0; 5];
     }
 
     pub fn update(&mut self, dt: f32, world: &World, input: Input) {
@@ -204,6 +234,13 @@ impl Player {
             self.step(sub, world, input);
         }
         self.damage_flash = (self.damage_flash - dt).max(0.0);
+        // potion effects tick down; regeneration heals while active
+        for e in self.effects.iter_mut() {
+            *e = (*e - dt).max(0.0);
+        }
+        if self.effects[crate::items::EFFECT_REGEN] > 0.0 && self.health > 0.0 && self.health < self.max_health {
+            self.health = (self.health + 1.0 * dt).min(self.max_health);
+        }
         if self.health < self.max_health && self.health > 0.0 {
             let can_regen = self.mode == GameMode::Creative || self.hunger >= 16.0;
             if can_regen {
@@ -266,6 +303,9 @@ impl Player {
         let mut speed = if self.flying { 11.0 } else if input.sneak && !self.flying { 1.5 } else if input.sprint && input.forward { 5.8 } else { 4.3 };
         if self.in_water && !self.flying {
             speed *= 0.55;
+        }
+        if self.effects[crate::items::EFFECT_SPEED] > 0.0 {
+            speed *= 1.4;
         }
         if self.flying && input.sprint {
             speed *= 2.0;
