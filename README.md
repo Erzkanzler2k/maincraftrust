@@ -348,6 +348,11 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   маки, одуванчики, васильки, белые ромашки), **Autumn Forest** (осенние деревья с
   оранжево-красной листвой). Новые блоки: Mycelium, Kelp, Seagrass, Bluebell, White Daisy,
   Autumn Log, Autumn Leaves; водоросли растут на дне океана.
+- **Настоящие формы мебели**: в мешере появились отдельные объёмные формы — **Oak Slab**
+  (полблока), **Oak Stairs** (ступенька из двух боксов), **Oak Fence** (столбик с перекладинами
+  по X/Z), **Oak Trapdoor** (тонкая плита), **Glass Pane** (крестовая стеклянная панель без
+  отбрасывания тени) и **Table** (столешница на четырёх ножках). Коллизия пока остаётся
+  кубической.
 - **Мебель и строительные блоки**: **Oak Stairs** (4 из 6 досок), **Oak Slab** (6 из 3 досок),
   **Oak Fence** (3 из 4 досок + 2 палок), **Oak Trapdoor** (2 из 6 досок), **Glass Pane** (16 из
   6 стекла), **Barrel** (из 8 досок — открывается как сундук, хранит предметы) и **Table**
@@ -998,8 +1003,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes)
 ```
 
 ## Чего пока нет

@@ -349,6 +349,17 @@ fn mesh_from_padded_with_light(cx: i32, cz: i32, local: &[u8], sky_l: &[u8], blk
                 if id == AIR {
                     continue;
                 }
+                if matches!(id, OAK_SLAB | OAK_STAIRS | OAK_FENCE | OAK_TRAPDOOR | GLASS_PANE | TABLE) {
+                    let sky = lsamp(sky_l, px, y, pz);
+                    let blk = lsamp(blk_l, px, y, pz);
+                    let (tv, ti) = if id == GLASS_PANE {
+                        (&mut glass_v, &mut glass_i)
+                    } else {
+                        (&mut mesh.opaque_v, &mut mesh.opaque_i)
+                    };
+                    emit_shape(tv, ti, id, cx * 16 + lx, y, cz * 16 + lz, sky, blk);
+                    continue;
+                }
                 let wx = cx * 16 + lx;
                 let wz = cz * 16 + lz;
                 let kind = def(id).kind;
@@ -508,6 +519,87 @@ fn mesh_from_padded_with_light(cx: i32, cz: i32, local: &[u8], sky_l: &[u8], blk
 #[inline]
 fn dv_axis(axis: usize) -> usize {
     axis
+}
+
+/// Emit one axis-aligned sub-box in block-local coordinates [0..1] with simple cell lighting.
+fn emit_box(
+    out_v: &mut Vec<Vertex>,
+    out_i: &mut Vec<u32>,
+    id: u8,
+    wx: i32,
+    y: i32,
+    wz: i32,
+    mn: [f32; 3],
+    mx: [f32; 3],
+    sky: f32,
+    blk: f32,
+) {
+    let d_id = def(id);
+    for d in 0..6 {
+        let tile = match d {
+            2 => d_id.top,
+            3 => d_id.bottom,
+            _ => d_id.side,
+        };
+        let corners = CORNERS[d];
+        let uv_set = if d == 2 || d == 3 { FLAT_UV } else { SIDE_UV };
+        let start = out_v.len() as u32;
+        for k in 0..4 {
+            let c = corners[k];
+            out_v.push(Vertex {
+                pos: [
+                    wx as f32 + mn[0] + c[0] as f32 * (mx[0] - mn[0]),
+                    y as f32 + mn[1] + c[1] as f32 * (mx[1] - mn[1]),
+                    wz as f32 + mn[2] + c[2] as f32 * (mx[2] - mn[2]),
+                ],
+                uv: tile_uv(tile, uv_set[k][0], uv_set[k][1]),
+                light: FACE_SHADE[d],
+                wave: 0.0,
+                sky,
+                blk,
+            });
+        }
+        out_i.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+    }
+}
+
+/// Non-cube furniture and building shapes: slabs, stairs, fences, trapdoors, panes and tables.
+fn emit_shape(
+    out_v: &mut Vec<Vertex>,
+    out_i: &mut Vec<u32>,
+    id: u8,
+    wx: i32,
+    y: i32,
+    wz: i32,
+    sky: f32,
+    blk: f32,
+) {
+    match id {
+        OAK_SLAB => emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 0.5, 1.0], sky, blk),
+        OAK_STAIRS => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 0.5, 1.0], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.5, 0.0], [0.5, 1.0, 1.0], sky, blk);
+        }
+        OAK_FENCE => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.375, 0.0, 0.375], [0.625, 1.0, 0.625], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.3, 0.4375], [1.0, 0.45, 0.5625], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.65, 0.4375], [1.0, 0.8, 0.5625], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.4375, 0.3, 0.0], [0.5625, 0.45, 1.0], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.4375, 0.65, 0.0], [0.5625, 0.8, 1.0], sky, blk);
+        }
+        OAK_TRAPDOOR => emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 0.1875, 1.0], sky, blk),
+        GLASS_PANE => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.4375], [1.0, 1.0, 0.5625], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.4375, 0.0, 0.0], [0.5625, 1.0, 1.0], sky, blk);
+        }
+        TABLE => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.72, 0.0], [1.0, 0.86, 1.0], sky, blk);
+            for (ox, oz) in [(0.08f32, 0.08f32), (0.8, 0.08), (0.08, 0.8), (0.8, 0.8)] {
+                emit_box(out_v, out_i, id, wx, y, wz, [ox, 0.0, oz], [ox + 0.12, 0.72, oz + 0.12], sky, blk);
+            }
+        }
+        _ => emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], sky, blk),
+    }
 }
 
 fn emit_plant(out_v: &mut Vec<Vertex>, out_i: &mut Vec<u32>, id: u8, wx: i32, y: i32, wz: i32, sky: f32, blk: f32) {
