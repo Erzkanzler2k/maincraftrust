@@ -112,8 +112,8 @@ impl SoundSettings {
     pub fn apply_preset(&mut self, p: u8) {
         self.preset = p.min(5);
         let (rd, scale, msaa, shadows, particles, fps, auto) = match self.preset {
-            0 => (3, 0.50, 1, false, 20, 30, true),
-            1 => (4, 0.67, 1, false, 40, 60, true),
+            0 => (3, 0.50, 1, false, 20, 0, true),
+            1 => (4, 0.67, 1, false, 40, 0, true),
             2 => (5, 0.80, 1, true, 60, 60, false),
             3 => (7, 1.00, 2, true, 100, 0, false),
             4 => (9, 1.00, 2, true, 100, 0, false),
@@ -211,6 +211,10 @@ impl SoundSettings {
                 "auto_perf" => s.auto_perf = !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"),
                 _ => {}
             }
+        }
+        // migration: older builds capped POTATO/ULTRA LOW at 30/60 FPS by accident
+        if s.preset <= 1 && (s.fps_limit == 30 || s.fps_limit == 60) && s.auto_perf {
+            s.fps_limit = 0;
         }
         s
     }
@@ -315,12 +319,12 @@ mod tests {
     fn graphics_presets_and_potato_settings_roundtrip() {
         let mut s = SoundSettings::default();
         s.apply_preset(0);
-        assert_eq!((s.graphics_rd(), s.graphics_scale(), s.graphics_msaa(), s.graphics_shadows(), s.graphics_particles(), s.graphics_fps_limit()), (3, 0.5, 1, false, 20, 30));
+        assert_eq!((s.graphics_rd(), s.graphics_scale(), s.graphics_msaa(), s.graphics_shadows(), s.graphics_particles(), s.graphics_fps_limit()), (3, 0.5, 1, false, 20, 0));
         assert!(s.auto_perf);
         let back = SoundSettings::from_text(&s.to_text());
         assert_eq!(back.preset, 0);
         assert!((back.render_scale - 0.5).abs() < 0.01);
-        assert!(!back.shadows && back.auto_perf && back.particles == 20 && back.fps_limit == 30);
+        assert!(!back.shadows && back.auto_perf && back.particles == 20 && back.fps_limit == 0);
         s.cycle_preset(1);
         assert_eq!(s.preset, 1);
         assert_eq!(s.graphics_rd(), 4);
