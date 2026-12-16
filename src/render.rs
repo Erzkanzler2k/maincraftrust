@@ -105,6 +105,8 @@ enum InvUi {
     Creative,
     /// trading with a villager identified by (village region cell, villager index)
     Trade((i32, i32, u8)),
+    /// portable 9-slot backpack
+    Backpack,
 }
 
 /// Clickable regions inside the open inventory / furnace UI.
@@ -124,6 +126,7 @@ enum UiSlot {
     WorldNew(usize),
     WorldDelete(usize),
     WorldsBack,
+    BackpackSlot(u8),
     GraphicsMsaaDown,
     GraphicsMsaaUp,
     GraphicsRdDown,
@@ -1788,6 +1791,7 @@ impl Renderer {
                 }
             }
             UiSlot::ChestSlot(k) => self.click_chest_slot(k, right),
+            UiSlot::BackpackSlot(k) => self.click_backpack_slot(k, right),
             UiSlot::TradeOffer(i) => self.click_trade_offer(i),
             UiSlot::ArmorSlot(k) => self.click_armor_slot(k, right),
             UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
@@ -1921,6 +1925,11 @@ impl Renderer {
         let InvUi::Chest(pos) = self.inv_ui else { return };
         let Some(chest) = self.world.chests.get_mut(&pos) else { return };
         let Some(slot) = chest.slots.get_mut(k as usize) else { return };
+        slot_interact(&mut self.held_stack, slot, right);
+    }
+
+    fn click_backpack_slot(&mut self, k: u8, right: bool) {
+        let Some(slot) = self.player.backpack.get_mut(k as usize) else { return };
         slot_interact(&mut self.held_stack, slot, right);
     }
 
@@ -2664,6 +2673,12 @@ impl Renderer {
                             GameMode::Survival => InvUi::Survival { table: false },
                         };
                         self.open_inventory(ui);
+                    }
+                }
+                KeyCode::KeyR => {
+                    if self.inventory_open {
+                        self.player.inv.sort_slots();
+                        self.audio.play(Sfx::UiClick, None);
                     }
                 }
                 KeyCode::KeyN => {
@@ -3624,6 +3639,12 @@ impl Renderer {
             }
             self.bow_charging = false;
             self.bow_charge = 0.0;
+        }
+        // right-click with a Backpack opens the portable 9-slot storage
+        if rclick && !rclick_used && held.map_or(false, |s| s.id == items::ITEM_BACKPACK) {
+            self.open_inventory(InvUi::Backpack);
+            self.audio.play(Sfx::UiOpen, None);
+            rclick_used = true;
         }
         // buckets: scoop a liquid source, or place the carried liquid into the targeted cell
         if rclick && !rclick_used {
@@ -5399,6 +5420,50 @@ impl Renderer {
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
+    fn build_backpack_ui(&mut self, w: f32, h: f32, u: f32) {
+        let slot = 40.0 * u;
+        let gap = 2.0 * u;
+        let step = slot + gap;
+        let pad = 14.0 * u;
+        let inv_w = 9.0 * step - gap;
+        let pw = inv_w + 2.0 * pad;
+        let title_h = 26.0 * u;
+        let bp_h = slot;
+        let inv_y_rel = title_h + bp_h + 14.0 * u;
+        let inv_h = 3.0 * step - gap;
+        let hot_gap = 10.0 * u;
+        let ph = pad + inv_y_rel + inv_h + hot_gap + slot + pad;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(px0 + pad, py0 + 11.0 * u, "BACKPACK", 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        let ix0 = px0 + pad;
+        let by0 = py0 + pad + title_h;
+        for c in 0..9 {
+            let x = ix0 + c as f32 * step;
+            let st = self.player.backpack[c];
+            self.ui_slot(x, by0, slot, slot, u, UiSlot::BackpackSlot(c as u8), st, true);
+        }
+        let inv_y = py0 + pad + inv_y_rel;
+        for r in 0..3 {
+            for c in 0..9 {
+                let i = 9 + r * 9 + c;
+                let x = ix0 + c as f32 * step;
+                let y = inv_y + r as f32 * step;
+                let st = self.player.inv.slots[i];
+                self.ui_slot(x, y, slot, slot, u, UiSlot::InvSlot(i), st, true);
+            }
+        }
+        let hy = inv_y + inv_h + hot_gap;
+        for c in 0..9 {
+            let x = ix0 + c as f32 * step;
+            let st = self.player.inv.slots[c];
+            self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
+        }
+        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   R: SORT   -   E / ESC: CLOSE";
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
     fn build_chest_ui(&mut self, w: f32, h: f32, u: f32, pos: (i32, i32, i32)) {
         let chest = self.world.chests.get(&pos).copied().unwrap_or_default();
         let slot = 40.0 * u;
@@ -5867,6 +5932,7 @@ impl Renderer {
                 InvUi::Furnace(pos) => self.build_furnace_ui(w, h, u, pos),
                 InvUi::Chest(pos) => self.build_chest_ui(w, h, u, pos),
                 InvUi::Trade(key) => self.build_trade_ui(w, h, u, key),
+                InvUi::Backpack => self.build_backpack_ui(w, h, u),
                 InvUi::None => {}
             }
             // the stack currently held at the cursor

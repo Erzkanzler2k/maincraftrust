@@ -589,6 +589,41 @@ impl Inventory {
         self.slots.iter().position(|s| s.map_or(false, |st| st.id == ITEM_SHIELD && st.dur > 0))
     }
 
+    /// Compact and sort the 36 inventory slots by item id (armor untouched).
+    pub fn sort_slots(&mut self) {
+        let mut stacks: Vec<ItemStack> = self.slots.iter().flatten().copied().collect();
+        stacks.sort_by_key(|s| (s.id, s.dur));
+        // merge same-type stacks up to max_stack
+        let mut merged: Vec<ItemStack> = Vec::new();
+        for mut st in stacks {
+            let max = item_props(st.id).max_stack;
+            if max > 1 {
+                if let Some(last) = merged.last_mut() {
+                    if last.id == st.id && last.dur == st.dur && last.count < max {
+                        let put = (max - last.count).min(st.count);
+                        last.count += put;
+                        st.count -= put;
+                        if st.count == 0 { continue; }
+                    }
+                }
+            }
+            merged.push(st);
+        }
+        self.slots = [None; INV_SIZE];
+        let mut i = 0usize;
+        for st in merged {
+            if i >= INV_SIZE { break; }
+            let max = item_props(st.id).max_stack;
+            let mut left = st.count;
+            while left > 0 && i < INV_SIZE {
+                let put = left.min(max);
+                self.slots[i] = Some(ItemStack { id: st.id, count: put, dur: st.dur });
+                left -= put;
+                i += 1;
+            }
+        }
+    }
+
     pub fn write(&self, out: &mut Vec<u8>) {
         for s in self.slots.iter() {
             write_stack(out, *s);
@@ -842,6 +877,12 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(ROPE_LADDER as u16, 4),
             pattern: &[" S ", "SSS", " S "],
             key: key(vec![('S', Item(ITEM_STRING))]),
+        });
+        // backpack: a chest framed with planks
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BACKPACK, 1),
+            pattern: &["PPP", "PCP", "PPP"],
+            key: key(vec![('P', Item(plank)), ('C', Item(CHEST as u16))]),
         });
         crate::mods::append_recipes(&mut v);
         v
@@ -1865,6 +1906,37 @@ mod tests {
         }
         assert_eq!(item_props(ITEM_SHIELD).max_stack, 1);
         assert_eq!(item_props(ITEM_COPPER_INGOT).max_stack, 64);
+    }
+
+
+    #[test]
+    fn backpack_recipe_and_inventory_sort() {
+        let planks = OAK_PLANKS as u16;
+        let g = grid_from(
+            3,
+            &[
+                (0, 0, planks), (1, 0, planks), (2, 0, planks),
+                (0, 1, planks), (1, 1, CHEST as u16), (2, 1, planks),
+                (0, 2, planks), (1, 2, planks), (2, 2, planks),
+            ],
+        );
+        assert_eq!(result_of(&g, 3).unwrap().id, ITEM_BACKPACK);
+        assert_eq!(item_props(ITEM_BACKPACK).name, "BACKPACK");
+        let mut inv = Inventory::new();
+        inv.slots[10] = Some(ItemStack::new(COBBLE as u16, 40));
+        inv.slots[20] = Some(ItemStack::new(COBBLE as u16, 50));
+        inv.slots[3] = Some(ItemStack::new(ITEM_DIAMOND, 2));
+        inv.slots[30] = Some(ItemStack::new(ITEM_DIAMOND, 4));
+        inv.slots[7] = Some(ItemStack::new(ITEM_STICK, 30));
+        inv.sort_slots();
+        assert_eq!(inv.count(COBBLE as u16), 90);
+        assert_eq!(inv.count(ITEM_DIAMOND), 6);
+        assert_eq!(inv.count(ITEM_STICK), 30);
+        // sorted by id: stick(200) before diamond(204) before cobble(block id 4)? block ids sort first
+        let ids: Vec<u16> = inv.slots.iter().flatten().map(|s| s.id).collect();
+        assert!(ids.windows(2).all(|w| w[0] <= w[1]), "sorted ids: {ids:?}");
+        assert_eq!(inv.slots.iter().flatten().map(|s| s.count as u32).sum::<u32>(), 126);
+        assert!(inv.slots[5..].iter().all(|s| s.is_none()), "stacks compacted at the front");
     }
 
 }

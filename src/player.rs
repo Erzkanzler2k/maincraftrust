@@ -60,6 +60,8 @@ pub struct Player {
     pub mode: GameMode,
     /// slots 0..9 are the hotbar, 9..36 the backpack
     pub inv: Inventory,
+    /// portable 9-slot backpack opened by right-clicking a carried Backpack
+    pub backpack: [Option<ItemStack>; 9],
     pub selected: usize,
     pub hunger: f32,
     pub exhaustion: f32,
@@ -87,6 +89,7 @@ impl Player {
             max_health: 20.0,
             mode: GameMode::Survival,
             inv: Inventory::new(),
+            backpack: [None; 9],
             selected: 0,
             hunger: 20.0,
             exhaustion: 0.0,
@@ -480,6 +483,7 @@ pub struct PlayerSave {
     pub mode: GameMode,
     pub hunger: f32,
     pub inv: Inventory,
+    pub backpack: [Option<ItemStack>; 9],
 }
 
 impl PlayerSave {
@@ -495,6 +499,7 @@ impl PlayerSave {
             mode: p.mode,
             hunger: p.hunger,
             inv: p.inv.clone(),
+            backpack: p.backpack,
         }
     }
     pub fn apply(self, p: &mut Player) {
@@ -508,6 +513,7 @@ impl PlayerSave {
         p.mode = self.mode;
         p.hunger = self.hunger.clamp(0.0, 20.0);
         p.inv = self.inv;
+        p.backpack = self.backpack;
         p.vel = Vec3::ZERO;
     }
     /// New-format (MCR3) player block: common fields, selected, mode, hunger and the 36-slot inventory.
@@ -543,7 +549,7 @@ impl PlayerSave {
             let selected = r.u8()?;
             (selected, GameMode::Survival, 20.0f32, Inventory::new())
         };
-        Some(Self { pos, yaw, pitch, health, flying, selected, spawn, mode, hunger, inv })
+        Some(Self { pos, yaw, pitch, health, flying, selected, spawn, mode, hunger, inv, backpack: [None; 9] })
     }
 }
 

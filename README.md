@@ -288,6 +288,9 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - **Рецепты**: медные/обсидиановые инструменты по стандартным формам; копьё — железный слиток
   и 2 палки по диагонали; молот — 3 железа + 3 палки; щит — планки + железо; компас — железо +
   редстоун; часы — золото + редстоун; фонарь — железо + факел; верёвочная лестница — 5 нитей → 4.
+- **Рюкзак и хранение**: предмет **Backpack** (рецепт: сундук в рамке из 8 досок, ПКМ —
+  открыть портативные 9 слотов; содержимое сохраняется в сейв-файле). В любом открытом
+  инвентаре клавиша `R` сортирует и уплотняет стаки (броня не трогается).
 - **Моды (data-driven)**: папка `mods/` (или `MCR_MODS_DIR`): папки с `mod.json` или отдельные
   `*.json`. Поддерживаются новые предметы (цвет, max_stack, еда), shaped-рецепты, лут мобов и
   сундуков. Экран **MODS** в главном меню (кнопка или `O`): список модов, ошибки парсинга,
@@ -816,7 +819,7 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 cargo test
 ```
 
-156 тестов: новые предметы/оружие/утилиты (медные и обсидиановые инструменты, ранги добычи,
+158 тестов: рюкзак (рецепт, 9 слотов в сейве, сортировка инвентаря) и новые предметы/оружие/утилиты (медные и обсидиановые инструменты, ранги добычи,
 рецепты копья/молота/щита/компаса/часов/фонаря/лестницы, урон/замах/дальность, компас/часы,
 щит режет урон и ломается, лазание по верёвочной лестнице) и моды (загрузка предметов,
 рецептов и лута из mods/, ошибка парсинга, вкл/выкл с сохранением, перезагрузка); переходы бедлендов (бедленды граничат только с пустыней/саванной/берегом/океаном/горами, без прямой травы, и сохраняют сухую/каменистую поверхность на кромке); плавание (игрок выплывает из глубокого бассейна и выпрыгивает на берег высотой
@@ -926,8 +929,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage)
 ```
 
 ## Чего пока нет

@@ -5248,6 +5248,10 @@ impl World {
         }
         // autonomous village simulation (trailing section of MCR11; older files end here)
         Self::encode_village_sim(self, &mut out);
+        // player backpack (appended after the village section; older files simply end earlier)
+        for s in player.backpack.iter() {
+            crate::items::write_stack(&mut out, *s);
+        }
         out
     }
 
@@ -5603,6 +5607,20 @@ impl World {
                 Some(())
             };
             read_village_sim(&mut world, &mut r)?;
+        }
+        // optional trailing player backpack (9 stacks, 5 bytes each)
+        if r.pos + 9 * 5 <= data.len() {
+            let mut bp: [Option<crate::items::ItemStack>; 9] = [None; 9];
+            let mut ok = true;
+            for slot in bp.iter_mut() {
+                match crate::items::read_stack(&mut r) {
+                    Some(st) => *slot = st,
+                    None => { ok = false; break; }
+                }
+            }
+            if ok {
+                player.backpack = bp;
+            }
         }
         if !is_mcr11 {
             // legacy saves used item ids 100..153 which now overlap the block registry
@@ -8620,6 +8638,30 @@ mod tests {
             top,
             def(top).name
         );
+    }
+
+
+    #[test]
+    fn backpack_survives_save_roundtrip() {
+        use crate::items::ItemStack;
+        use crate::player::{Player, PlayerSave};
+        let (w, py) = water_arena();
+        let mut p = Player::new(Vec3::new(4.5, py as f32 + 1.002, 4.5));
+        p.backpack[0] = Some(ItemStack::new(crate::items::ITEM_DIAMOND, 3));
+        p.backpack[4] = Some(ItemStack::new(crate::items::ITEM_SHIELD, 1));
+        p.backpack[8] = Some(ItemStack::new(crate::items::ITEM_COPPER_INGOT, 12));
+        let ps = PlayerSave::from_player(&p);
+        let path = std::env::temp_dir().join(format!("mcr_backpack_{}.mcr", std::process::id()));
+        let path = path.to_str().unwrap().to_string();
+        w.save_with_nether(&path, &ps, &[], None).expect("save");
+        let (_back, ps_back, _m, _o) = World::load_full(&path).expect("load");
+        let _ = std::fs::remove_file(&path);
+        let mut q = Player::new(Vec3::ZERO);
+        ps_back.apply(&mut q);
+        assert_eq!(q.backpack[0].map(|s| (s.id, s.count)), Some((crate::items::ITEM_DIAMOND, 3)));
+        assert_eq!(q.backpack[4].map(|s| (s.id, s.dur)), Some((crate::items::ITEM_SHIELD, crate::items::SHIELD_DURABILITY)));
+        assert_eq!(q.backpack[8].map(|s| (s.id, s.count)), Some((crate::items::ITEM_COPPER_INGOT, 12)));
+        assert!(q.backpack[1].is_none());
     }
 
 }
