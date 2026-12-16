@@ -95,6 +95,17 @@ fn cloud_fbm(p: vec2<f32>) -> f32 {
     return s;
 }
 
+/// Smooth highlight roll-off so sunlit snow/sand/ice keeps its colour instead of clipping
+/// to flat white in the LDR scene buffer (which also stops the bloom pass from blowing out).
+fn soft_knee(col: vec3<f32>) -> vec3<f32> {
+    let mx = max(col.r, max(col.g, col.b));
+    if (mx > 0.88) {
+        let rolled = 0.88 + 0.12 * ((mx - 0.88) / (mx - 0.88 + 0.30));
+        return col * (rolled / mx);
+    }
+    return col;
+}
+
 fn tile_of(uv: vec2<f32>) -> f32 {
     let tp = clamp(uv * 16.0, vec2<f32>(0.0), vec2<f32>(15.999));
     return floor(tp.y) * 16.0 + floor(tp.x);
@@ -199,8 +210,8 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     let em = emissive_boost(tile);
     if (em > 0.01) {
         let pulse = 0.9 + 0.1 * sin(t * (2.2 + em) + i.world.x * 1.7 + i.world.y * 2.1 + i.world.z * 1.3);
-        col += c.rgb * em * 0.32 * pulse;
-        col = max(col, c.rgb * em * 0.5 * pulse);
+        col += c.rgb * em * 0.20 * pulse;
+        col = max(col, c.rgb * em * 0.36 * pulse);
     }
 
     // glossy blocks: real specular highlights and crystal shimmer using the face normal
@@ -217,19 +228,19 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
             let hv = normalize(normalize(g.sun_dir.xyz) + view_dir);
             let ndh = max(dot(n, hv), 0.0);
             if (gl > 0.01) {
-                let spec = pow(ndh, 48.0) * 0.55 * daylight * sh;
-                let fres = pow(1.0 - clamp(dot(n, view_dir), 0.0, 1.0), 3.0) * 0.20;
+                let spec = pow(ndh, 48.0) * 0.32 * daylight * sh;
+                let fres = pow(1.0 - clamp(dot(n, view_dir), 0.0, 1.0), 3.0) * 0.14;
                 col += (vec3<f32>(1.0, 0.97, 0.9) * spec
                     + mix(c.rgb, vec3<f32>(0.75, 0.85, 1.0), 0.4) * fres) * gl;
                 if (abs(tile - 204.0) < 0.5 || abs(tile - 203.0) < 0.5) {
                     let sp = hash21(floor(i.world.xz * 9.0) + vec2<f32>(floor(i.world.y * 9.0) * 1.7, 3.1));
                     let tw = pow(max(sin(t * 2.5 + sp * 40.0), 0.0), 12.0);
-                    col += vec3<f32>(0.75, 0.55, 1.0) * tw * 0.18 * (0.4 + 0.6 * daylight);
+                    col += vec3<f32>(0.75, 0.55, 1.0) * tw * 0.11 * (0.4 + 0.6 * daylight);
                 }
             }
             if (wet_top) {
                 let wet = smoothstep(0.55, 0.95, n.y) * g.dim.y;
-                let ws = pow(ndh, 32.0) * 0.25 * daylight * sh;
+                let ws = pow(ndh, 32.0) * 0.18 * daylight * sh;
                 col += vec3<f32>(0.55, 0.65, 0.8) * ws * wet * 0.6
                     + vec3<f32>(0.02, 0.025, 0.035) * wet * 0.5;
             }
@@ -238,7 +249,7 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
 
     let d = distance(i.world, g.cam_pos.xyz);
     col = mix(col, g.fog_color.rgb, fog_amount(d));
-    return vec4<f32>(col, 1.0);
+    return vec4<f32>(soft_knee(col), 1.0);
 }
 
 /// Crisp texel lookup in the atlas water tile (tile 16 = col 0, row 1 of the 16x16 grid).
@@ -314,7 +325,7 @@ fn fs_water(i: VOut) -> @location(0) vec4<f32> {
         let n = normalize(vec3<f32>(nx, 1.0, nz));
         let h = normalize(normalize(g.sun_dir.xyz) + view);
         let spec = pow(max(dot(n, h), 0.0), 64.0) * 0.25;
-        let lit = (spec * 0.5 + both * tw * 0.34) * daylight * wsh * detail;
+        let lit = (spec * 0.38 + both * tw * 0.24) * daylight * wsh * detail;
         col += vec3<f32>(1.0, 0.96, 0.86) * lit;
     }
 
@@ -331,7 +342,7 @@ fn fs_water(i: VOut) -> @location(0) vec4<f32> {
     col = mix(col, g.fog_color.rgb, fog_amount(d));
     // clear enough to see the bottom tinted blue when looking straight down, opaque at grazing angles
     let alpha = mix(0.62, 0.88, fres);
-    return vec4<f32>(col, alpha);
+    return vec4<f32>(soft_knee(col), alpha);
 }
 "#;
 
@@ -475,9 +486,9 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     // sun
     let sd = dot(dir, sun);
     let sun_disc = smoothstep(0.99915, 0.99955, sd);
-    let sun_glow = pow(max(sd, 0.0), 180.0) * 0.55 + pow(max(sd, 0.0), 16.0) * 0.12 + pow(max(sd, 0.0), 4.0) * 0.06;
+    let sun_glow = pow(max(sd, 0.0), 180.0) * 0.34 + pow(max(sd, 0.0), 16.0) * 0.07 + pow(max(sd, 0.0), 4.0) * 0.03;
     col += vec3<f32>(1.0, 0.86, 0.55) * sun_glow * (0.35 + 0.65 * day);
-    col = mix(col, vec3<f32>(1.0, 0.95, 0.78), sun_disc * smoothstep(-0.1, 0.02, sun_y));
+    col = mix(col, vec3<f32>(0.96, 0.90, 0.72), sun_disc * smoothstep(-0.1, 0.02, sun_y) * 0.92);
 
     // moon (opposite the sun), with a soft crescent shadow
     let md = dot(dir, -sun);
@@ -504,7 +515,7 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
             cloud_col = mix(cloud_col, vec3<f32>(1.0, 0.68, 0.50), sunset * 0.7);
             let shade = 0.72 + 0.28 * edge;
             let lining = pow(clamp(1.0 - abs(dot(dir, sun)), 0.0, 1.0), 10.0) * cover;
-            cloud_col += vec3<f32>(1.0, 0.9, 0.75) * lining * (0.25 + 0.5 * day);
+            cloud_col += vec3<f32>(1.0, 0.9, 0.75) * lining * (0.10 + 0.22 * day);
             col = mix(col, cloud_col * shade, a);
 
             // high cirrus veil (second layer, faster drift, thin and bright)
@@ -672,7 +683,10 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
         let b0 = textureSample(bloom_tex, scene_sampler, uv).rgb;
         let b1 = (textureSample(bloom_tex, scene_sampler, uv + vec2<f32>(3.0, 2.0) * texel).rgb
             + textureSample(bloom_tex, scene_sampler, uv - vec2<f32>(2.0, 3.0) * texel).rgb) * 0.5;
-        col = min(col + (b0 * 0.78 + b1 * 0.55) * 0.85, vec3<f32>(1.0));
+        let bl = min(b0 * 0.55 + b1 * 0.35, vec3<f32>(0.55));
+        // roll bloom off where the pixel is already bright so the sun never clips to flat white
+        let base_lum = dot(col, vec3<f32>(0.299, 0.587, 0.114));
+        col = min(col + bl * (0.38 * (1.0 - 0.55 * clamp(base_lum, 0.0, 1.0))), vec3<f32>(1.0));
     } else {
         var bloom = vec3<f32>(0.0);
         for (var k = 0; k < 6; k = k + 1) {
@@ -680,11 +694,11 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
             let rad = 3.2 + f32(k % 2) * 3.8;
             let o = vec2<f32>(cos(a), sin(a)) * rad * texel * 1.6;
             let s = textureSample(scene_tex, scene_sampler, uv + o).rgb;
-            let lum = max(s.r, max(s.g, s.b));
-            bloom += s * smoothstep(0.66, 1.02, lum);
+            let lum = dot(s, vec3<f32>(0.299, 0.587, 0.114));
+            bloom += s * smoothstep(0.80, 1.08, lum);
         }
         bloom /= 6.0;
-        col = min(col + bloom * 0.45, vec3<f32>(1.0));
+        col = min(col + bloom * 0.26, vec3<f32>(1.0));
     }
 
     // screen-space sun shafts: march from the fragment toward the sun's screen position and
@@ -704,14 +718,19 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
                 for (var k = 0; k < 12; k = k + 1) {
                     pp += delta;
                     let s = textureSample(scene_tex, scene_sampler, clamp(pp, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
-                    let lm = max(s.r, max(s.g, s.b));
-                    let w = smoothstep(0.62, 0.95, lm) * (1.0 - f32(k) / 14.0);
-                    acc += s * w;
+                    let lm = dot(s, vec3<f32>(0.299, 0.587, 0.114));
+                    let w = smoothstep(0.78, 1.05, lm) * (1.0 - f32(k) / 14.0);
+                    acc += min(s, vec3<f32>(0.85)) * w;
                     wsum += w;
                 }
-                let near_sun = 1.0 - smoothstep(0.05, 0.62, length(su - uv));
-                col += acc * (0.9 / max(wsum, 1.0)) * 0.35 * near_sun
-                    + vec3<f32>(1.0, 0.86, 0.62) * vis_sun * near_sun * 0.05;
+                let aspect = max(g.screen.x, 1.0) / max(g.screen.y, 1.0);
+                let duv = su - uv;
+                let distn = length(vec2<f32>(duv.x * aspect, duv.y));
+                let near_sun = 1.0 - smoothstep(0.04, 0.45, distn);
+                let base_lum = dot(col, vec3<f32>(0.299, 0.587, 0.114));
+                let sun_fade = 1.0 - 0.6 * clamp(base_lum, 0.0, 1.0);
+                col += (acc * (0.9 / max(wsum, 1.0)) * 0.15 * near_sun
+                    + vec3<f32>(1.0, 0.86, 0.62) * vis_sun * near_sun * 0.018) * sun_fade;
             }
         }
     }
@@ -778,9 +797,9 @@ fn vs_bloom(@builtin(vertex_index) vi: u32) -> BOut {
 @fragment
 fn fs_bright(i: BOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, samp, i.uv).rgb;
-    let lum = max(c.r, max(c.g, c.b));
-    let w = smoothstep(0.60, 0.95, lum);
-    return vec4<f32>(c * w, 1.0);
+    let lum = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    let w = smoothstep(0.80, 1.08, lum);
+    return vec4<f32>(min(c * w * 0.65, vec3<f32>(0.7)), 1.0);
 }
 
 @fragment
