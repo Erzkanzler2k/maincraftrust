@@ -246,6 +246,9 @@ pub struct Mob {
     pub leap_timer: f32,
     /// bats circle around this point (their spawn spot); not persisted
     pub home: Vec3,
+    /// seconds left burning after lava contact (not saved)
+    pub burning: f32,
+    pub burn_tick: f32,
 }
 
 impl Mob {
@@ -269,7 +272,24 @@ impl Mob {
             fuse: 0.0,
             leap_timer: 1.0,
             home: pos,
+            burning: 0.0,
+            burn_tick: 0.0,
         }
+    }
+
+    /// Advance burning: returns true when the periodic 1 HP burn tick fires (every 0.8 s).
+    pub fn tick_burn(&mut self, dt: f32) -> bool {
+        if self.burning <= 0.0 {
+            return false;
+        }
+        self.burning = (self.burning - dt).max(0.0);
+        if self.burn_tick <= 0.0 {
+            self.burn_tick = 0.8;
+            self.hurt_timer = self.hurt_timer.max(0.2);
+            return true;
+        }
+        self.burn_tick -= dt;
+        false
     }
 
     pub fn forward(&self) -> Vec3 {

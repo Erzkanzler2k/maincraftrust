@@ -164,6 +164,9 @@ pub struct Villager {
     pub flee_timer: f32,
     pub flee_from: Vec3,
     pub ambient_timer: f32,
+    /// seconds left burning after lava contact (not saved)
+    pub burning: f32,
+    pub burn_tick: f32,
     pub trades: Vec<TradeOffer>,
 }
 
@@ -193,8 +196,25 @@ impl Villager {
             flee_timer: 0.0,
             flee_from: Vec3::ZERO,
             ambient_timer: 4.0 + rng.f32() * 8.0,
+            burning: 0.0,
+            burn_tick: 0.0,
             trades: trades_for(profession, village_hash, index),
         }
+    }
+
+    /// Advance burning: returns true when the periodic 1 HP burn tick fires (every 0.8 s).
+    pub fn tick_burn(&mut self, dt: f32) -> bool {
+        if self.burning <= 0.0 {
+            return false;
+        }
+        self.burning = (self.burning - dt).max(0.0);
+        if self.burn_tick <= 0.0 {
+            self.burn_tick = 0.8;
+            self.hurt_timer = self.hurt_timer.max(0.2);
+            return true;
+        }
+        self.burn_tick -= dt;
+        false
     }
 
     pub fn hurt(&mut self, amount: f32, from: Vec3) {
@@ -696,6 +716,32 @@ mod tests {
         let ev2 = update_villagers(&w, &mut villagers, &mut mobs, &player, 1.0 / 30.0, &mut rng);
         assert_eq!(villagers.len(), 3, "dead villager is removed");
         assert!(!ev2.killed.is_empty(), "death cue emitted");
+    }
+
+    #[test]
+    fn burning_ticks_damage_and_expires() {
+        let mut m = Mob::new(MobKind::Pig, Vec3::new(0.0, 70.0, 0.0));
+        assert!(!m.tick_burn(0.1), "not burning -> no tick");
+        m.burning = 1.0;
+        m.burn_tick = 0.0;
+        assert!(m.tick_burn(0.1), "first burn tick fires immediately");
+        assert!(!m.tick_burn(0.1), "cooldown between burn ticks");
+        let mut fired = 1;
+        for _ in 0..25 {
+            if m.tick_burn(0.1) {
+                fired += 1;
+            }
+        }
+        assert!(fired >= 2, "burning should keep ticking while it lasts, fired {}", fired);
+        assert_eq!(m.burning, 0.0, "burning expires");
+        for _ in 0..20 {
+            assert!(!m.tick_burn(0.1), "no burn ticks after expiry");
+        }
+        let mut v = Villager::new((0, 0), 0, Profession::Farmer, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, 1);
+        v.burning = 4.0;
+        assert!(v.tick_burn(0.1));
+        assert!(!v.tick_burn(0.1));
+        assert!(v.hurt_timer > 0.0, "burning flashes the hurt shimmer");
     }
 
     #[test]

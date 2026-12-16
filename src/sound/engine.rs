@@ -371,6 +371,7 @@ pub fn dump_demo(path: &str) -> std::io::Result<()> {
         Sfx::VillagerAmbient,
         Sfx::VillagerHurt,
         Sfx::VillagerDeath,
+        Sfx::LavaSizzle,
     ];
     for k in [
         MobKind::Pig,

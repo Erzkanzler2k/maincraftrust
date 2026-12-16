@@ -494,6 +494,7 @@ fn render_sfx(ev: Sfx) -> Clip {
         Sfx::VillagerAmbient => 33,
         Sfx::VillagerHurt => 34,
         Sfx::VillagerDeath => 35,
+        Sfx::LavaSizzle => 36,
         _ => 40,
     });
     let samples = match ev {
@@ -616,6 +617,13 @@ fn render_sfx(ev: Sfx) -> Clip {
                 v = noise(0.4, 5000.0, 1500.0, 0.01, 0.18, 0.6, &mut rng);
             }
             finish(v, 0.8)
+        }
+        Sfx::LavaSizzle => {
+            // steam hiss when water meets lava or something touches it
+            let hiss = noise(0.55, 6000.0, 1400.0, 0.01, 0.2, 0.8, &mut rng);
+            let mut rumble = noise(0.5, 240.0, 0.0, 0.03, 0.2, 0.5, &mut rng);
+            synth::soft_limit(&mut rumble, 0.5);
+            mix_all(&[(0.0, hiss), (0.0, rumble)], 0.62, 0.72)
         }
         Sfx::VillagerAmbient => {
             // soft "hmm": low voiced hum with gentle vibrato, muffled like the other mob voices
@@ -1245,6 +1253,7 @@ mod tests {
             Sfx::VillagerAmbient,
             Sfx::VillagerHurt,
             Sfx::VillagerDeath,
+            Sfx::LavaSizzle,
         ];
         for k in mobs {
             events.push(Sfx::MobAmbient(k));

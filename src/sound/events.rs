@@ -32,6 +32,7 @@ pub enum Sfx {
     VillagerAmbient,
     VillagerHurt,
     VillagerDeath,
+    LavaSizzle,
     BowShoot,
     ArrowHit,
     CreeperHiss,

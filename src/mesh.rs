@@ -36,6 +36,7 @@ pub fn light_emission(id: u8) -> u8 {
     match id {
         TORCH => 14,
         GLOW_MUSHROOM => 11,
+        LAVA | LAVA_FLOW1 | LAVA_FLOW2 | LAVA_FLOW3 | LAVA_FLOW4 | LAVA_FALLING => 15,
         _ => 0,
     }
 }
@@ -209,7 +210,23 @@ fn face_visible(center: u8, neighbor: u8) -> bool {
                 }
             }
         },
-        BlockKind::Liquid => matches!(nk, BlockKind::Air | BlockKind::Plant),
+        BlockKind::Liquid => {
+            if is_lava(center) {
+                match nk {
+                    BlockKind::Air | BlockKind::Plant => true,
+                    // lava never draws a face against water: water draws it instead (no z-fight)
+                    BlockKind::Liquid => !is_lava(neighbor) && false,
+                    BlockKind::Cube => !is_opaque(neighbor),
+                }
+            } else {
+                match nk {
+                    BlockKind::Air | BlockKind::Plant => true,
+                    // water shows its face against lava so the boundary is never a hole
+                    BlockKind::Liquid => is_lava(neighbor),
+                    _ => false,
+                }
+            }
+        }
         _ => false,
     }
 }
@@ -336,7 +353,8 @@ fn mesh_from_padded_with_light(cx: i32, cz: i32, local: &[u8], sky_l: &[u8], blk
                 if kind != BlockKind::Cube && kind != BlockKind::Liquid {
                     continue;
                 }
-                let is_water = kind == BlockKind::Liquid;
+                let is_water = is_water(id);
+                let is_lava_kind = is_lava(id);
                 let is_leaves = matches!(id, OAK_LEAVES | BIRCH_LEAVES | CHERRY_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES);
                 // wave attribute: 1.0 water, 2.0..3.0 wind sway (2.0 = fixed, 3.0 = full sway)
                 // water_top: surface height of the block (flowing levels 1..7 are progressively lower)
@@ -349,6 +367,8 @@ fn mesh_from_padded_with_light(cx: i32, cz: i32, local: &[u8], sky_l: &[u8], blk
                             (1.0, (8 - l) as f32 / 8.0)
                         }
                     }
+                } else if is_lava_kind {
+                    (0.0, 1.0)
                 } else if is_leaves {
                     (2.3, 0.0)
                 } else {
@@ -378,7 +398,11 @@ fn mesh_from_padded_with_light(cx: i32, cz: i32, local: &[u8], sky_l: &[u8], blk
                         let c = corners[k];
                         let mut vsky;
                         let mut vblk;
-                        let light = if is_water {
+                        let light = if is_lava_kind {
+                            vsky = 0.0;
+                            vblk = 1.0;
+                            FACE_SHADE[d] * 0.98
+                        } else if is_water {
                             vsky = lsamp(sky_l, nbx, nby, nbz);
                             vblk = lsamp(blk_l, nbx, nby, nbz);
                             FACE_SHADE[d] * 0.98
@@ -444,7 +468,8 @@ fn mesh_from_padded_with_light(cx: i32, cz: i32, local: &[u8], sky_l: &[u8], blk
                     }
                     let (vl, il) = if is_water {
                         (&mut mesh.water_v, &mut mesh.water_i)
-                    } else if id == GLASS {
+                    } else if id == GLASS || is_lava_kind {
+                        // lava joins the post-shadow append group: opaque draw, no sun shadow
                         (&mut glass_v, &mut glass_i)
                     } else {
                         (&mut mesh.opaque_v, &mut mesh.opaque_i)
@@ -643,4 +668,75 @@ mod tests {
         assert!(below_roof.iter().all(|v| v.blk == 0.0), "no emitters -> no block light");
         assert!(below_roof.iter().all(|v| v.sky == 0.0), "roofed interior must stay dark from the sky");
     }
+
+    #[test]
+    fn lava_emits_light_and_meshes_as_self_lit_cubes() {
+        assert_eq!(light_emission(LAVA), 15);
+        assert_eq!(light_emission(LAVA_FLOW1), 15);
+        // block light BFS: lava at (9, 11, 9) in a 20-wide window lights neighbours and decays
+        let w = 20usize;
+        let mut local = vec![STONE; w * w * WORLD_HEIGHT];
+        let set = |local: &mut Vec<u8>, x: usize, y: usize, z: usize, id: u8| {
+            local[(y * w + z) * w + x] = id;
+        };
+        let at = |arr: &Vec<u8>, x: usize, y: usize, z: usize| arr[(y * w + z) * w + x];
+        for y in 9..13 {
+            for z in 6..14 {
+                for x in 6..14 {
+                    set(&mut local, x, y, z, AIR);
+                }
+            }
+        }
+        set(&mut local, 9, 10, 9, LAVA);
+        let (_sky, blk) = compute_light(&local, w);
+        assert_eq!(at(&blk, 9, 10, 9), 15, "lava emits 15");
+        assert_eq!(at(&blk, 10, 10, 9), 14, "block light decays by one per step");
+        assert_eq!(at(&blk, 11, 10, 9), 13);
+        assert!(at(&blk, 9, 11, 9) > 0, "light spreads upwards");
+
+        // mesh: lava block produces vertices in the non-shadow append group with blk = 1
+        let mut chunk_blocks = vec![AIR; PAD * PAD * WORLD_HEIGHT];
+        let put = |arr: &mut Vec<u8>, px: usize, y: usize, pz: usize, id: u8| {
+            arr[(y * PAD + pz) * PAD + px] = id;
+        };
+        for pz in 5..12 {
+            for px in 5..12 {
+                put(&mut chunk_blocks, px, 10, pz, STONE);
+                put(&mut chunk_blocks, px, 11, pz, AIR);
+            }
+        }
+        put(&mut chunk_blocks, 8, 11, 8, LAVA);
+        put(&mut chunk_blocks, 9, 11, 8, LAVA_FLOW2);
+        let mesh = build_chunk_mesh_from_padded(0, 0, &chunk_blocks);
+        let shadow = mesh.shadow_i as usize;
+        // the lava tile occupies col 3, row 9 of the 16x16 atlas
+        let lc = (crate::atlas::t::LAVA % COLS as u8) as f32 / COLS as f32;
+        let lr = (crate::atlas::t::LAVA / COLS as u8) as f32 / COLS as f32;
+        let is_lava_uv = |uv: [f32; 2]| -> bool {
+            uv[0] >= lc - 1e-3 && uv[0] <= lc + 1.0 / COLS as f32 + 1e-3 && uv[1] >= lr - 1e-3 && uv[1] <= lr + 1.0 / COLS as f32 + 1e-3
+        };
+        let mut lava_verts = 0;
+        for v in mesh.opaque_v.iter() {
+            if is_lava_uv(v.uv) {
+                lava_verts += 1;
+                assert_eq!(v.blk, 1.0, "lava vertices are fully self-lit");
+                assert_eq!(v.sky, 0.0);
+                assert_eq!(v.wave, 0.0);
+            }
+        }
+        assert!(lava_verts >= 12, "expected lava cube faces, got {} vertices", lava_verts);
+        assert!(mesh.opaque_i.len() >= shadow);
+        // lava indices must all sit in the post-shadow region (lava casts no sun shadow)
+        let lava_in_shadow = mesh.opaque_i[..shadow]
+            .iter()
+            .filter(|&&i| is_lava_uv(mesh.opaque_v[i as usize].uv))
+            .count();
+        let lava_after = mesh.opaque_i[shadow..]
+            .iter()
+            .filter(|&&i| is_lava_uv(mesh.opaque_v[i as usize].uv))
+            .count();
+        assert_eq!(lava_in_shadow, 0, "lava must not cast sun shadows");
+        assert!(lava_after > 0, "lava indices must exist after the shadow split");
+    }
+
 }

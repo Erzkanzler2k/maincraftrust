@@ -297,6 +297,10 @@ pub struct Renderer {
     /// villages (region cells) whose inhabitants are currently spawned (keeps dead villages dead)
     villager_villages: HashSet<(i32, i32)>,
     villager_timer: f32,
+    /// player burning after lava contact (seconds left), burn tick cooldown, lava touch cooldown
+    player_burn: f32,
+    player_burn_tick: f32,
+    player_lava_hit: f32,
     render_dist: i32,
     prof_tex: f32,
     prof_enc: f32,
@@ -948,6 +952,9 @@ impl Renderer {
             villagers: Vec::new(),
             villager_villages: HashSet::new(),
             villager_timer: 0.0,
+            player_burn: 0.0,
+            player_burn_tick: 0.0,
+            player_lava_hit: 0.0,
             render_dist: std::env::var("MCR_RD").ok().and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(2, 12)).unwrap_or(RENDER_DISTANCE),
             prof_tex: 0.0,
             prof_enc: 0.0,
@@ -2678,6 +2685,30 @@ impl Renderer {
             }
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
             self.update_interaction(dt);
+            // ---- lava contact & burning for the player ----
+            let ppos = self.player.pos;
+            let eye_p = self.player.eye();
+            let player_in_lava = is_lava(self.world.get_block(ppos.x.floor() as i32, ppos.y.floor() as i32, ppos.z.floor() as i32))
+                || is_lava(self.world.get_block(eye_p.x.floor() as i32, eye_p.y.floor() as i32, eye_p.z.floor() as i32));
+            self.player_lava_hit = (self.player_lava_hit - dt).max(0.0);
+            if player_in_lava {
+                if self.player_lava_hit <= 0.0 {
+                    self.player_lava_hit = 0.5;
+                    self.player.damage(4.0);
+                    self.audio.play(Sfx::LavaSizzle, Some(ppos));
+                }
+                self.player_burn = 4.0;
+            }
+            if self.player_burn > 0.0 {
+                self.player_burn = (self.player_burn - dt).max(0.0);
+                self.player_burn_tick -= dt;
+                if self.player_burn_tick <= 0.0 {
+                    self.player_burn_tick = 0.8;
+                    self.player.damage(1.0);
+                }
+            } else {
+                self.player_burn_tick = 0.0;
+            }
             // ---- movement, landing, water cues ----
             let dx = self.player.pos.x - prev_pos.x;
             let dz = self.player.pos.z - prev_pos.z;
@@ -2734,6 +2765,52 @@ impl Renderer {
             }
             for p in &villager_ev.ambient {
                 self.audio.play(Sfx::VillagerAmbient, Some(*p));
+            }
+            // ---- lava contact & burning for mobs and villagers ----
+            let mut sizzle: Option<Vec3> = None;
+            {
+                let Renderer { world, mobs, villagers, .. } = self;
+                let in_lava_at = |world: &World, pos: Vec3| -> bool {
+                    let bx = pos.x.floor() as i32;
+                    let by = pos.y.floor() as i32;
+                    let bz = pos.z.floor() as i32;
+                    is_lava(world.get_block(bx, by, bz)) || is_lava(world.get_block(bx, by + 1, bz))
+                };
+                for m in mobs.iter_mut() {
+                    if m.health <= 0.0 {
+                        continue;
+                    }
+                    if in_lava_at(world, m.pos) {
+                        m.health -= 6.0 * dt;
+                        m.burning = 4.0;
+                        m.hurt_timer = m.hurt_timer.max(0.15);
+                        if sizzle.is_none() {
+                            sizzle = Some(m.pos);
+                        }
+                    }
+                    if m.tick_burn(dt) {
+                        m.health -= 1.0;
+                    }
+                }
+                for v in villagers.iter_mut() {
+                    if v.health <= 0.0 {
+                        continue;
+                    }
+                    if in_lava_at(world, v.pos) {
+                        v.health -= 6.0 * dt;
+                        v.burning = 4.0;
+                        v.hurt_timer = v.hurt_timer.max(0.15);
+                        if sizzle.is_none() {
+                            sizzle = Some(v.pos);
+                        }
+                    }
+                    if v.tick_burn(dt) {
+                        v.health -= 1.0;
+                    }
+                }
+            }
+            if let Some(p) = sizzle {
+                self.audio.play(Sfx::LavaSizzle, Some(p));
             }
             for pos in &tick.blasts {
                 self.audio.play(Sfx::Explosion, Some(*pos));
@@ -2803,6 +2880,10 @@ impl Renderer {
                 mobs::try_spawn_cave(world, mobs, player.pos, mob_rng);
             }
             self.world.tick_water(dt);
+            let quenched = self.world.tick_lava(dt);
+            if let Some(&p) = quenched.first() {
+                self.audio.play(Sfx::LavaSizzle, Some(Vec3::new(p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5)));
+            }
             let smelted = self.world.tick_furnaces(dt);
             for p in smelted {
                 self.audio.play(Sfx::FurnaceDone, Some(Vec3::new(p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5)));

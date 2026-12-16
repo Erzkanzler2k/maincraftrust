@@ -120,6 +120,7 @@ fn badlands_block(y: i32, wx: i32, wz: i32, seed: u32) -> u8 {
 }
 
 pub const WATER_TICK: f32 = 0.2;
+pub const LAVA_TICK: f32 = 0.6;
 
 pub struct World {
     pub seed: u32,
@@ -131,6 +132,12 @@ pub struct World {
     pub water_pending: VecDeque<(i32, i32, i32)>,
     pub water_queued: HashSet<(i32, i32, i32)>,
     pub water_timer: f32,
+    /// active lava cells waiting for the next (slower) lava tick
+    pub lava_pending: VecDeque<(i32, i32, i32)>,
+    pub lava_queued: HashSet<(i32, i32, i32)>,
+    pub lava_timer: f32,
+    /// positions quenched by water since the last tick (obsidian / cobblestone formed)
+    pub lava_events: Vec<(i32, i32, i32)>,
     /// placed furnaces and their smelting state, keyed by block position
     pub furnaces: HashMap<(i32, i32, i32), FurnaceState>,
     /// opened chests (generated village chests are materialised on first open and stored here)
@@ -148,6 +155,10 @@ impl World {
             water_pending: VecDeque::new(),
             water_queued: HashSet::new(),
             water_timer: 0.0,
+            lava_pending: VecDeque::new(),
+            lava_queued: HashSet::new(),
+            lava_timer: 0.0,
+            lava_events: Vec::new(),
             furnaces: HashMap::new(),
             chests: HashMap::new(),
         }
@@ -361,6 +372,22 @@ impl World {
                             }
                         }
                         y += 1;
+                    }
+                }
+
+                // lava: deep cave lakes below y=8 and rarer pockets up to y=26
+                if col.height > SEA_LEVEL + 2 && col.biome != Biome::Ocean {
+                    let fx = wx as f32;
+                    let fz = wz as f32;
+                    for y in 4..=26i32 {
+                        let i = chunk_idx(lx, y as usize, lz);
+                        if blocks[i] != AIR {
+                            continue;
+                        }
+                        let pocket = perlin3(fx * 0.09, y as f32 * 0.18, fz * 0.09, s.wrapping_add(777)) > 0.42;
+                        if y <= 8 || pocket {
+                            blocks[i] = LAVA;
+                        }
                     }
                 }
 
@@ -1970,12 +1997,167 @@ impl World {
         }
     }
 
-    /// Wake up water cells affected by a block change at (x, y, z).
+    /// Wake up water and lava cells affected by a block change at (x, y, z).
     pub fn notify_fluid(&mut self, x: i32, y: i32, z: i32) {
         for (dx, dy, dz) in [(0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
             let (nx, ny, nz) = (x + dx, y + dy, z + dz);
-            if is_water(self.get_block(nx, ny, nz)) {
+            let b = self.get_block(nx, ny, nz);
+            if is_water(b) {
                 self.enqueue_water(nx, ny, nz);
+            }
+            if is_lava(b) {
+                self.enqueue_lava(nx, ny, nz);
+            }
+        }
+    }
+
+    pub fn enqueue_lava(&mut self, x: i32, y: i32, z: i32) {
+        if !(0..WORLD_HEIGHT as i32).contains(&y) {
+            return;
+        }
+        if self.lava_queued.insert((x, y, z)) {
+            self.lava_pending.push_back((x, y, z));
+        }
+    }
+
+    /// Advance the lava simulation (slower than water). Returns quenched cell positions.
+    pub fn tick_lava(&mut self, dt: f32) -> Vec<(i32, i32, i32)> {
+        self.lava_timer += dt;
+        let mut steps = 0;
+        while self.lava_timer >= LAVA_TICK && steps < 2 {
+            self.lava_timer -= LAVA_TICK;
+            self.lava_step();
+            steps += 1;
+        }
+        if self.lava_timer > LAVA_TICK {
+            self.lava_timer = 0.0;
+        }
+        std::mem::take(&mut self.lava_events)
+    }
+
+    /// Run lava ticks immediately (tests and deterministic catch-up).
+    pub fn lava_ticks(&mut self, n: usize) {
+        for _ in 0..n {
+            self.lava_step();
+        }
+    }
+
+    pub fn is_lava_pending(&self) -> bool {
+        !self.lava_pending.is_empty()
+    }
+
+    fn lava_step(&mut self) {
+        let mut budget = 600usize;
+        while budget > 0 {
+            let Some((x, y, z)) = self.lava_pending.pop_front() else { break };
+            if !self.lava_queued.remove(&(x, y, z)) {
+                continue;
+            }
+            budget -= 1;
+            if !self.is_loaded(x, z) {
+                continue;
+            }
+            self.process_lava(x, y, z);
+        }
+    }
+
+    fn set_lava_fluid(&mut self, x: i32, y: i32, z: i32, id: u8) {
+        if self.set_block(x, y, z, id) {
+            self.enqueue_lava(x, y, z);
+            for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                let b = self.get_block(nx, ny, nz);
+                if is_lava(b) {
+                    self.enqueue_lava(nx, ny, nz);
+                }
+                if is_water(b) {
+                    self.enqueue_water(nx, ny, nz);
+                }
+            }
+        }
+    }
+
+    fn process_lava(&mut self, x: i32, y: i32, z: i32) {
+        let id = self.get_block(x, y, z);
+        if !is_lava(id) {
+            return;
+        }
+        // quench: water touching lava turns it to obsidian (source) or cobblestone (flowing)
+        for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0)] {
+            if is_water(self.get_block(x + dx, y + dy, z + dz)) {
+                let new_id = if id == LAVA { OBSIDIAN } else { COBBLE };
+                if self.set_block(x, y, z, new_id) {
+                    self.lava_events.push((x, y, z));
+                    self.notify_fluid(x, y, z);
+                }
+                return;
+            }
+        }
+        // re-evaluate the level of flowing cells (sources are permanent)
+        if id != LAVA {
+            let above = self.get_block(x, y + 1, z);
+            let new_id: u8;
+            if is_lava(above) {
+                new_id = LAVA_FALLING;
+            } else {
+                let cur: u8 = if id == LAVA_FALLING { 5 } else { lava_level(id).unwrap_or(5) };
+                let mut best: u8 = cur.saturating_add(1).min(5);
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let nid = self.get_block(x + dx, y, z + dz);
+                    if is_lava(nid) {
+                        let cand = if nid == LAVA || nid == LAVA_FALLING { 1 } else { lava_level(nid).unwrap_or(LAVA_FLOW_MAX) + 1 };
+                        if cand < best {
+                            best = cand;
+                        }
+                    }
+                }
+                new_id = if best <= LAVA_FLOW_MAX { flow_lava(best) } else { AIR };
+            }
+            if new_id != id {
+                self.set_lava_fluid(x, y, z, new_id);
+                if new_id == AIR {
+                    return;
+                }
+            }
+        }
+        let id = self.get_block(x, y, z);
+        if !is_lava(id) {
+            return;
+        }
+        let below = self.get_block(x, y - 1, z);
+        let enterable = |b: u8| b == AIR || is_plant(b);
+        let mut supported = true;
+        if enterable(below) {
+            self.set_lava_fluid(x, y - 1, z, LAVA_FALLING);
+            supported = false;
+        } else if is_lava(below) {
+            supported = false;
+        }
+        let (can_side, next_level) = match id {
+            LAVA => (true, 1u8),
+            LAVA_FALLING => (supported, 1u8),
+            _ => {
+                let l = lava_level(id).unwrap_or(LAVA_FLOW_MAX);
+                (l < LAVA_FLOW_MAX, l + 1)
+            }
+        };
+        if can_side && next_level <= LAVA_FLOW_MAX {
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, nz) = (x + dx, z + dz);
+                let nid = self.get_block(nx, y, nz);
+                if enterable(nid) {
+                    self.set_lava_fluid(nx, y, nz, flow_lava(next_level));
+                } else if is_lava(nid) {
+                    if nid != LAVA && nid != LAVA_FALLING {
+                        let l = lava_level(nid).unwrap_or(LAVA_FLOW_MAX);
+                        if l > next_level {
+                            self.set_lava_fluid(nx, y, nz, flow_lava(next_level));
+                        }
+                    }
+                } else if is_water(nid) {
+                    // water next to the cell lava wants to enter: wake the lava source instead
+                    self.enqueue_lava(x, y, z);
+                }
             }
         }
     }
@@ -2025,8 +2207,12 @@ impl World {
             self.enqueue_water(x, y, z);
             for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
                 let (nx, ny, nz) = (x + dx, y + dy, z + dz);
-                if is_water(self.get_block(nx, ny, nz)) {
+                let b = self.get_block(nx, ny, nz);
+                if is_water(b) {
                     self.enqueue_water(nx, ny, nz);
+                }
+                if is_lava(b) {
+                    self.enqueue_lava(nx, ny, nz);
                 }
             }
         }
@@ -3122,5 +3308,98 @@ mod tests {
         let seabed = w.get_block(sx, sy, sz);
         assert!(seabed != AIR && !crate::block::is_water(seabed), "solid seabed supports the keel, got {seabed}");
     }
+
+    #[test]
+    fn lava_spreads_four_blocks_and_recedes() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, crate::block::LAVA);
+        w.enqueue_lava(4, y, 4);
+        w.lava_ticks(20);
+        assert_eq!(w.get_block(5, y, 4), crate::block::flow_lava(1), "adjacent cell level 1");
+        assert_eq!(w.get_block(6, y, 4), crate::block::flow_lava(2));
+        assert_eq!(w.get_block(7, y, 4), crate::block::flow_lava(3));
+        assert_eq!(w.get_block(8, y, 4), crate::block::flow_lava(4));
+        assert_eq!(w.get_block(2, y, 4), crate::block::flow_lava(2));
+        assert_eq!(w.get_block(0, y, 4), crate::block::flow_lava(4));
+        assert_eq!(w.get_block(9, y, 4), AIR, "lava stops at 4 blocks, unlike water's 7");
+        assert_eq!(w.get_block(0, y, 0), AIR, "diagonal out of reach");
+        assert_eq!(w.get_block(4, y + 1, 4), AIR, "lava must not climb upward");
+
+        // falls over an opened edge
+        w.set_block(5, py, 4, AIR);
+        w.notify_fluid(5, py, 4);
+        w.lava_ticks(30);
+        assert_eq!(w.get_block(5, py, 4), crate::block::LAVA_FALLING, "lava falls off the edge");
+
+        // remove the source: flowing lava drains away
+        w.set_block(4, y, 4, AIR);
+        w.notify_fluid(4, y, 4);
+        w.lava_ticks(400);
+        let mut remaining = 0;
+        for z in 0..9 {
+            for x in 0..9 {
+                for yy in py..=py + 10 {
+                    if crate::block::is_lava(w.get_block(x, yy, z)) {
+                        remaining += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(remaining, 0, "unsupported lava flow must recede");
+    }
+
+    #[test]
+    fn lava_quenches_into_obsidian_and_cobblestone() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        // lava source next to water -> obsidian
+        w.set_block(4, y, 4, WATER);
+        w.set_block(5, y, 4, crate::block::LAVA);
+        w.notify_fluid(5, y, 4);
+        w.lava_ticks(3);
+        assert_eq!(w.get_block(5, y, 4), OBSIDIAN, "source lava + water = obsidian");
+        // flowing lava next to water -> cobblestone
+        let (mut w2, py2) = water_arena();
+        let y2 = py2 + 1;
+        w2.set_block(4, y2, 4, crate::block::LAVA);
+        w2.enqueue_lava(4, y2, 4);
+        w2.lava_ticks(6);
+        assert_eq!(w2.get_block(5, y2, 4), crate::block::flow_lava(1));
+        w2.set_block(6, y2, 4, WATER);
+        w2.notify_fluid(6, y2, 4);
+        w2.lava_ticks(6);
+        assert_eq!(w2.get_block(5, y2, 4), COBBLE, "flowing lava + water = cobblestone");
+        assert_eq!(w2.get_block(4, y2, 4), crate::block::LAVA, "source survives if only flow touched water");
+    }
+
+    #[test]
+    fn generated_world_has_deep_lava() {
+        let mut found_any = 0;
+        for seed in [42u32, 7, 2024] {
+            let w = World::new(seed);
+            let mut found = 0;
+            for cz in 0..3 {
+                for cx in 0..3 {
+                    let ch = World::generate_chunk_standalone(seed, cx, cz, None);
+                    for y in 4..=12usize {
+                        for z in 0..CHUNK_SIZE {
+                            for x in 0..CHUNK_SIZE {
+                                if crate::block::is_lava(ch.blocks[chunk_idx(x, y, z)]) {
+                                    found += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = w;
+            if found > 0 {
+                found_any += 1;
+            }
+        }
+        assert!(found_any > 0, "deep caves should hold lava lakes in at least one seed");
+    }
+
 }
 

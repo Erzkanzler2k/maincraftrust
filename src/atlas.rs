@@ -124,6 +124,8 @@ pub mod t {
     pub const CAVE_MOSS: u8 = 144;
     pub const BAT_SKIN: u8 = 145;
     pub const TORCH: u8 = 146;
+    /// bright lava crust tile (source and flowing lava blocks)
+    pub const LAVA: u8 = 147;
 }
 
 pub type Rgba = [u8; 4];
@@ -1003,6 +1005,28 @@ pub fn build_atlas() -> Vec<u8> {
         p.put(6, 1, [255, 170, 60, 255]);
         p.put(10, 3, [255, 170, 60, 255]);
     }
+    // 147 lava: bright molten crust with darker cooled veins and glowing cracks
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::LAVA };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                // low-frequency blobs of hot and cooler lava
+                let blob = p.noise(x / 2, y / 2, 901) * 0.65 + p.noise(x, y, 902) * 0.35;
+                let vein = ((x + y * 2) % 11 == 0) || ((x * 3 + y) % 13 == 0);
+                let c = if blob > 0.78 {
+                    [255, 226, 96]
+                } else if blob > 0.52 {
+                    [246, 152, 38]
+                } else if blob > 0.30 {
+                    [210, 84, 22]
+                } else {
+                    [126, 34, 14]
+                };
+                let c = if vein && blob <= 0.52 { [86, 22, 10] } else { c };
+                p.put(x, y, shade(c, (p.noise(x, y, 903) - 0.5) * 16.0));
+            }
+        }
+    }
     // 32 bookshelf
     {
         let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
@@ -1735,6 +1759,8 @@ mod tests {
         assert!(grass[1] > grass[0] && grass[1] > grass[2], "grass top is not green: {grass:?}");
         let water = tile_avg(&buf, t::WATER);
         assert!(water[2] > water[0], "water is not blue: {water:?}");
+        let lava = tile_avg(&buf, t::LAVA);
+        assert!(lava[0] > lava[1] && lava[1] > lava[2] && lava[0] > 0.6, "lava is not glowing orange: {lava:?}");
         let cherry = tile_avg(&buf, t::CHERRY_LEAVES);
         assert!(cherry[0] > 0.7 && cherry[2] > 0.55, "cherry leaves are not pink: {cherry:?}");
         let terra = tile_avg(&buf, t::TERRA_ORANGE);

@@ -104,6 +104,13 @@ pub const CAVE_MUSHROOM: u8 = 72;
 pub const CAVE_MOSS: u8 = 73;
 /// light source (cross-sprite plant, emits block light 14)
 pub const TORCH: u8 = 74;
+// lava: source, 4 flow levels and a full-height falling column
+pub const LAVA: u8 = 75;
+pub const LAVA_FLOW1: u8 = 76;
+pub const LAVA_FLOW2: u8 = 77;
+pub const LAVA_FLOW3: u8 = 78;
+pub const LAVA_FLOW4: u8 = 79;
+pub const LAVA_FALLING: u8 = 80;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -130,12 +137,21 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 75;
+pub const BLOCK_COUNT: usize = 81;
+
+pub const LAVA_FLOW_MAX: u8 = 4;
 
 const fn flow_water() -> BlockDef {
     BlockDef {
         name: "Water", kind: BlockKind::Liquid, top: t::WATER, bottom: t::WATER, side: t::WATER,
         solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: true,
+    }
+}
+
+const fn lava() -> BlockDef {
+    BlockDef {
+        name: "Lava", kind: BlockKind::Liquid, top: t::LAVA, bottom: t::LAVA, side: t::LAVA,
+        solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: false,
     }
 }
 
@@ -215,6 +231,12 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     plant("Cave Mushroom", t::CAVE_MUSHROOM, CAVE_MUSHROOM),                             // 72
     plant("Cave Moss", t::CAVE_MOSS, CAVE_MOSS),                                         // 73
     plant("Torch", t::TORCH, TORCH),                                                     // 74
+    lava(), // 75 LAVA
+    lava(), // 76 LAVA_FLOW1
+    lava(), // 77 LAVA_FLOW2
+    lava(), // 78 LAVA_FLOW3
+    lava(), // 79 LAVA_FLOW4
+    lava(), // 80 LAVA_FALLING
 ];
 
 #[inline]
@@ -262,6 +284,28 @@ pub fn water_level(id: u8) -> Option<u8> {
 #[inline]
 pub fn flow_block(level: u8) -> u8 {
     FLOW1 + (level.clamp(1, 7) - 1)
+}
+
+#[inline]
+pub fn is_lava(id: u8) -> bool {
+    id == LAVA || (LAVA_FLOW1..=LAVA_FALLING).contains(&id)
+}
+
+/// 0 for a lava source, 1..=4 for horizontal flow (4 also used for falling lava).
+#[inline]
+pub fn lava_level(id: u8) -> Option<u8> {
+    match id {
+        LAVA => Some(0),
+        LAVA_FLOW1..=LAVA_FLOW4 => Some(id - LAVA_FLOW1 + 1),
+        LAVA_FALLING => Some(LAVA_FLOW_MAX),
+        _ => None,
+    }
+}
+
+/// Flowing lava block for a level 1..=4.
+#[inline]
+pub fn flow_lava(level: u8) -> u8 {
+    LAVA_FLOW1 + (level.clamp(1, LAVA_FLOW_MAX) - 1)
 }
 
 /// Blocks the player can select in the inventory.
