@@ -272,6 +272,7 @@ pub struct Renderer {
     debug_mob: Option<(String, f32, f32)>,
     pub loaded_from_save: bool,
     break_particles_pending: Option<(IVec3, u8)>,
+    audio: crate::sound::AudioEngine,
 }
 
 impl Renderer {
@@ -896,6 +897,7 @@ impl Renderer {
             debug_mob: None,
             loaded_from_save,
             break_particles_pending: None,
+            audio: crate::sound::AudioEngine::new(),
         };
         // make sure the area around the player has terrain immediately
         let pcx = renderer.player.pos.x.div_euclid(16.0) as i32;
