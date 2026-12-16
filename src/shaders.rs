@@ -11,7 +11,7 @@ struct Globals {
     screen: vec4<f32>,
     fx: vec4<f32>,     // underwater, damage flash, fade, shadow enabled
     shadow_vp: mat4x4<f32>,
-    dim: vec4<f32>,    // x = 1 in the Nether
+    dim: vec4<f32>,    // x = 1 in the Nether, y = precipitation, z = lightning flash
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -377,6 +377,14 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
             col = mix(col, cloud_col * shade, a);
         }
     }
+
+    // overcast weather: grey sky and lightning flashes
+    let over = smoothstep(0.02, 0.6, g.dim.y);
+    if (over > 0.001) {
+        let grey = mix(vec3<f32>(0.13, 0.15, 0.19), vec3<f32>(0.40, 0.44, 0.52), clamp(day * (1.0 - 0.35 * g.dim.y), 0.0, 1.0));
+        col = mix(col, grey, over * 0.78);
+    }
+    col += vec3<f32>(0.72, 0.78, 0.94) * g.dim.z * 0.55;
 
     return vec4<f32>(col, 1.0);
 }

@@ -31,8 +31,8 @@ pub fn sound_disabled_by_env(v: Option<&str>) -> bool {
 }
 
 /// Which loops (and at what target gain) the given game state asks for.
-pub fn desired_loop_gains(env: &AudioEnv) -> [f32; 7] {
-    let mut g = [0.0f32; 7];
+pub fn desired_loop_gains(env: &AudioEnv) -> [f32; 8] {
+    let mut g = [0.0f32; 8];
     let scale = match env.mode {
         Mode::Menu => 1.0,
         Mode::Playing => 1.0,
@@ -57,6 +57,9 @@ pub fn desired_loop_gains(env: &AudioEnv) -> [f32; 7] {
         }
         if env.near_water || env.in_water {
             g[LoopKind::Water.index()] = 0.45;
+        }
+        if env.precip > 0.05 && !env.underground {
+            g[LoopKind::Rain.index()] = 0.5 * env.precip.clamp(0.0, 1.0);
         }
     }
     for x in g.iter_mut() {
@@ -85,8 +88,8 @@ pub struct AudioEngine {
     settings_path: String,
     loop_rx: Option<Receiver<(LoopKind, Arc<Clip>)>>,
     loops: HashMap<LoopKind, Arc<Clip>>,
-    sent_gain: [f32; 7],
-    sent_have: [bool; 7],
+    sent_gain: [f32; 8],
+    sent_have: [bool; 8],
 }
 
 impl AudioEngine {
@@ -114,8 +117,8 @@ impl AudioEngine {
             settings_path,
             loop_rx: None,
             loops: HashMap::new(),
-            sent_gain: [0.0; 7],
-            sent_have: [false; 7],
+            sent_gain: [0.0; 8],
+            sent_have: [false; 8],
         };
         let off = sound_disabled_by_env(std::env::var("MCR_SOUND").ok().as_deref());
         if allow_device && !off {
@@ -373,6 +376,7 @@ pub fn dump_demo(path: &str) -> std::io::Result<()> {
         Sfx::VillagerDeath,
         Sfx::LavaSizzle,
         Sfx::FireCrackle,
+        Sfx::Thunder,
     ];
     for k in [
         MobKind::Pig,
@@ -452,6 +456,17 @@ mod tests {
         env.mode = Mode::Paused;
         let paused = desired_loop_gains(&env);
         assert!((paused[LoopKind::MusicCave.index()] - cave[LoopKind::MusicCave.index()] * 0.35).abs() < 1e-5);
+
+        // rain bed follows precipitation on the surface (not underground, scaled when paused)
+        env.mode = Mode::Playing;
+        env.underground = false;
+        env.precip = 0.0;
+        assert_eq!(desired_loop_gains(&env)[LoopKind::Rain.index()], 0.0);
+        env.precip = 1.0;
+        let rainy = desired_loop_gains(&env);
+        assert!(rainy[LoopKind::Rain.index()] > 0.3, "rain loop should play at full precipitation");
+        env.underground = true;
+        assert_eq!(desired_loop_gains(&env)[LoopKind::Rain.index()], 0.0, "no rain sound underground");
     }
 
     #[test]

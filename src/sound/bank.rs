@@ -518,6 +518,7 @@ fn render_sfx(ev: Sfx) -> Clip {
         Sfx::VillagerDeath => 35,
         Sfx::LavaSizzle => 36,
         Sfx::FireCrackle => 37,
+        Sfx::Thunder => 38,
         _ => 40,
     });
     let samples = match ev {
@@ -641,6 +642,14 @@ fn render_sfx(ev: Sfx) -> Clip {
             }
             finish(v, 0.8)
         }
+        Sfx::Thunder => {
+            // distant lightning: sharp crack followed by a long rolling rumble
+            let crack = noise(0.28, 6000.0, 900.0, 0.001, 0.08, 0.9, &mut rng);
+            let mut rumble = noise(1.8, 140.0, 0.0, 0.03, 0.65, 1.0, &mut rng);
+            synth::soft_limit(&mut rumble, 0.85);
+            let roll = noise(0.9, 380.0, 40.0, 0.2, 0.35, 0.5, &mut rng);
+            mix_all(&[(0.0, crack), (0.02, rumble), (0.35, roll)], 1.9, 0.9)
+        }
         Sfx::FireCrackle => {
             // dry crackling: filtered noise bed with a few sharp pops
             let bed = noise(0.5, 3200.0, 600.0, 0.02, 0.22, 0.55, &mut rng);
@@ -746,6 +755,7 @@ fn synth_loop(kind: LoopKind) -> Clip {
         LoopKind::Wind => fill_wind(&mut raw, loop_secs),
         LoopKind::Cave => fill_cave_ambience(&mut raw, loop_secs),
         LoopKind::Water => fill_water(&mut raw, loop_secs),
+        LoopKind::Rain => fill_rain(&mut raw, loop_secs),
         music => fill_music(&mut raw, loop_secs, music),
     }
     let mut out = crossfade_loop(raw, loop_frames, fade_frames);
@@ -839,6 +849,28 @@ fn fill_water(raw: &mut [f32], loop_secs: f32) {
                 raw[idx * 2] += v * gl;
                 raw[idx * 2 + 1] += v * gr;
             }
+        }
+    }
+}
+
+/// Steady rain bed: layered filtered noise with slow periodic swells (seamless loop).
+fn fill_rain(raw: &mut [f32], loop_secs: f32) {
+    let frames = raw.len() / 2;
+    for c in 0..2 {
+        let mut rng = Rng::new(0x7a1e + c as u64 * 37);
+        let n = frames;
+        let mut bed: Vec<f32> = (0..n).map(|_| rng.range(-1.0, 1.0)).collect();
+        let mut patter: Vec<f32> = (0..n).map(|_| rng.range(-1.0, 1.0)).collect();
+        synth::lowpass(&mut bed, 2400.0, SR);
+        synth::lowpass(&mut bed, 3200.0, SR);
+        synth::highpass(&mut bed, 500.0, SR);
+        synth::lowpass(&mut patter, 5200.0, SR);
+        synth::highpass(&mut patter, 1800.0, SR);
+        for i in 0..n {
+            let t = i as f32 / SR as f32;
+            let w = TAU * t / loop_secs;
+            let swell = 0.72 + 0.16 * (w * 2.0 + c as f32 * 0.5).sin() + 0.1 * (w * 3.0 + 1.2).sin();
+            raw[i * 2 + c] += bed[i] * 2.1 * swell + patter[i] * 1.3 * swell;
         }
     }
 }
@@ -1290,6 +1322,7 @@ mod tests {
             Sfx::VillagerDeath,
             Sfx::LavaSizzle,
             Sfx::FireCrackle,
+            Sfx::Thunder,
         ];
         for k in mobs {
             events.push(Sfx::MobAmbient(k));

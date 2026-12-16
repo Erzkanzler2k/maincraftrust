@@ -34,6 +34,7 @@ pub enum Sfx {
     VillagerDeath,
     LavaSizzle,
     FireCrackle,
+    Thunder,
     BowShoot,
     ArrowHit,
     CreeperHiss,
@@ -50,10 +51,11 @@ pub enum LoopKind {
     MusicDay,
     MusicNight,
     MusicCave,
+    Rain,
 }
 
 impl LoopKind {
-    pub const ALL: [LoopKind; 7] = [
+    pub const ALL: [LoopKind; 8] = [
         LoopKind::Wind,
         LoopKind::Cave,
         LoopKind::Water,
@@ -61,6 +63,7 @@ impl LoopKind {
         LoopKind::MusicDay,
         LoopKind::MusicNight,
         LoopKind::MusicCave,
+        LoopKind::Rain,
     ];
 
     /// Music beds follow the music slider; ambience beds follow the sfx slider.
@@ -77,6 +80,7 @@ impl LoopKind {
             LoopKind::MusicDay => 4,
             LoopKind::MusicNight => 5,
             LoopKind::MusicCave => 6,
+            LoopKind::Rain => 7,
         }
     }
 }
@@ -114,6 +118,8 @@ pub struct AudioEnv {
     pub underground: bool,
     pub near_water: bool,
     pub in_water: bool,
+    /// precipitation intensity 0..1 (rain/snow loop)
+    pub precip: f32,
 }
 
 impl Default for AudioEnv {
@@ -126,6 +132,7 @@ impl Default for AudioEnv {
             underground: false,
             near_water: false,
             in_water: false,
+            precip: 0.0,
         }
     }
 }

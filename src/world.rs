@@ -143,6 +143,22 @@ pub const DIRS6: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -
 pub const HORIZ_FACING: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Weather {
+    Clear,
+    Rain,
+    Thunder,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Precip {
+    None,
+    Rain,
+    Snow,
+}
+
+pub const WEATHER_PERIOD: f64 = 300.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PistonState {
     /// direction index into DIRS6
     pub dir: u8,
@@ -200,6 +216,8 @@ pub struct World {
     pub fire_life: HashMap<(i32, i32, i32), f32>,
     pub fire_timer: f32,
     fire_tick_count: u64,
+    /// optional weather override for tests/debug (None = derived from seed + time)
+    pub weather_forced: Option<Weather>,
     /// village reputation keyed by region cell (rx, rz); higher = discounts, low = refusal
     pub reputation: HashMap<(i32, i32), i32>,
     /// persisted villager trade states: (rx, rz, villager index, offer index) -> (uses, demand)
@@ -246,6 +264,7 @@ impl World {
             fire_life: HashMap::new(),
             fire_timer: 0.0,
             fire_tick_count: 0,
+            weather_forced: None,
             reputation: HashMap::new(),
             trade_states: HashMap::new(),
             observers: HashMap::new(),
@@ -3088,7 +3107,11 @@ impl World {
                 }
                 let below = self.get_block(p.0, p.1 - 1, p.2);
                 let side = DIRS6.iter().any(|d| is_solid(self.get_block(p.0 + d.0, p.1 + d.1, p.2 + d.2)));
-                if wet || life <= 0.0 || (!is_solid(below) && !side) {
+                // rain/snow puts out fire that is open to the sky
+                let raining = self.precipitation_intensity() > 0.25
+                    && self.precip_at(p.0, p.2) != Precip::None
+                    && self.exposed_to_sky(p.0, p.1, p.2);
+                if wet || raining || life <= 0.0 || (!is_solid(below) && !side) {
                     self.set_block(p.0, p.1, p.2, AIR);
                     continue;
                 }
@@ -3937,6 +3960,73 @@ impl World {
     }
 
     /// Sun direction for the current time of day (unit vector pointing to the sun).
+    pub fn force_weather(&mut self, w: Option<Weather>) {
+        self.weather_forced = w;
+    }
+
+    /// Weather for the current time: deterministic 300 s cycles from the seed, or the override.
+    pub fn weather(&self) -> Weather {
+        if let Some(w) = self.weather_forced {
+            return w;
+        }
+        if self.dimension == Dimension::Nether {
+            return Weather::Clear;
+        }
+        let cycle = (self.time / WEATHER_PERIOD).floor() as i32;
+        let h = hash2(cycle, 7, self.seed.wrapping_add(31337));
+        match h % 10 {
+            0 => Weather::Thunder,
+            1..=3 => Weather::Rain,
+            _ => Weather::Clear,
+        }
+    }
+
+    /// Precipitation strength 0..1 with a 20 s ramp at the edges of each weather cycle.
+    pub fn precipitation_intensity(&self) -> f32 {
+        if self.dimension == Dimension::Nether {
+            return 0.0;
+        }
+        match self.weather() {
+            Weather::Clear => 0.0,
+            _ => {
+                let period = WEATHER_PERIOD as f32;
+                let t_in = self.time.rem_euclid(WEATHER_PERIOD) as f32;
+                let edge = t_in.min(period - t_in);
+                (edge / 20.0).clamp(0.0, 1.0)
+            }
+        }
+    }
+
+    /// What falls from the sky at (x, z): none in dry biomes or the Nether, snow in cold biomes.
+    pub fn precip_at(&self, x: i32, z: i32) -> Precip {
+        if self.dimension == Dimension::Nether || self.weather() == Weather::Clear {
+            return Precip::None;
+        }
+        match self.column_info(x, z).biome {
+            Biome::Desert | Biome::Badlands | Biome::Savanna => Precip::None,
+            Biome::Snowy | Biome::Taiga => Precip::Snow,
+            _ => Precip::Rain,
+        }
+    }
+
+    /// Lightning impact at the surface of (x, z): ignites a fire on top when possible.
+    /// Returns the impact cell (top solid + 1) for entity damage.
+    pub fn strike_lightning(&mut self, x: i32, z: i32) -> Option<(i32, i32, i32)> {
+        if self.dimension == Dimension::Nether || !self.is_loaded(x, z) {
+            return None;
+        }
+        if self.precip_at(x, z) == Precip::None {
+            return None;
+        }
+        let top = self.highest_solid(x, z)?;
+        let y = top + 1;
+        if !(1..WORLD_HEIGHT as i32).contains(&y) {
+            return None;
+        }
+        let _ = self.ignite_at(x, y, z, (x, top, z));
+        Some((x, y, z))
+    }
+
     pub fn sun_dir(&self) -> Vec3 {
         if self.dimension == Dimension::Nether {
             return Vec3::new(0.0, -1.0, 0.0);
@@ -5652,6 +5742,131 @@ mod tests {
         assert_eq!(ps2.inv.armor[3].map(|s| s.id), Some(ITEM_BOW));
         assert_eq!(ps2.inv.armor[3].map(|s| s.dur), Some(crate::items::BOW_DURABILITY));
         let _ = std::fs::remove_file(&path);
+    }
+
+
+    #[test]
+    fn weather_cycles_are_deterministic_and_cover_all_kinds() {
+        let mut w = World::new(42);
+        let mut seen = [false; 3];
+        let mut saw_ramp = false;
+        for cycle in 0..60i32 {
+            w.time = cycle as f64 * WEATHER_PERIOD + 150.0;
+            let kind = w.weather();
+            let idx = match kind {
+                Weather::Clear => 0,
+                Weather::Rain => 1,
+                Weather::Thunder => 2,
+            };
+            seen[idx] = true;
+            assert_eq!(kind, w.weather(), "weather must be stable within a cycle");
+            let inten = w.precipitation_intensity();
+            if kind == Weather::Clear {
+                assert_eq!(inten, 0.0);
+            } else {
+                assert!((inten - 1.0).abs() < 1e-4, "mid-cycle precipitation should be full, got {}", inten);
+            }
+            // just after the cycle boundary the ramp is near zero
+            w.time = cycle as f64 * WEATHER_PERIOD + 1.0;
+            if w.weather() != Weather::Clear {
+                assert!(w.precipitation_intensity() < 0.1, "rain ramps in from zero");
+                saw_ramp = true;
+            }
+        }
+        assert!(seen[0] && seen[1] && seen[2], "all weather kinds should appear over cycles: {:?}", seen);
+        assert!(saw_ramp, "expected a rainy cycle to check the ramp-in");
+        // deterministic from the seed: a second world agrees on every cycle
+        let w2 = World::new(42);
+        for cycle in 0..20i32 {
+            w.time = cycle as f64 * WEATHER_PERIOD + 77.0;
+            let mut wr = World::new(42);
+            wr.time = w.time;
+            assert_eq!(w.weather(), wr.weather());
+            let _ = &w2;
+        }
+        // override wins and the Nether never rains
+        w.force_weather(Some(Weather::Rain));
+        assert_eq!(w.weather(), Weather::Rain);
+        w.force_weather(None);
+        let mut nether = World::new_with_dimension(42, Dimension::Nether);
+        assert_eq!(nether.weather(), Weather::Clear);
+        nether.force_weather(Some(Weather::Thunder));
+        assert_eq!(nether.precipitation_intensity(), 0.0, "no weather in the Nether");
+    }
+
+    #[test]
+    fn precipitation_depends_on_biome() {
+        let mut w = World::new(42);
+        w.force_weather(Some(Weather::Rain));
+        w.time = 150.0;
+        let mut found_plains = false;
+        let mut found_desert = false;
+        let mut found_snowy = false;
+        let mut found_savanna = false;
+        let mut found_taiga = false;
+        'scan: for x in (0..1400).step_by(12) {
+            for z in (0..1400).step_by(12) {
+                match w.column_info(x, z).biome {
+                    Biome::Plains if !found_plains => {
+                        found_plains = true;
+                        assert_eq!(w.precip_at(x, z), Precip::Rain);
+                    }
+                    Biome::Desert if !found_desert => {
+                        found_desert = true;
+                        assert_eq!(w.precip_at(x, z), Precip::None, "deserts are dry");
+                    }
+                    Biome::Snowy if !found_snowy => {
+                        found_snowy = true;
+                        assert_eq!(w.precip_at(x, z), Precip::Snow, "snowy biomes get snow");
+                    }
+                    Biome::Savanna if !found_savanna => {
+                        found_savanna = true;
+                        assert_eq!(w.precip_at(x, z), Precip::None, "savanna is dry");
+                    }
+                    Biome::Taiga if !found_taiga => {
+                        found_taiga = true;
+                        assert_eq!(w.precip_at(x, z), Precip::Snow, "taiga gets snow");
+                    }
+                    _ => {}
+                }
+                if found_plains && found_desert && found_snowy && found_savanna && found_taiga {
+                    break 'scan;
+                }
+            }
+        }
+        assert!(found_plains, "no plains found");
+        assert!(found_desert, "no desert found");
+        assert!(found_snowy || found_taiga, "no cold biome found");
+    }
+
+    #[test]
+    fn rain_extinguishes_exposed_fire_and_lightning_ignites_surface() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.force_weather(Some(Weather::Rain));
+        w.time = 150.0; // mid-cycle -> full intensity
+        assert!(w.precipitation_intensity() > 0.9);
+        assert!(w.ignite_at(4, y, 4, (4, py, 4)));
+        w.tick_fire(0.8);
+        assert_eq!(w.get_block(4, y, 4), AIR, "rain puts out fire open to the sky");
+
+        // fire under a roof survives the rain
+        w.set_block(4, y + 3, 4, STONE);
+        assert!(w.ignite_at(4, y, 4, (4, py, 4)));
+        w.tick_fire(0.8);
+        assert_eq!(w.get_block(4, y, 4), FIRE, "roofed fire is sheltered from the rain");
+        w.force_weather(Some(Weather::Clear));
+
+        // lightning needs a loaded chunk with precipitation and ignites the surface
+        w.force_weather(Some(Weather::Thunder));
+        w.time = 150.0;
+        assert!(w.strike_lightning(400, 400).is_none(), "unloaded chunk -> no strike");
+        let hit = w.strike_lightning(5, 5).expect("strike in loaded chunk");
+        assert_eq!(hit, (5, py + 1, 5), "impact sits on the platform surface");
+        assert_eq!(w.get_block(hit.0, hit.1, hit.2), FIRE, "lightning ignites a fire");
+        let mut nether = World::new_with_dimension(42, Dimension::Nether);
+        nether.ensure_chunk(0, 0);
+        assert!(nether.strike_lightning(4, 4).is_none(), "no lightning in the Nether");
     }
 
 }

@@ -307,6 +307,9 @@ pub struct Renderer {
     bow_charge: f32,
     bow_charging: bool,
     bow_shot_cooldown: f32,
+    /// thunderstorm: countdown to the next lightning strike and decaying flash
+    lightning_timer: f32,
+    lightning_flash: f32,
     /// the other dimension (lazily created when first teleporting)
     other_world: Option<World>,
     portal_timer: f32,
@@ -968,6 +971,8 @@ impl Renderer {
             bow_charge: 0.0,
             bow_charging: false,
             bow_shot_cooldown: 0.0,
+            lightning_timer: 2.0,
+            lightning_flash: 0.0,
             other_world,
             portal_timer: 0.0,
             portal_cooldown: 1.5,
@@ -1920,6 +1925,11 @@ impl Renderer {
             underground: self.underground && mode == Mode::Playing,
             near_water: self.near_water,
             in_water: self.player.in_water,
+            precip: if self.world.dimension == Dimension::Nether {
+                0.0
+            } else {
+                self.world.precipitation_intensity()
+            },
         };
         self.audio.update(&env);
     }
@@ -3046,6 +3056,97 @@ impl Renderer {
                     break;
                 }
             }
+            // ---- weather: rain/snow particles and thunderstorms ----
+            let precip_now = if self.world.dimension == Dimension::Nether {
+                0.0
+            } else {
+                self.world.precipitation_intensity()
+            };
+            self.lightning_flash = (self.lightning_flash - dt * 3.5).max(0.0);
+            if precip_now > 0.05 {
+                let px = self.player.pos.x.floor() as i32;
+                let pz = self.player.pos.z.floor() as i32;
+                let kind = self.world.precip_at(px, pz);
+                if kind != crate::world::Precip::None {
+                    let want = ((precip_now * dt * 260.0) as usize
+                        + if self.mob_rng.f32() < precip_now * 0.6 { 1 } else { 0 })
+                    .min(14);
+                    for _ in 0..want {
+                        let dx = self.mob_rng.range(-11.0, 11.0);
+                        let dz = self.mob_rng.range(-11.0, 11.0);
+                        let x = self.player.pos.x + dx;
+                        let z = self.player.pos.z + dz;
+                        let y = self.player.pos.y + 9.0 + self.mob_rng.range(0.0, 3.0);
+                        if is_solid(self.world.get_block(x.floor() as i32, y.floor() as i32, z.floor() as i32)) {
+                            continue;
+                        }
+                        match kind {
+                            crate::world::Precip::Rain => {
+                                let life = 0.55;
+                                self.particles.push(Particle {
+                                    pos: Vec3::new(x, y, z),
+                                    vel: Vec3::new(1.2, -17.0, 0.5),
+                                    life,
+                                    max_life: life,
+                                    color: [0.55, 0.68, 0.95, 1.0],
+                                });
+                            }
+                            crate::world::Precip::Snow => {
+                                let life = 1.8;
+                                self.particles.push(Particle {
+                                    pos: Vec3::new(x, y, z),
+                                    vel: Vec3::new(0.5, -2.3, 0.3),
+                                    life,
+                                    max_life: life,
+                                    color: [0.95, 0.97, 1.0, 1.0],
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    if self.particles.len() > 400 {
+                        let excess = self.particles.len() - 400;
+                        self.particles.drain(0..excess);
+                    }
+                }
+            }
+            if self.world.weather() == crate::world::Weather::Thunder && precip_now > 0.2 {
+                self.lightning_timer -= dt;
+                if self.lightning_timer <= 0.0 {
+                    self.lightning_timer = 3.0 + self.mob_rng.f32() * 5.0;
+                    let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                    let dist = 8.0 + self.mob_rng.f32() * 22.0;
+                    let lx = (self.player.pos.x + ang.cos() * dist).floor() as i32;
+                    let lz = (self.player.pos.z + ang.sin() * dist).floor() as i32;
+                    if let Some(hit) = self.world.strike_lightning(lx, lz) {
+                        let c = Vec3::new(hit.0 as f32 + 0.5, hit.1 as f32 + 0.5, hit.2 as f32 + 0.5);
+                        self.lightning_flash = 1.0;
+                        self.audio.play(Sfx::Thunder, Some(c));
+                        let pp = self.player.pos + Vec3::new(0.0, 0.9, 0.0);
+                        if pp.distance(c) < 3.5 {
+                            let k = 1.0 - pp.distance(c) / 3.5;
+                            self.player.damage(6.0 * k);
+                            self.player_burn = self.player_burn.max(3.0);
+                        }
+                        for m in self.mobs.iter_mut() {
+                            if m.health > 0.0 && (m.pos + Vec3::new(0.0, 0.7, 0.0)).distance(c) < 4.0 {
+                                m.health -= 8.0;
+                                m.hurt_timer = 0.35;
+                                m.burning = m.burning.max(3.0);
+                            }
+                        }
+                        for v in self.villagers.iter_mut() {
+                            if v.health > 0.0 && (v.pos + Vec3::new(0.0, 0.9, 0.0)).distance(c) < 4.0 {
+                                v.health -= 8.0;
+                                v.hurt_timer = 0.35;
+                                v.burning = v.burning.max(3.0);
+                            }
+                        }
+                    }
+                }
+            } else {
+                self.lightning_timer = self.lightning_timer.min(1.5);
+            }
             let smelted = self.world.tick_furnaces(dt);
             for p in smelted {
                 self.audio.play(Sfx::FurnaceDone, Some(Vec3::new(p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5)));
@@ -3862,6 +3963,9 @@ impl Renderer {
         let nether = self.world.dimension == Dimension::Nether;
         let sun_dir = if nether { Vec3::new(-0.35, 0.80, 0.45).normalize() } else { self.world.sun_dir() };
         let daylight = if nether { 0.72 } else { self.world.daylight() };
+        let precip = if nether { 0.0 } else { self.world.precipitation_intensity() };
+        let flash = if nether { 0.0 } else { self.lightning_flash.clamp(0.0, 1.0) };
+        let daylight_sh = (daylight * (1.0 - 0.35 * precip) + flash * 0.55).clamp(0.0, 1.4);
         let shadow_vp = {
             let ldir = sun_dir.normalize_or_zero();
             if !nether && ldir.y > 0.03 {
@@ -3879,6 +3983,15 @@ impl Renderer {
         let mut fog_start = if nether { (self.render_dist as f32 * 16.0) * 0.16 } else { (self.render_dist as f32 * 16.0) * 0.62 };
         let mut fog_end = if nether { (self.render_dist as f32 * 16.0) * 0.78 } else { (self.render_dist as f32 * 16.0) as f32 - 2.0 };
         let underwater = !cinematic && self.player.head_in_water;
+        if !nether && precip > 0.0 {
+            let dimf = 0.35 + 0.65 * daylight;
+            let grey = [0.40 * dimf + flash * 0.45, 0.44 * dimf + flash * 0.47, 0.52 * dimf + flash * 0.52];
+            let k = (0.6 * precip).clamp(0.0, 0.6);
+            for i in 0..3 {
+                fog_color[i] += (grey[i].min(1.0) - fog_color[i]) * k;
+            }
+            fog_end *= 1.0 - 0.22 * precip;
+        }
         if underwater {
             fog_color = [0.06, 0.20, 0.42];
             fog_start = 0.0;
@@ -3891,7 +4004,7 @@ impl Renderer {
             cam_pos: [eye.x, eye.y, eye.z, 1.0],
             sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
             fog_color: [fog_color[0], fog_color[1], fog_color[2], 1.0],
-            params: [self.tick, fog_start, fog_end, daylight],
+            params: [self.tick, fog_start, fog_end, daylight_sh],
             screen: [w, h, 0.0, 0.0],
             fx: [
                 if underwater { 1.0 } else { 0.0 },
@@ -3900,7 +4013,7 @@ impl Renderer {
                 if nether { 0.0 } else { 1.0 }, // shadow map enabled
             ],
             shadow_vp: shadow_vp.to_cols_array_2d(),
-            dim: [if nether { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            dim: [if nether { 1.0 } else { 0.0 }, precip, flash, 0.0],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
         // sun shadow camera: orthographic box around the player, snapped to whole blocks to avoid shimmer
