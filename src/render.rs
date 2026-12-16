@@ -115,6 +115,7 @@ enum UiSlot {
     ChestSlot(u8),
     CreativeBlock(u8),
     TradeOffer(usize),
+    ArmorSlot(usize),
     SkinColor(u8, u8),
     SkinDone,
 }
@@ -302,6 +303,10 @@ pub struct Renderer {
     player_burn: f32,
     player_burn_tick: f32,
     player_lava_hit: f32,
+    /// bow charging state
+    bow_charge: f32,
+    bow_charging: bool,
+    bow_shot_cooldown: f32,
     /// the other dimension (lazily created when first teleporting)
     other_world: Option<World>,
     portal_timer: f32,
@@ -960,6 +965,9 @@ impl Renderer {
             player_burn: 0.0,
             player_burn_tick: 0.0,
             player_lava_hit: 0.0,
+            bow_charge: 0.0,
+            bow_charging: false,
+            bow_shot_cooldown: 0.0,
             other_world,
             portal_timer: 0.0,
             portal_cooldown: 1.5,
@@ -1519,7 +1527,8 @@ impl Renderer {
 
     fn drop_inventory_on_death(&mut self) {
         let center = self.player.pos + Vec3::new(0.0, 1.0, 0.0);
-        let stacks: Vec<ItemStack> = self.player.inv.slots.iter_mut().filter_map(|s| s.take()).collect();
+        let mut stacks: Vec<ItemStack> = self.player.inv.slots.iter_mut().filter_map(|s| s.take()).collect();
+        stacks.extend(self.player.inv.armor.iter_mut().filter_map(|s| s.take()));
         for st in stacks {
             self.scatter_item(center, st);
         }
@@ -1550,6 +1559,7 @@ impl Renderer {
             }
             UiSlot::ChestSlot(k) => self.click_chest_slot(k, right),
             UiSlot::TradeOffer(i) => self.click_trade_offer(i),
+            UiSlot::ArmorSlot(k) => self.click_armor_slot(k, right),
             UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
         }
     }
@@ -2795,6 +2805,67 @@ impl Renderer {
                 mobs::update_mobs(world, mobs, player, arrows, dt, mob_rng)
             };
             let arrow_cues = mobs::update_arrows(&self.world, &mut self.arrows, &mut self.player, dt);
+            // player arrows damage mobs and villagers instead of the player
+            let mut ai = 0;
+            while ai < self.arrows.len() {
+                if !self.arrows[ai].friendly {
+                    ai += 1;
+                    continue;
+                }
+                let ap = self.arrows[ai].pos;
+                let admg = self.arrows[ai].damage;
+                let mut hit = false;
+                let mut hit_village: Option<(i32, i32)> = None;
+                for m in self.mobs.iter_mut() {
+                    if m.health <= 0.0 {
+                        continue;
+                    }
+                    let hw = m.kind.half_width() + 0.22;
+                    let h = m.kind.height() + 0.1;
+                    if ap.x > m.pos.x - hw
+                        && ap.x < m.pos.x + hw
+                        && ap.z > m.pos.z - hw
+                        && ap.z < m.pos.z + hw
+                        && ap.y > m.pos.y
+                        && ap.y < m.pos.y + h
+                    {
+                        m.health -= admg;
+                        m.hurt_timer = 0.35;
+                        m.flee_timer = 6.0;
+                        hit = true;
+                        break;
+                    }
+                }
+                if !hit {
+                    for v in self.villagers.iter_mut() {
+                        if v.health <= 0.0 {
+                            continue;
+                        }
+                        let hw = 0.46;
+                        if ap.x > v.pos.x - hw
+                            && ap.x < v.pos.x + hw
+                            && ap.z > v.pos.z - hw
+                            && ap.z < v.pos.z + hw
+                            && ap.y > v.pos.y
+                            && ap.y < v.pos.y + 1.95
+                        {
+                            hit_village = Some(v.village);
+                            v.hurt(admg, self.player.pos);
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(vil) = hit_village {
+                    self.world.add_reputation(vil, villagers::REP_HIT_LOSS);
+                }
+                if hit {
+                    self.audio.play(Sfx::ArrowHit, Some(ap));
+                    self.arrows.remove(ai);
+                } else {
+                    ai += 1;
+                }
+            }
             let villager_ev = {
                 let Renderer { world, villagers, mobs, player, mob_rng, .. } = self;
                 villagers::update_villagers(world, villagers, mobs, player, dt, mob_rng)
@@ -3115,6 +3186,51 @@ impl Renderer {
 
         // ---- right-click edge: trading, stations and eating ----
         let mut rclick_used = false;
+        // bow: hold RMB to charge, release to fire an arrow
+        self.bow_shot_cooldown = (self.bow_shot_cooldown - dt).max(0.0);
+        let holding_bow = held.map(|s| s.id == items::ITEM_BOW).unwrap_or(false) && !creative;
+        if holding_bow && self.mouse_right {
+            if !self.bow_charging {
+                self.bow_charging = true;
+                self.bow_charge = 0.0;
+            }
+            self.bow_charge = (self.bow_charge + dt).min(1.0);
+            rclick_used = true;
+        } else if self.bow_charging {
+            if self.bow_charge >= 0.2 && self.bow_shot_cooldown <= 0.0 {
+                if self.player.inv.count(items::ITEM_ARROW) > 0 {
+                    let charge = self.bow_charge;
+                    let dir = self.player.forward();
+                    let speed = 14.0 + 16.0 * charge;
+                    let dmg = 2.0 + 6.0 * charge;
+                    let origin = eye + dir * 0.45;
+                    self.arrows.push(mobs::Arrow { pos: origin, vel: dir * speed, damage: dmg, life: 8.0, friendly: true });
+                    self.player.inv.remove_item(items::ITEM_ARROW, 1);
+                    let i = self.player.selected.min(8);
+                    let mut broke = false;
+                    if let Some(s) = self.player.inv.slots[i].as_mut() {
+                        if s.id == items::ITEM_BOW && s.dur > 0 {
+                            s.dur -= 1;
+                            if s.dur == 0 {
+                                broke = true;
+                            }
+                        }
+                    }
+                    if broke {
+                        self.player.inv.slots[i] = None;
+                        self.audio.play(Sfx::ToolBreak, None);
+                        self.toast = Some(("BOW BROKE".into(), 1.4));
+                    }
+                    self.audio.play(Sfx::BowShoot, None);
+                    self.bow_shot_cooldown = 0.35;
+                } else {
+                    self.toast = Some(("NO ARROWS".into(), 1.2));
+                    self.audio.play(Sfx::CraftFail, None);
+                }
+            }
+            self.bow_charging = false;
+            self.bow_charge = 0.0;
+        }
         // buckets: scoop a liquid source, or place the carried liquid into the targeted cell
         if rclick && !rclick_used {
             if let Some(held_item) = held {
@@ -4389,8 +4505,16 @@ impl Renderer {
             self.hud.text_shadow(x + slot - tw - 3.0 * u, y + slot - 10.5 * u, &txt, sc, rgba(1.0, 1.0, 1.0, 1.0));
         }
         if p.max_stack == 1 && st.dur > 0 {
-            if let Some((_, tier)) = p.tool {
-                let max = items::TIER_DURABILITY[tier as usize] as f32;
+            let max = if let Some((_, tier)) = p.tool {
+                items::TIER_DURABILITY[tier as usize] as f32
+            } else if let Some((kind, tier)) = items::armor_info(st.id) {
+                items::armor_durability(tier, kind) as f32
+            } else if st.id == items::ITEM_BOW {
+                items::BOW_DURABILITY as f32
+            } else {
+                0.0
+            };
+            if max > 0.0 {
                 let frac = (st.dur as f32 / max).clamp(0.0, 1.0);
                 let bw = slot - 12.0 * u;
                 let bx = x + 6.0 * u;
@@ -4417,6 +4541,11 @@ impl Renderer {
         if let Some((_, tier)) = p.tool {
             let max = items::TIER_DURABILITY[tier as usize];
             s.push_str(&format!(" - DURABILITY {}/{}", st.dur, max));
+        } else if let Some((kind, tier)) = items::armor_info(st.id) {
+            let max = items::armor_durability(tier, kind);
+            s.push_str(&format!(" - DURABILITY {}/{}", st.dur, max));
+        } else if st.id == items::ITEM_BOW {
+            s.push_str(&format!(" - DURABILITY {}/{}", st.dur, items::BOW_DURABILITY));
         }
         s
     }
@@ -4497,7 +4626,8 @@ impl Renderer {
         let grid_h = grid_w;
         let pad = 14.0 * u;
         let inv_w = 9.0 * step - gap;
-        let pw = inv_w + 2.0 * pad;
+        let armor_w = slot + 6.0 * u;
+        let pw = inv_w + armor_w + 2.0 * pad;
         let arrow_w = 22.0 * u;
         let out_slot = 44.0 * u;
         let gap_arrow = 10.0 * u;
@@ -4505,7 +4635,8 @@ impl Renderer {
         let title_h = 28.0 * u;
         let preview_w = 76.0 * u;
         let preview_h = 112.0 * u;
-        let top_h = if table { (grid_h + 4.0 * u).max(preview_h) } else { preview_h };
+        let armor_col_h = 4.0 * step - gap;
+        let top_h = if table { (grid_h + 4.0 * u).max(preview_h) } else { preview_h }.max(armor_col_h);
         let inv_y_rel = title_h + top_h + 12.0 * u;
         let inv_h = 3.0 * step - gap;
         let hot_gap = 10.0 * u;
@@ -4521,12 +4652,14 @@ impl Renderer {
             rgba(0.22, 0.22, 0.22, 1.0),
         );
 
-        // ---- top area: character preview + 2x2, or only the 3x3 grid ----
+        // ---- top area: armor column, character preview + 2x2, or the 3x3 grid ----
         let top_y = py0 + pad + title_h;
+        let content_x = px0 + pad + armor_w;
+        let content_w = pw - armor_w - 2.0 * pad;
         let cluster_x = if table {
-            px0 + (pw - cluster_w) * 0.5
+            content_x + (content_w - cluster_w).max(0.0) * 0.5
         } else {
-            let pvx = px0 + pad;
+            let pvx = content_x;
             let pvy = top_y + (top_h - preview_h) * 0.5;
             self.mc_slot_bg(pvx, pvy, preview_w, preview_h, u, false);
             self.preview_rect = Some((pvx, pvy, preview_w, preview_h));
@@ -4534,8 +4667,16 @@ impl Renderer {
             self.preview_hover = ((mx - (pvx + preview_w * 0.5)) / (preview_w * 0.5), (my - (pvy + preview_h * 0.5)) / (preview_h * 0.5));
             let left = pvx + preview_w + 6.0 * u;
             let right = px0 + pw - pad;
-            left + ((right - left) - cluster_w) * 0.5
+            left + ((right - left) - cluster_w).max(0.0) * 0.5
         };
+        // armor slots column (helmet, chestplate, leggings, boots)
+        let armor_x = px0 + pad;
+        let armor_y = top_y + (top_h - armor_col_h) * 0.5;
+        for k in 0..4 {
+            let ay = armor_y + k as f32 * step;
+            let st = self.player.inv.armor[k];
+            self.ui_slot(armor_x, ay, slot, slot, u, UiSlot::ArmorSlot(k), st, true);
+        }
         let grid_x = cluster_x;
         let grid_y = top_y + (top_h - grid_h) * 0.5;
         for gy in 0..dim {
@@ -4795,6 +4936,34 @@ impl Renderer {
         self.player.vel = Vec3::ZERO;
         self.portal_cooldown = 2.0;
         self.fade = 1.0;
+    }
+
+    fn click_armor_slot(&mut self, k: usize, _right: bool) {
+        if k >= 4 {
+            return;
+        }
+        let slot = self.player.inv.armor[k];
+        let fits = |id: u16| items::armor_info(id).map_or(false, |(kind, _)| kind as usize == k);
+        match (self.held_stack, slot) {
+            (None, Some(s)) => {
+                self.held_stack = Some(s);
+                self.player.inv.armor[k] = None;
+            }
+            (None, None) => {}
+            (Some(h), None) => {
+                if fits(h.id) {
+                    self.player.inv.armor[k] = Some(ItemStack { id: h.id, count: 1, dur: h.dur });
+                    let rest = h.count.saturating_sub(1);
+                    self.held_stack = if rest == 0 { None } else { Some(ItemStack { count: rest, ..h }) };
+                }
+            }
+            (Some(h), Some(s)) => {
+                if fits(h.id) {
+                    self.player.inv.armor[k] = Some(ItemStack { id: h.id, count: 1, dur: h.dur });
+                    self.held_stack = Some(s);
+                }
+            }
+        }
     }
 
     /// Explosion consequences for a TNT block: sound, dust, damage and knockback to nearby

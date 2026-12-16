@@ -24,6 +24,37 @@ pub const ITEM_IGNITER: u16 = 127;
 pub const ITEM_BUCKET: u16 = 137;
 pub const ITEM_WATER_BUCKET: u16 = 138;
 pub const ITEM_LAVA_BUCKET: u16 = 139;
+pub const ITEM_BOW: u16 = 140;
+pub const ITEM_ARROW: u16 = 141;
+/// armor ids: ARMOR_ITEM_BASE + tier * 4 + kind (0 helmet, 1 chestplate, 2 leggings, 3 boots)
+pub const ARMOR_ITEM_BASE: u16 = 142;
+pub const BOW_DURABILITY: u16 = 384;
+
+pub fn armor_item(tier: u8, kind: u8) -> u16 {
+    ARMOR_ITEM_BASE + tier.min(2) as u16 * 4 + kind.min(3) as u16
+}
+
+/// (kind 0..4, tier 0..3) for armor item ids.
+pub fn armor_info(id: u16) -> Option<(u8, u8)> {
+    if (ARMOR_ITEM_BASE..ARMOR_ITEM_BASE + 12).contains(&id) {
+        let k = (id - ARMOR_ITEM_BASE) as u8;
+        Some((k % 4, k / 4))
+    } else {
+        None
+    }
+}
+
+/// Damage-reduction points per piece: wool [1,3,2,1], iron [2,6,5,2], diamond [3,8,6,3].
+pub fn armor_points(tier: u8, kind: u8) -> u8 {
+    let table: [[u8; 4]; 3] = [[1, 3, 2, 1], [2, 6, 5, 2], [3, 8, 6, 3]];
+    table[tier.min(2) as usize][kind.min(3) as usize]
+}
+
+/// Durability per piece: wool [60,80,75,65], iron [165,240,225,195], diamond [363,528,495,429].
+pub fn armor_durability(tier: u8, kind: u8) -> u16 {
+    let table: [[u16; 4]; 3] = [[60, 80, 75, 65], [165, 240, 225, 195], [363, 528, 495, 429]];
+    table[tier.min(2) as usize][kind.min(3) as usize]
+}
 
 /// tool ids: TOOL_ITEM_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
 pub const TOOL_ITEM_BASE: u16 = 110;
@@ -74,7 +105,15 @@ pub struct ItemStack {
 
 impl ItemStack {
     pub fn new(id: u16, count: u8) -> Self {
-        let dur = tool_info(id).map(|(_, tier)| TIER_DURABILITY[tier as usize] as u16).unwrap_or(0);
+        let dur = if let Some((_, tier)) = tool_info(id) {
+            TIER_DURABILITY[tier as usize] as u16
+        } else if let Some((kind, tier)) = armor_info(id) {
+            armor_durability(tier, kind)
+        } else if id == ITEM_BOW {
+            BOW_DURABILITY
+        } else {
+            0
+        };
         Self { id, count, dur }
     }
     pub fn block(b: u8) -> Self {
@@ -122,7 +161,26 @@ pub fn item_props(id: u16) -> ItemProps {
         let rotten = idx == 6;
         return ItemProps { name: names[idx], tile: t::FOOD_BASE + idx as u8, max_stack: 64, tool: None, food: Some((hunger, rotten)) };
     }
+    if let Some((kind, tier)) = armor_info(id) {
+        let name: &'static str = match (tier, kind) {
+            (0, 0) => "WOOL HELMET",
+            (0, 1) => "WOOL CHESTPLATE",
+            (0, 2) => "WOOL LEGGINGS",
+            (0, 3) => "WOOL BOOTS",
+            (1, 0) => "IRON HELMET",
+            (1, 1) => "IRON CHESTPLATE",
+            (1, 2) => "IRON LEGGINGS",
+            (1, 3) => "IRON BOOTS",
+            (_, 0) => "DIAMOND HELMET",
+            (_, 1) => "DIAMOND CHESTPLATE",
+            (_, 2) => "DIAMOND LEGGINGS",
+            _ => "DIAMOND BOOTS",
+        };
+        return ItemProps { name, tile: t::ARMOR_BASE + tier * 4 + kind, max_stack: 1, tool: None, food: None };
+    }
     match id {
+        ITEM_BOW => ItemProps { name: "BOW", tile: t::BOW, max_stack: 1, tool: None, food: None },
+        ITEM_ARROW => ItemProps { name: "ARROW", tile: t::ARROW, max_stack: 64, tool: None, food: None },
         ITEM_STICK => ItemProps { name: "STICK", tile: t::STICK, max_stack: 64, tool: None, food: None },
         ITEM_COAL => ItemProps { name: "COAL", tile: t::COAL, max_stack: 64, tool: None, food: None },
         ITEM_IRON_INGOT => ItemProps { name: "IRON INGOT", tile: t::IRON_INGOT, max_stack: 64, tool: None, food: None },
@@ -272,11 +330,13 @@ pub const HOTBAR_SIZE: usize = 9;
 pub struct Inventory {
     /// slots 0..9 are the hotbar, 9..36 are the main storage
     pub slots: [Option<ItemStack>; INV_SIZE],
+    /// armor slots: 0 helmet, 1 chestplate, 2 leggings, 3 boots
+    pub armor: [Option<ItemStack>; 4],
 }
 
 impl Inventory {
     pub fn new() -> Self {
-        Self { slots: [None; INV_SIZE] }
+        Self { slots: [None; INV_SIZE], armor: [None; 4] }
     }
 
     pub fn count(&self, id: u16) -> u32 {
@@ -380,19 +440,28 @@ impl Inventory {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.slots.iter().all(|s| s.is_none())
+        self.slots.iter().all(|s| s.is_none()) && self.armor.iter().all(|s| s.is_none())
     }
 
     pub fn write(&self, out: &mut Vec<u8>) {
         for s in self.slots.iter() {
             write_stack(out, *s);
         }
+        for s in self.armor.iter() {
+            write_stack(out, *s);
+        }
     }
 
-    pub fn read(r: &mut Cursor) -> Option<Self> {
+    /// Read the 36 inventory slots, plus the 4 armor slots for save version >= 6.
+    pub fn read(r: &mut Cursor, version: u32) -> Option<Self> {
         let mut inv = Inventory::new();
         for s in inv.slots.iter_mut() {
             *s = read_stack(r)?;
+        }
+        if version >= 6 {
+            for s in inv.armor.iter_mut() {
+                *s = read_stack(r)?;
+            }
         }
         Some(inv)
     }
@@ -489,6 +558,25 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["I I", " I "],
             key: key(vec![('I', Item(ITEM_IRON_INGOT))]),
         });
+        // bow: sticks with a string column; arrows: stick over cobble (x4)
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BOW, 1),
+            pattern: &[" ST", "S T", " ST"],
+            key: key(vec![('S', Item(ITEM_STICK)), ('T', Item(ITEM_STRING))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_ARROW, 4),
+            pattern: &["SC"],
+            key: key(vec![('S', Item(ITEM_STICK)), ('C', Item(COBBLE as u16))]),
+        });
+        // armor: 4 pieces per material tier (wool, iron, diamond)
+        for (mat, tier) in [(WOOL_WHITE as u16, 0u8), (ITEM_IRON_INGOT, 1), (ITEM_DIAMOND, 2)] {
+            let mk = || key(vec![('M', Item(mat))]);
+            v.push(Recipe { result: ItemStack::new(armor_item(tier, 0), 1), pattern: &["MMM", "M M"], key: mk() });
+            v.push(Recipe { result: ItemStack::new(armor_item(tier, 1), 1), pattern: &["M M", "MMM", "MMM"], key: mk() });
+            v.push(Recipe { result: ItemStack::new(armor_item(tier, 2), 1), pattern: &["MMM", "M M", "M M"], key: mk() });
+            v.push(Recipe { result: ItemStack::new(armor_item(tier, 3), 1), pattern: &["M M", "M M"], key: mk() });
+        }
         // crafting table (3x3) recipes
         v.push(Recipe { result: ItemStack::new(FURNACE as u16, 1), pattern: &["CCC", "C C", "CCC"], key: key(vec![('C', Item(COBBLE as u16))]) });
         v.push(Recipe {
@@ -1419,6 +1507,67 @@ mod tests {
         assert!(cat.contains(&TNT) && cat.contains(&OBSERVER));
         assert!(!cat.contains(&TNT_ARMED) && !cat.contains(&OBSERVER_ON));
         assert!(break_time(OBSERVER, Some(ItemStack::new(tool_item(0, ToolKind::Pickaxe), 1))).is_some());
+    }
+
+
+    #[test]
+    fn armor_bow_arrow_recipes_props_and_inventory_roundtrip() {
+        // bow recipe: sticks + string column
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        for k in [1usize, 2, 3, 5, 7, 8] {
+            let id = if k == 1 || k == 3 || k == 7 { ITEM_STICK } else { ITEM_STRING };
+            g[k] = Some(ItemStack::new(id, 1));
+        }
+        assert_eq!(recipes()[match_recipe(&g, 3).expect("bow recipe")].result.id, ITEM_BOW);
+        // arrow recipe: stick beside cobble -> 4 arrows
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        g[0] = Some(ItemStack::new(ITEM_STICK, 1));
+        g[1] = Some(ItemStack::new(COBBLE as u16, 1));
+        let r = &recipes()[match_recipe(&g, 2).expect("arrow recipe")].result;
+        assert_eq!((r.id, r.count), (ITEM_ARROW, 4));
+        // armor recipes: wool helmet (MMM / M M), diamond chestplate (M M / MMM / MMM)
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        for k in [0usize, 1, 2, 3, 5] {
+            g[k] = Some(ItemStack::new(WOOL_WHITE as u16, 1));
+        }
+        assert_eq!(recipes()[match_recipe(&g, 3).expect("wool helmet")].result.id, armor_item(0, 0));
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        for k in [0usize, 2, 3, 4, 5, 6, 7, 8] {
+            g[k] = Some(ItemStack::new(ITEM_DIAMOND, 1));
+        }
+        assert_eq!(recipes()[match_recipe(&g, 3).expect("diamond chestplate")].result.id, armor_item(2, 1));
+        // props / durability / tables
+        assert_eq!(item_props(armor_item(1, 2)).name, "IRON LEGGINGS");
+        assert_eq!(item_props(armor_item(2, 0)).max_stack, 1);
+        assert_eq!(item_props(ITEM_BOW).name, "BOW");
+        assert_eq!(item_props(ITEM_BOW).max_stack, 1);
+        assert_eq!(item_props(ITEM_ARROW).name, "ARROW");
+        assert_eq!(item_props(ITEM_ARROW).max_stack, 64);
+        assert_eq!(ItemStack::new(ITEM_BOW, 1).dur, BOW_DURABILITY);
+        assert_eq!(armor_info(armor_item(2, 3)), Some((3, 2)));
+        assert_eq!(armor_info(ITEM_BOW), None);
+        assert_eq!(armor_points(0, 0), 1);
+        assert_eq!(armor_points(1, 1), 6);
+        assert_eq!(armor_points(2, 1), 8);
+        assert_eq!(armor_durability(2, 0), 363);
+
+        // inventory armor survives version-6 serialization; older versions leave armor empty
+        let mut inv = Inventory::new();
+        inv.slots[0] = Some(ItemStack::new(OAK_PLANKS as u16, 7));
+        inv.armor[0] = Some(ItemStack::new(armor_item(2, 0), 1));
+        inv.armor[3] = Some(ItemStack::new(ITEM_BOW, 1));
+        let mut bytes = Vec::new();
+        inv.write(&mut bytes);
+        let mut c = Cursor { data: &bytes, pos: 0 };
+        let back = Inventory::read(&mut c, 6).expect("v6 read");
+        assert_eq!(back.slots[0].map(|s| (s.id, s.count)), Some((OAK_PLANKS as u16, 7)));
+        assert_eq!(back.armor[0].map(|s| s.id), Some(armor_item(2, 0)));
+        assert_eq!(back.armor[3].map(|s| s.id), Some(ITEM_BOW));
+        assert!(back.armor[1].is_none());
+        let mut c = Cursor { data: &bytes, pos: 0 };
+        let old = Inventory::read(&mut c, 5).expect("v5 read");
+        assert_eq!(old.slots[0].map(|s| s.id), Some(OAK_PLANKS as u16));
+        assert!(old.armor.iter().all(|s| s.is_none()), "old saves have no armor section");
     }
 
 }

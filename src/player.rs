@@ -136,6 +136,29 @@ impl Player {
         if amount <= 0.0 || self.mode == GameMode::Creative {
             return;
         }
+        // armor mitigation: 4% per armor point, capped at 80%; every hit wears the pieces
+        let mut points: u32 = 0;
+        for (k, slot) in self.inv.armor.iter().enumerate() {
+            if let Some(st) = slot {
+                if let Some((ak, tier)) = crate::items::armor_info(st.id) {
+                    if ak as usize == k {
+                        points += crate::items::armor_points(tier, ak) as u32;
+                    }
+                }
+            }
+        }
+        let reduction = ((points as f32) * 0.04).min(0.8);
+        let amount = amount * (1.0 - reduction);
+        for slot in self.inv.armor.iter_mut() {
+            if let Some(st) = slot {
+                if st.dur > 0 {
+                    st.dur = st.dur.saturating_sub(1);
+                    if st.dur == 0 {
+                        *slot = None;
+                    }
+                }
+            }
+        }
         self.health = (self.health - amount).max(0.0);
         self.damage_flash = 0.5;
         self.regen_timer = 0.0;
@@ -479,7 +502,7 @@ impl PlayerSave {
             let selected = r.u8()?;
             let mode = GameMode::from_index(r.u8()?);
             let hunger = r.f32()?;
-            let inv = Inventory::read(r)?;
+            let inv = Inventory::read(r, version)?;
             (selected, mode, hunger, inv)
         } else {
             // legacy hotbar: 9 block ids (ignored; old saves start with an empty survival inventory)
@@ -635,4 +658,46 @@ mod tests {
         assert!(p.pos.y < py as f32 - 3.0, "walking player should have fallen below the platform, y={}", p.pos.y);
         assert!(p.pos.z < -1.0, "walking player should have left the platform, z={}", p.pos.z);
     }
+
+    #[test]
+    fn armor_mitigates_damage_and_wears_out() {
+        use crate::items::{armor_item, armor_durability, ARMOR_ITEM_BASE};
+        let mut p = Player::new(Vec3::ZERO);
+        // no armor: full damage
+        p.health = 20.0;
+        p.damage(10.0);
+        assert!((p.health - 10.0).abs() < 1e-4);
+        // full diamond set: 20 points -> 80% reduction
+        p.health = 20.0;
+        for k in 0..4u8 {
+            p.inv.armor[k as usize] = Some(crate::items::ItemStack::new(armor_item(2, k), 1));
+        }
+        let before: Vec<u16> = p.inv.armor.iter().map(|s| s.unwrap().dur).collect();
+        p.damage(10.0);
+        assert!((p.health - 18.0).abs() < 1e-4, "expected 2 damage after 80% armor, hp={}", p.health);
+        for (k, slot) in p.inv.armor.iter().enumerate() {
+            assert_eq!(slot.unwrap().dur, before[k] - 1, "armor wears by 1 per hit");
+        }
+        // partial set: iron chestplate (6 points) = 24%
+        p.inv.armor = [None; 4];
+        p.inv.armor[1] = Some(crate::items::ItemStack::new(armor_item(1, 1), 1));
+        p.health = 20.0;
+        p.damage(10.0);
+        assert!((p.health - (20.0 - 10.0 * 0.76)).abs() < 1e-3, "hp={}", p.health);
+        // breaking: last durability point removes the piece
+        p.health = 20.0;
+        p.inv.armor[1] = Some(crate::items::ItemStack { id: armor_item(1, 1), count: 1, dur: 1 });
+        p.damage(1.0);
+        assert!(p.inv.armor[1].is_none(), "worn-out armor breaks and unequips");
+        // wrong-kind piece in a slot gives no protection
+        p.inv.armor = [None; 4];
+        p.inv.armor[0] = Some(crate::items::ItemStack::new(armor_item(2, 3), 1)); // boots in helmet slot
+        p.health = 20.0;
+        p.damage(10.0);
+        assert!((p.health - 10.0).abs() < 1e-4);
+        // durability defaults
+        assert_eq!(crate::items::ItemStack::new(armor_item(0, 0), 1).dur, armor_durability(0, 0));
+        let _ = ARMOR_ITEM_BASE;
+    }
+
 }

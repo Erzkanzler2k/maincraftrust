@@ -166,6 +166,10 @@ pub mod t {
     pub const TNT_ARMED: u8 = 181;
     pub const OBSERVER: u8 = 182;
     pub const OBSERVER_ON: u8 = 183;
+    pub const BOW: u8 = 184;
+    pub const ARROW: u8 = 185;
+    /// 12 armor tiles: ARMOR_BASE + tier * 4 + kind (helmet, chestplate, leggings, boots)
+    pub const ARMOR_BASE: u8 = 186;
 }
 
 pub type Rgba = [u8; 4];
@@ -1576,6 +1580,66 @@ pub fn build_atlas() -> Vec<u8> {
             }
         }
     }
+    // 184 bow: curved wooden bow with a taut string
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::BOW };
+        p.clear();
+        for i in 0..12 {
+            let x = 4.0 + (i as f32 * 0.24).sin() * 5.0;
+            let y = 2 + i as usize;
+            let xi = x as usize;
+            p.put(xi, y, if i % 3 == 0 { [168, 126, 72, 255] } else { [146, 104, 58, 255] });
+            p.put(xi + 1, y, [110, 78, 42, 255]);
+        }
+        for y in 2..14 {
+            p.put(4, y, [226, 226, 232, 255]);
+        }
+    }
+    // 185 arrow: shaft with a stone tip and fletching
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::ARROW };
+        p.clear();
+        for i in 0..11 {
+            p.put(3 + i, 11 - i, if i % 2 == 0 { [156, 120, 70, 255] } else { [132, 98, 56, 255] });
+        }
+        for (x, y) in [(14usize, 2usize), (14, 1), (13, 1), (14, 0)] {
+            p.put(x, y, [176, 178, 186, 255]);
+        }
+        for (x, y) in [(3usize, 12usize), (2, 13), (4, 13), (3, 13)] {
+            p.put(x, y, [232, 232, 236, 255]);
+        }
+    }
+    // 186..197 armor icons: tier colors (wool, iron, diamond) x helmet/chest/legs/boots
+    let armor_colors: [[u8; 3]; 3] = [[226, 220, 208], [196, 200, 208], [88, 214, 208]];
+    for tier in 0..3usize {
+        for kind in 0..4usize {
+            let tile = t::ARMOR_BASE + (tier * 4 + kind) as u8;
+            let base = armor_colors[tier];
+            let mut p = Painter { buf: &mut buf, tile };
+            p.clear();
+            for y in 0..TILE {
+                for x in 0..TILE {
+                    let inside = match kind {
+                        0 => (3..=12).contains(&x) && (2..=11).contains(&y) && !((6..=9).contains(&x) && y >= 7),
+                        1 => (2..=13).contains(&x) && (3..=13).contains(&y) && !((7..=8).contains(&x) && y < 4),
+                        2 => (4..=11).contains(&x) && (2..=14).contains(&y) && !((7..=8).contains(&x) && y >= 6),
+                        _ => (6..=13).contains(&y) && ((2..=6).contains(&x) || (9..=13).contains(&x)),
+                    };
+                    if inside {
+                        let edge = x == 2 || x == 13 || y == 2 || y == 14 || x == 3 || x == 12;
+                        let c = if edge {
+                            [base[0] / 2 + 40, base[1] / 2 + 40, base[2] / 2 + 40, 255]
+                        } else if tier == 2 && (x + y) % 5 == 0 {
+                            [190, 252, 246, 255]
+                        } else {
+                            [base[0], base[1], base[2], 255]
+                        };
+                        p.put(x, y, c);
+                    }
+                }
+            }
+        }
+    }
     // 32 bookshelf
     {
         let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
@@ -2322,6 +2386,22 @@ mod tests {
         let plate_off = tile_avg(&buf, t::PRESSURE_PLATE_OFF);
         let plate_on = tile_avg(&buf, t::PRESSURE_PLATE_ON);
         assert!(plate_on[0] > plate_off[0], "lit pressure plate should be redder/brighter");
+        // every armor tile must contain at least one solid bright pixel
+        for k in 0..12u8 {
+            let tile = t::ARMOR_BASE + k;
+            let col = tile as usize % COLS;
+            let row = tile as usize / COLS;
+            let mut painted = 0;
+            for y in 0..TILE {
+                for x in 0..TILE {
+                    let i = ((row * TILE + y) * SIZE + col * TILE + x) * 4;
+                    if buf[i + 3] > 200 && buf[i] as u32 + buf[i + 1] as u32 + buf[i + 2] as u32 > 200 {
+                        painted += 1;
+                    }
+                }
+            }
+            assert!(painted > 20, "armor tile {} looks empty ({} pixels)", tile, painted);
+        }
         let tnt = tile_avg(&buf, t::TNT);
         assert!(tnt[0] > tnt[1] * 1.6, "TNT tile should be red: {tnt:?}");
         let obs_on = tile_avg(&buf, t::OBSERVER_ON);

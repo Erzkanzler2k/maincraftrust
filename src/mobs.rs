@@ -483,6 +483,8 @@ pub struct Arrow {
     pub vel: Vec3,
     pub damage: f32,
     pub life: f32,
+    /// player arrows hit mobs/villagers instead of the player
+    pub friendly: bool,
 }
 
 /// Advance arrows: slight gravity, block and player hits (sub-stepped so fast arrows never
@@ -515,7 +517,7 @@ pub fn update_arrows(world: &World, arrows: &mut Vec<Arrow>, player: &mut Player
                 return false;
             }
             let d = a.pos - body_c;
-            if d.x * d.x + d.y * d.y + d.z * d.z < body_r * body_r {
+            if !a.friendly && d.x * d.x + d.y * d.y + d.z * d.z < body_r * body_r {
                 player.damage(a.damage);
                 let kb = Vec3::new(a.vel.x, 0.0, a.vel.z).normalize_or_zero();
                 player.vel += kb * 1.5;
@@ -726,7 +728,7 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                                 m.shoot_timer = 2.0;
                                 let spread = (rng.f32() - 0.5) * 0.06;
                                 let vdir = Vec3::new(target_dir.x + spread, target_dir.y, target_dir.z - spread).normalize_or_zero();
-                                arrows.push(Arrow { pos: eye + vdir * 0.6, vel: vdir * 22.0, damage: 2.5, life: 6.0 });
+                                arrows.push(Arrow { pos: eye + vdir * 0.6, vel: vdir * 22.0, damage: 2.5, life: 6.0, friendly: false });
                                 arrow_shots.push(eye + vdir * 0.6);
                                 m.attack_cooldown = 0.25;
                             }
@@ -1554,6 +1556,26 @@ mod tests {
         }
         assert!(spawned > 0, "expected nether mobs to spawn near the portal pocket");
         assert!(mobs.iter().all(|m| matches!(m.kind, MobKind::Piglin | MobKind::WitherSkeleton)));
+    }
+
+
+    #[test]
+    fn friendly_arrows_skip_the_player() {
+        let (mut w, gy) = flat_arena();
+        let mut player = Player::new(Vec3::new(8.5, gy as f32 + 1.02, 6.5));
+        let hp0 = player.health;
+        // an arrow sitting right inside the player body
+        let mut friendly = vec![Arrow { pos: player.pos + Vec3::new(0.0, 0.9, 0.0), vel: Vec3::ZERO, damage: 5.0, life: 2.0, friendly: true }];
+        let _ = update_arrows(&w, &mut friendly, &mut player, 1.0 / 60.0);
+        assert_eq!(player.health, hp0, "player arrows must not hurt the player");
+        assert_eq!(friendly.len(), 1, "friendly arrow keeps flying");
+        // legacy skeleton arrows still hit the player
+        let mut hostile = vec![Arrow { pos: player.pos + Vec3::new(0.0, 0.9, 0.0), vel: Vec3::ZERO, damage: 2.5, life: 2.0, friendly: false }];
+        let cues = update_arrows(&w, &mut hostile, &mut player, 1.0 / 60.0);
+        assert!(player.health < hp0, "hostile arrow hits the player");
+        assert!(hostile.is_empty());
+        assert!(cues.iter().any(|c| c.player));
+        let _ = &mut w;
     }
 
 }

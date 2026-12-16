@@ -3587,7 +3587,7 @@ impl World {
 
     pub fn encode_save6(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave], other: Option<&World>) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"MCR9");
+        out.extend_from_slice(b"MCRA");
         out.push(self.dimension.index());
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.time.to_le_bytes());
@@ -3711,12 +3711,15 @@ impl World {
         fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
         let mut r = Cursor { data: &data, pos: 0 };
         let magic = r.take(4)?;
-        let is_mcr9 = magic == b"MCR9";
+        let is_mcr10 = magic == b"MCRA";
+        let is_mcr9 = magic == b"MCR9" || is_mcr10;
         let is_mcr8 = magic == b"MCR8" || is_mcr9;
         let is_mcr7 = magic == b"MCR7" || is_mcr8;
         let is_mcr6 = magic == b"MCR6" || is_mcr7;
         let active_dim = if is_mcr6 { Dimension::from_index(r.u8()?) } else { Dimension::Overworld };
-        let version = if is_mcr6 {
+        let version = if is_mcr10 {
+            6
+        } else if is_mcr6 {
             5
         } else if magic == b"MCR5" {
             5
@@ -4940,7 +4943,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save(&path, &ps, &[]).expect("save MCR5");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR9", "save uses MCR9 magic");
+        assert_eq!(&bytes[0..4], b"MCRA", "save uses MCR10 magic (MCRA)");
         let (mut w2, _ps2, _mobs) = World::load(&path).expect("load MCR5");
         assert!(w2.levers_on.contains(&(1, y, 4)), "lever state restored");
         assert!(!w2.redstone_cells.is_empty(), "redstone cells rebuilt from edits");
@@ -5153,7 +5156,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         ow.save_with_nether(&path, &ps, &[], Some(&nether)).expect("save MCR6");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR9");
+        assert_eq!(&bytes[0..4], b"MCRA");
         assert_eq!(bytes[4], 0, "active dimension overworld");
         let (mut w, _p, _m, other) = World::load_full(&path).expect("load MCR6");
         assert_eq!(w.dimension, Dimension::Overworld);
@@ -5371,7 +5374,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save_with_nether(&path, &ps, &[], None).expect("save MCR7");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR9");
+        assert_eq!(&bytes[0..4], b"MCRA");
         let (mut w2, _p2, _m2, _other) = World::load_full(&path).expect("load MCR7");
         w2.ensure_chunk(0, 0);
         let pist = w2.pistons.get(&(2, y, 4)).copied().expect("piston state restored");
@@ -5513,7 +5516,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save_with_nether(&path, &ps, &[], None).expect("save MCR8");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR9");
+        assert_eq!(&bytes[0..4], b"MCRA");
         let (mut w2, _p, _m, _o) = World::load_full(&path).expect("load MCR8");
         assert_eq!(w2.reputation_of((1, -2)), crate::villagers::REP_CAP);
         assert_eq!(w2.reputation_of((3, 4)), -crate::villagers::REP_CAP);
@@ -5613,7 +5616,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save_with_nether(&path, &ps, &[], None).expect("save MCR9");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR9");
+        assert_eq!(&bytes[0..4], b"MCRA");
         let (mut w2, _p, _m, _o) = World::load_full(&path).expect("load MCR9");
         w2.ensure_chunk(0, 0);
         assert_eq!(w2.observers.get(&(4, y, 4)).map(|s| s.dir), Some(5), "observer facing restored");
@@ -5623,6 +5626,31 @@ mod tests {
         w2.tick_redstone(0.0);
         let blasts = w2.tick_tnt(1.6);
         assert_eq!(blasts, vec![(6, y, 4)], "restored TNT still detonates");
+        let _ = std::fs::remove_file(&path);
+    }
+
+
+    #[test]
+    fn mcr10_roundtrip_keeps_equipped_armor() {
+        use crate::items::{armor_item, ItemStack, ITEM_BOW};
+        use crate::player::{Player, PlayerSave};
+        let (mut w, py) = water_arena();
+        let mut p = Player::new(Vec3::new(py as f32, py as f32 + 3.0, 4.5));
+        p.inv.armor[0] = Some(ItemStack::new(armor_item(2, 0), 1));
+        p.inv.armor[1] = Some(ItemStack::new(armor_item(1, 1), 1));
+        p.inv.armor[3] = Some(ItemStack::new(ITEM_BOW, 1));
+        let ps = PlayerSave::from_player(&p);
+        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_armor.mcr", std::process::id()));
+        let path = path_buf.to_str().unwrap().to_string();
+        w.save_with_nether(&path, &ps, &[], None).expect("save MCR10");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], b"MCRA", "armor save uses MCR10 magic (MCRA)");
+        let (_w, ps2, _m, _o) = World::load_full(&path).expect("load MCR10");
+        assert_eq!(ps2.inv.armor[0].map(|s| s.id), Some(armor_item(2, 0)));
+        assert_eq!(ps2.inv.armor[1].map(|s| s.id), Some(armor_item(1, 1)));
+        assert!(ps2.inv.armor[2].is_none());
+        assert_eq!(ps2.inv.armor[3].map(|s| s.id), Some(ITEM_BOW));
+        assert_eq!(ps2.inv.armor[3].map(|s| s.dur), Some(crate::items::BOW_DURABILITY));
         let _ = std::fs::remove_file(&path);
     }
 
