@@ -401,7 +401,7 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
                 _ => (105.0, 55.0, 0.7, 0.35),
             };
             let mut v = sweep(f0, f1, dur, Wave::Saw, 0.04, dec, 0.85, 18.0, 0.08);
-            let mut nz = noise(dur, 900.0, 200.0, 0.04, dec, 0.4, rng);
+            let nz = noise(dur, 900.0, 200.0, 0.04, dec, 0.4, rng);
             synth::lowpass(&mut v, 650.0, SR);
             for (i, n) in nz.iter().enumerate() {
                 if i < v.len() {
@@ -564,7 +564,7 @@ fn render_sfx(ev: Sfx) -> Clip {
             mix_all(&[(0.0, a), (0.08, b), (0.16, c)], 0.38, 0.72)
         }
         Sfx::OpenStation(id) => {
-            let mut base = render_block(id, BlockAction::Place);
+            let base = render_block(id, BlockAction::Place);
             let creak = sweep(180.0, 270.0, 0.22, Wave::Saw, 0.03, 0.12, 0.4, 0.0, 0.0);
             let mut creak = creak;
             synth::lowpass(&mut creak, 900.0, SR);

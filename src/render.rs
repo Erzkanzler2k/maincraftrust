@@ -20,7 +20,7 @@ use crate::noise::Rng;
 use crate::player::{GameMode, Input, Player, PlayerSave, PLAYER_HALF_WIDTH, PLAYER_HEIGHT};
 use crate::stream::{self, WorkerPool};
 use crate::shaders;
-use crate::sound::Sfx;
+use crate::sound::{Sfx, VolumeChannel};
 use crate::world::{World, CHUNK_SIZE, DAY_LENGTH, SAVE_FILE};
 
 pub const RENDER_DISTANCE: i32 = 7;
@@ -285,6 +285,8 @@ pub struct Renderer {
     env_timer: f32,
     underground: bool,
     near_water: bool,
+    pause_sliders: Vec<(f32, f32, f32, f32, VolumeChannel)>,
+    sound_drag: Option<VolumeChannel>,
 }
 
 impl Renderer {
@@ -921,6 +923,8 @@ impl Renderer {
             env_timer: 0.0,
             underground: false,
             near_water: false,
+            pause_sliders: Vec::new(),
+            sound_drag: None,
         };
         // make sure the area around the player has terrain immediately
         let pcx = renderer.player.pos.x.div_euclid(16.0) as i32;
@@ -1901,6 +1905,7 @@ impl Renderer {
 
     pub fn on_exit(&mut self) {
         self.save_game();
+        self.audio.save_settings();
     }
 
     /// Debug helper for MCR_VISIT: find a biome or landmark and place the player in front of it.
@@ -2236,6 +2241,14 @@ impl Renderer {
             if self.loading.is_some() {
                 return;
             }
+            if code == KeyCode::KeyM {
+                let muted = self.audio.toggle_mute();
+                self.audio.save_settings();
+                if !self.in_menu {
+                    self.toast = Some((if muted { "SOUND MUTED" } else { "SOUND ON" }.into(), 1.2));
+                }
+                return;
+            }
             if self.in_menu {
                 if self.in_skin_editor {
                     if code == KeyCode::Escape {
@@ -2364,10 +2377,17 @@ impl Renderer {
             return;
         }
         if !self.playing {
-            // pause menu: only buttons are clickable
-            if pressed && button == MouseButton::Left {
-                if let Some(action) = self.menu_hover {
-                    self.activate_ui(action);
+            // pause menu: buttons and sound sliders are clickable/draggable
+            if button == MouseButton::Left {
+                if pressed {
+                    if let Some(ch) = self.slider_at(self.cursor_pos.0, self.cursor_pos.1) {
+                        self.sound_drag = Some(ch);
+                        self.apply_sound_drag(self.cursor_pos.0, ch);
+                    } else if let Some(action) = self.menu_hover {
+                        self.activate_ui(action);
+                    }
+                } else if self.sound_drag.take().is_some() {
+                    self.audio.save_settings();
                 }
             }
             return;
@@ -2419,6 +2439,9 @@ impl Renderer {
     pub fn on_cursor_moved(&mut self, x: f32, y: f32) {
         // winit reports cursor positions in physical pixels, same units as our UI layout
         self.cursor_pos = (x, y);
+        if let Some(ch) = self.sound_drag {
+            self.apply_sound_drag(x, ch);
+        }
     }
 
     // ---------------- per-frame update ----------------
@@ -3719,7 +3742,7 @@ impl Renderer {
             1.15 * u,
             rgba(0.88, 0.92, 0.97, 0.85),
         );
-        self.hud.text_centered(w * 0.5, h - 28.0 * u, "V0.2  -  ENTER: PLAY  -  N: NEW WORLD", 1.1 * u, rgba(0.70, 0.74, 0.80, 0.80));
+        self.hud.text_centered(w * 0.5, h - 28.0 * u, "V0.2  -  ENTER: PLAY  -  N: NEW WORLD  -  M: MUTE", 1.1 * u, rgba(0.70, 0.74, 0.80, 0.80));
     }
 
     /// Character editor: live 3D preview on the left, colour swatches for skin/hair/shirt/pants/shoes.
@@ -3787,6 +3810,48 @@ impl Renderer {
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, "CLICK A SWATCH TO RECOLOUR THE CHARACTER   -   ESC: BACK", 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
+    /// Draw one volume slider row (label, track, fill, knob, percent) and register its hit rect.
+    fn sound_slider(&mut self, x: f32, y: f32, w: f32, label: &str, ch: VolumeChannel, u: f32) {
+        let row_h = 26.0 * u;
+        let track_h = 8.0 * u;
+        let ty = y + (row_h - track_h) * 0.5;
+        let val = self.audio.settings().get(ch).clamp(0.0, 1.0);
+        let muted = self.audio.settings().muted;
+        let text_col = if muted { rgba(0.65, 0.66, 0.70, 0.9) } else { rgba(0.92, 0.95, 1.0, 0.95) };
+        self.hud.text(x, y + 5.0 * u, label, 1.25 * u, text_col);
+        let tx = x + 96.0 * u;
+        let tw = (w - 96.0 * u - 62.0 * u).max(40.0 * u);
+        self.hud.rect(tx, ty, tw, track_h, rgba(0.0, 0.0, 0.0, 0.55));
+        self.hud.frame(tx, ty, tw, track_h, 1.0 * u, rgba(1.0, 1.0, 1.0, 0.28));
+        let fill = if muted { rgba(0.45, 0.47, 0.50, 0.9) } else { rgba(0.55, 0.80, 0.38, 0.95) };
+        self.hud.rect(tx, ty, tw * val, track_h, fill);
+        let kx = tx + tw * val;
+        let ks = 14.0 * u;
+        let kx0 = (kx - ks * 0.5).clamp(tx - ks * 0.5, tx + tw - ks * 0.5);
+        let ky0 = ty + track_h * 0.5 - ks * 0.5;
+        self.hud.rect(kx0, ky0, ks, ks, rgba(1.0, 1.0, 1.0, 0.96));
+        self.hud.frame(kx0, ky0, ks, ks, 1.0 * u, rgba(0.0, 0.0, 0.0, 0.7));
+        let pct = format!("{}%", (val * 100.0).round() as i32);
+        self.hud.text(tx + tw + 12.0 * u, y + 5.0 * u, &pct, 1.25 * u, text_col);
+        self.pause_sliders.push((tx, y, tw, row_h, ch));
+    }
+
+    fn slider_at(&self, x: f32, y: f32) -> Option<VolumeChannel> {
+        let pad = 10.0;
+        self.pause_sliders
+            .iter()
+            .find(|(sx, sy, sw, sh, _)| x >= *sx - pad && x <= *sx + *sw + pad && y >= *sy && y <= *sy + *sh)
+            .map(|s| s.4)
+    }
+
+    fn apply_sound_drag(&mut self, mx: f32, ch: VolumeChannel) {
+        let Some((sx, _, sw, _, _)) = self.pause_sliders.iter().find(|s| s.4 == ch).copied() else { return };
+        let v = ((mx - sx) / sw.max(1.0)).clamp(0.0, 1.0);
+        if (self.audio.settings().get(ch) - v).abs() > 0.002 {
+            self.audio.set_volume(ch, v);
+        }
+    }
+
     fn build_pause_hud(&mut self, w: f32, h: f32, u: f32) {
         self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.05, 0.55));
         self.draw_logo(w * 0.5, h * 0.14, "PAUSED", 4.6 * u);
@@ -3800,13 +3865,29 @@ impl Renderer {
         self.ui_button(bx, by, bw, bh, "SAVE & QUIT TO MENU", UiAction::SaveToMenu, u, false);
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "QUIT GAME", UiAction::Quit, u, false);
+
+        // sound controls: three draggable sliders (MASTER / SFX / MUSIC) + mute hint
+        let sy = by + bh + 14.0 * u;
+        self.hud.text_centered(w * 0.5, sy, "SOUND  -  PRESS M TO MUTE", 1.15 * u, rgba(0.85, 0.90, 0.97, 0.9));
+        let row_h = 26.0 * u;
+        let mut y = sy + 20.0 * u;
+        self.sound_slider(bx, y, bw, "MASTER", VolumeChannel::Master, u);
+        y += row_h + 2.0 * u;
+        self.sound_slider(bx, y, bw, "SFX", VolumeChannel::Sfx, u);
+        y += row_h + 2.0 * u;
+        self.sound_slider(bx, y, bw, "MUSIC", VolumeChannel::Music, u);
+        y += row_h;
+        if self.audio.settings().muted {
+            self.hud.text_centered(w * 0.5, y + 6.0 * u, "MUTED - PRESS M TO UNMUTE", 1.15 * u, rgba(1.0, 0.55, 0.45, 0.95));
+            y += 16.0 * u;
+        }
         let lines = [
             "WASD MOVE   SPACE JUMP   DOUBLE SPACE / F FLY   SHIFT SNEAK   CTRL SPRINT   C FLY DOWN",
             "LMB BREAK   RMB PLACE   MMB PICK BLOCK   E INVENTORY   1-9 / WHEEL HOTBAR   F3 DEBUG",
-            "ESC RESUME   WORLD IS SAVED AUTOMATICALLY",
+            "ESC RESUME   M MUTE   WORLD IS SAVED AUTOMATICALLY",
         ];
         for (i, line) in lines.iter().enumerate() {
-            self.hud.text_centered(w * 0.5, by + bh + 26.0 * u + i as f32 * 20.0 * u, line, 1.2 * u, rgba(0.86, 0.88, 0.92, 0.95));
+            self.hud.text_centered(w * 0.5, y + 22.0 * u + i as f32 * 20.0 * u, line, 1.15 * u, rgba(0.86, 0.88, 0.92, 0.95));
         }
         self.hud.text_centered(w * 0.5, h - 30.0 * u, "V0.2  -  RUST + WGPU", 1.1 * u, rgba(0.6, 0.62, 0.68, 0.8));
     }
@@ -4158,6 +4239,7 @@ impl Renderer {
         self.menu_buttons.clear();
         self.menu_hover = None;
         self.ui_slots.clear();
+        self.pause_sliders.clear();
         self.ui_hover_label = None;
         self.preview_rect = None;
         if self.loading.is_some() {
