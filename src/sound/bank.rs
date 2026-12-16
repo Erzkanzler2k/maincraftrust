@@ -129,11 +129,13 @@ fn block_voice(id: u8) -> BlockVoice {
     let id = id.min(BLOCK_COUNT as u8 - 1);
     let family = family_of(id);
     // Bijective modular cycles: (semitone, decay, bright, harm) is unique across the registry.
-    let semis = ((id as i32 * 5) % 21 - 10) as f32;
+    // Variations are deliberately narrow (±3 semitones) so every block keeps its material lane:
+    // leaves never climb into the glass range, wool never turns bright, etc.
+    let semis = ((id as i32 * 3) % 7 - 3) as f32;
     let pitch = 2.0f32.powf(semis / 12.0);
     let decay_scale = 1.0 + 0.11 * ((id as u32 * 5) % 13) as f32;
-    let bright = 0.7 + 0.6 * (((id as u32 * 3) % 11) as f32 / 10.0);
-    let harm = ((id as u32 * 9) % 7) as f32 / 6.0;
+    let bright = 0.88 + 0.06 * ((id as u32 * 2) % 5) as f32;
+    let harm = ((id as u32 * 3) % 5) as f32 / 4.0;
     let name = block::def(id).name;
     let seed = hash_name(name).wrapping_mul(0x9E3779B97F4A7C15) ^ (id as u64).wrapping_mul(0xD6E8FEB86659FD93) ^ 0xA5A5_5A5A_1234_5678;
     let mut rng = Rng::new(seed);
@@ -150,27 +152,31 @@ struct Recipe {
     noise_hp: f32,
     decay: f32,
     grain: f32,
+    /// cascade order of the noise low-pass (6 dB/oct per pole)
+    poles: u32,
+    /// envelope attack of each burst in seconds (longer = softer, fewer clicks)
+    attack: f32,
 }
 
 fn recipe(f: Family) -> Recipe {
     match f {
-        Family::Stone => Recipe { base_hz: 235.0, tone: 0.55, noise: 0.9, noise_lp: 2600.0, noise_hp: 300.0, decay: 0.09, grain: 0.42 },
-        Family::Wood => Recipe { base_hz: 165.0, tone: 0.75, noise: 0.7, noise_lp: 1500.0, noise_hp: 120.0, decay: 0.12, grain: 0.5 },
-        Family::Earth => Recipe { base_hz: 95.0, tone: 0.25, noise: 1.0, noise_lp: 900.0, noise_hp: 0.0, decay: 0.08, grain: 0.45 },
-        Family::Sand => Recipe { base_hz: 130.0, tone: 0.15, noise: 1.0, noise_lp: 2400.0, noise_hp: 500.0, decay: 0.10, grain: 0.55 },
-        Family::Gravel => Recipe { base_hz: 150.0, tone: 0.25, noise: 1.0, noise_lp: 1900.0, noise_hp: 250.0, decay: 0.08, grain: 0.35 },
-        Family::Snow => Recipe { base_hz: 115.0, tone: 0.15, noise: 1.0, noise_lp: 1300.0, noise_hp: 0.0, decay: 0.10, grain: 0.5 },
-        Family::Leaves => Recipe { base_hz: 1900.0, tone: 0.05, noise: 1.0, noise_lp: 3800.0, noise_hp: 900.0, decay: 0.11, grain: 0.3 },
-        Family::Plant => Recipe { base_hz: 1500.0, tone: 0.05, noise: 1.0, noise_lp: 3000.0, noise_hp: 700.0, decay: 0.07, grain: 0.5 },
-        Family::Glass => Recipe { base_hz: 2900.0, tone: 0.85, noise: 0.6, noise_lp: 6000.0, noise_hp: 2200.0, decay: 0.22, grain: 0.3 },
-        Family::Ice => Recipe { base_hz: 2100.0, tone: 0.65, noise: 0.7, noise_lp: 4500.0, noise_hp: 1500.0, decay: 0.18, grain: 0.35 },
-        Family::Wool => Recipe { base_hz: 72.0, tone: 0.3, noise: 0.9, noise_lp: 420.0, noise_hp: 0.0, decay: 0.07, grain: 0.5 },
-        Family::Metal => Recipe { base_hz: 640.0, tone: 1.0, noise: 0.3, noise_lp: 5000.0, noise_hp: 1800.0, decay: 0.30, grain: 0.4 },
-        Family::Obsidian => Recipe { base_hz: 190.0, tone: 0.7, noise: 0.8, noise_lp: 1800.0, noise_hp: 150.0, decay: 0.13, grain: 0.4 },
-        Family::Brick => Recipe { base_hz: 305.0, tone: 0.5, noise: 0.9, noise_lp: 2300.0, noise_hp: 350.0, decay: 0.09, grain: 0.4 },
-        Family::Terracotta => Recipe { base_hz: 265.0, tone: 0.6, noise: 0.8, noise_lp: 2000.0, noise_hp: 250.0, decay: 0.08, grain: 0.4 },
-        Family::Bookshelf => Recipe { base_hz: 140.0, tone: 0.6, noise: 0.8, noise_lp: 1300.0, noise_hp: 200.0, decay: 0.11, grain: 0.45 },
-        Family::Liquid => Recipe { base_hz: 300.0, tone: 0.05, noise: 1.0, noise_lp: 1500.0, noise_hp: 200.0, decay: 0.16, grain: 0.8 },
+        Family::Stone => Recipe { base_hz: 235.0, tone: 0.55, noise: 0.9, noise_lp: 1100.0, noise_hp: 200.0, decay: 0.085, grain: 0.42, poles: 2, attack: 0.002 },
+        Family::Wood => Recipe { base_hz: 165.0, tone: 0.75, noise: 0.7, noise_lp: 800.0, noise_hp: 80.0, decay: 0.11, grain: 0.5, poles: 2, attack: 0.002 },
+        Family::Earth => Recipe { base_hz: 85.0, tone: 0.35, noise: 1.0, noise_lp: 500.0, noise_hp: 0.0, decay: 0.07, grain: 0.45, poles: 3, attack: 0.005 },
+        Family::Sand => Recipe { base_hz: 0.0, tone: 0.0, noise: 1.0, noise_lp: 1400.0, noise_hp: 200.0, decay: 0.11, grain: 0.55, poles: 3, attack: 0.006 },
+        Family::Gravel => Recipe { base_hz: 0.0, tone: 0.0, noise: 1.0, noise_lp: 1100.0, noise_hp: 120.0, decay: 0.08, grain: 0.35, poles: 3, attack: 0.004 },
+        Family::Snow => Recipe { base_hz: 0.0, tone: 0.0, noise: 1.0, noise_lp: 600.0, noise_hp: 0.0, decay: 0.10, grain: 0.5, poles: 3, attack: 0.006 },
+        Family::Leaves => Recipe { base_hz: 0.0, tone: 0.0, noise: 1.0, noise_lp: 1400.0, noise_hp: 250.0, decay: 0.13, grain: 0.35, poles: 3, attack: 0.006 },
+        Family::Plant => Recipe { base_hz: 0.0, tone: 0.0, noise: 1.0, noise_lp: 1500.0, noise_hp: 400.0, decay: 0.06, grain: 0.5, poles: 3, attack: 0.004 },
+        Family::Glass => Recipe { base_hz: 3200.0, tone: 0.95, noise: 0.6, noise_lp: 3800.0, noise_hp: 2000.0, decay: 0.16, grain: 0.3, poles: 2, attack: 0.001 },
+        Family::Ice => Recipe { base_hz: 1500.0, tone: 0.7, noise: 0.7, noise_lp: 2200.0, noise_hp: 900.0, decay: 0.13, grain: 0.35, poles: 2, attack: 0.0015 },
+        Family::Wool => Recipe { base_hz: 0.0, tone: 0.0, noise: 1.0, noise_lp: 320.0, noise_hp: 0.0, decay: 0.06, grain: 0.5, poles: 3, attack: 0.005 },
+        Family::Metal => Recipe { base_hz: 620.0, tone: 1.0, noise: 0.3, noise_lp: 2800.0, noise_hp: 1000.0, decay: 0.30, grain: 0.4, poles: 2, attack: 0.0015 },
+        Family::Obsidian => Recipe { base_hz: 185.0, tone: 0.65, noise: 0.8, noise_lp: 950.0, noise_hp: 100.0, decay: 0.12, grain: 0.4, poles: 2, attack: 0.002 },
+        Family::Brick => Recipe { base_hz: 300.0, tone: 0.5, noise: 0.9, noise_lp: 1100.0, noise_hp: 250.0, decay: 0.085, grain: 0.4, poles: 2, attack: 0.002 },
+        Family::Terracotta => Recipe { base_hz: 260.0, tone: 0.55, noise: 0.8, noise_lp: 1000.0, noise_hp: 180.0, decay: 0.08, grain: 0.4, poles: 2, attack: 0.002 },
+        Family::Bookshelf => Recipe { base_hz: 140.0, tone: 0.55, noise: 0.8, noise_lp: 800.0, noise_hp: 100.0, decay: 0.10, grain: 0.45, poles: 2, attack: 0.002 },
+        Family::Liquid => Recipe { base_hz: 0.0, tone: 0.0, noise: 1.0, noise_lp: 1000.0, noise_hp: 150.0, decay: 0.15, grain: 0.7, poles: 3, attack: 0.006 },
     }
 }
 
@@ -242,19 +248,23 @@ fn render_block(id: u8, action: BlockAction) -> Vec<f32> {
         let g_amp = if bursts > 1 { 1.0 - 0.5 * (b as f32 / bursts as f32) } else { 1.0 };
         let start = (t0 * SR as f32) as usize;
         // noise layer
-        let lp = f.noise_lp * v.pitch * v.bright * (0.8 + 0.4 * v.rough);
+        let lp = f.noise_lp * v.pitch * v.bright * (0.85 + 0.3 * v.rough);
         let mut nz: Vec<f32> = (0..bn).map(|_| rng.range(-1.0, 1.0)).collect();
-        synth::lowpass(&mut nz, lp, SR);
-        synth::lowpass(&mut nz, lp * 1.6, SR);
+        for _ in 0..f.poles {
+            synth::lowpass(&mut nz, lp, SR);
+        }
         if f.noise_hp > 0.0 {
-            synth::highpass(&mut nz, f.noise_hp * (0.85 + 0.3 * v.rough), SR);
+            let hp = f.noise_hp * (0.9 + 0.2 * v.rough);
+            synth::highpass(&mut nz, hp, SR);
+            synth::highpass(&mut nz, hp, SR);
         }
         let nz_decay = blen * 0.35;
         let nz_gain = f.noise * g_amp * level * 0.65;
         for i in 0..bn {
             let t = i as f32 / SR as f32;
-            nz[i] *= synth::env_ad(t, 0.002, nz_decay) * nz_gain;
+            nz[i] *= synth::env_ad(t, f.attack, nz_decay) * nz_gain;
         }
+        fade_out(&mut nz, 0.004);
         add_at(&mut out, start, &nz, 1.0);
         // tonal layer
         if f.tone > 0.0 {
@@ -951,6 +961,8 @@ mod tests {
             + (a[4] - b[4]).abs() * 4.0
     }
 
+
+
     #[test]
     fn block_voice_parameters_are_unique_for_every_block() {
         use std::collections::HashSet;
@@ -1024,6 +1036,144 @@ mod tests {
                 );
             }
         }
+    }
+
+
+
+    /// Spectral centroid (Hz) and tonality (largest single bin share of total energy) using a
+    /// Hann-windowed DFT over a few frames of the clip.
+    pub(super) fn spectral_metrics(s: &[f32]) -> (f32, f32) {
+        let win = 256usize;
+        let bins = 64usize;
+        let frames = s.len() / win;
+        if frames == 0 {
+            return (0.0, 0.0);
+        }
+        let pick = frames.min(5);
+        let mut hann = vec![0.0f64; win];
+        for (i, h) in hann.iter_mut().enumerate() {
+            *h = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / win as f64).cos();
+        }
+        let mut spec = vec![0.0f64; bins];
+        for f in 0..pick {
+            let start = if pick == 1 { 0 } else { (f * (frames - 1) / (pick - 1)) * win };
+            let seg = &s[start..start + win];
+            for k in 1..bins {
+                let w = std::f64::consts::TAU * k as f64 / win as f64;
+                let mut re = 0.0f64;
+                let mut im = 0.0f64;
+                for (i, &x) in seg.iter().enumerate() {
+                    let a = w * i as f64;
+                    re += x as f64 * hann[i] * a.cos();
+                    im -= x as f64 * hann[i] * a.sin();
+                }
+                spec[k] += re * re + im * im;
+            }
+        }
+        let total: f64 = spec.iter().sum();
+        if total <= 1e-12 {
+            return (0.0, 0.0);
+        }
+        let mut num = 0.0f64;
+        let mut max = 0.0f64;
+        for k in 1..bins {
+            let hz = k as f64 * SR as f64 / win as f64;
+            num += hz * spec[k];
+            if spec[k] > max {
+                max = spec[k];
+            }
+        }
+        ((num / total) as f32, (max / total) as f32)
+    }
+
+    /// Energy ratio above 2.5 kHz after a steep 3-pole high-pass (tinkle detector).
+    fn high_band(s: &[f32]) -> f32 {
+        let mut v = s.to_vec();
+        for _ in 0..3 {
+            synth::highpass(&mut v, 2500.0, SR);
+        }
+        rms(&v) / rms(s).max(1e-9)
+    }
+
+    /// Every block type must sound like its material for every action: leaves/plants rustle
+    /// (mid-band noise, no ring), glass/ice ping high, stone/wood knock low, wool/earth/snow are
+    /// soft thuds, sand/gravel hiss. A leaf clip may never read as glass.
+    #[test]
+    fn material_timbres_stay_in_their_acoustic_lane() {
+        let mut bank = Bank::new();
+        let mut leaf_hi_max = 0.0f32;
+        let mut leaf_centroid_max = 0.0f32;
+        let mut glass_hi_min = f32::MAX;
+        let mut ice_hi_min = f32::MAX;
+        for id in 1..BLOCK_COUNT as u8 {
+            if block::is_liquid(id) {
+                continue;
+            }
+            let v = block_voice(id);
+            for ev in [Sfx::BlockBreak(id), Sfx::BlockPlace(id), Sfx::MiningHit(id)] {
+                let c = bank.sfx(ev);
+                let (centroid, _tonality) = spectral_metrics(&c.data);
+                let hi = high_band(&c.data);
+                let name = block::def(id).name;
+                match v.family {
+                    Family::Leaves | Family::Plant => {
+                        assert!(
+                            (600.0..=1900.0).contains(&centroid),
+                            "{} ({:?}) should rustle in the mids, centroid {:.0} Hz",
+                            name, ev, centroid
+                        );
+                        assert!(
+                            hi < 0.15,
+                            "{} ({:?}) sounds glassy/glassy-bright: {:.2} of energy above 2.5 kHz",
+                            name, ev, hi
+                        );
+                        leaf_hi_max = leaf_hi_max.max(hi);
+                        leaf_centroid_max = leaf_centroid_max.max(centroid);
+                    }
+                    Family::Glass => {
+                        assert!(centroid > 2800.0, "glass ({:?}) should ping high, centroid {:.0} Hz", ev, centroid);
+                        assert!(hi > 0.27, "glass ({:?}) must be bright, {:.2} above 2.5 kHz", ev, hi);
+                        glass_hi_min = glass_hi_min.min(hi);
+                    }
+                    Family::Ice => {
+                        assert!((1700.0..=3000.0).contains(&centroid), "ice ({:?}) should be crisp below glass, centroid {:.0} Hz", ev, centroid);
+                        assert!((0.17..=0.28).contains(&hi), "ice ({:?}) should sit between leaves and glass, {:.2} above 2.5 kHz", ev, hi);
+                        ice_hi_min = ice_hi_min.min(hi);
+                    }
+                    Family::Stone | Family::Wood | Family::Brick | Family::Terracotta | Family::Bookshelf | Family::Obsidian => {
+                        assert!(centroid < 900.0, "{} ({:?}) should knock low, centroid {:.0} Hz", name, ev, centroid);
+                        assert!(hi < 0.10, "{} ({:?}) should be a dull knock, {:.2} above 2.5 kHz", name, ev, hi);
+                    }
+                    Family::Earth | Family::Snow | Family::Wool => {
+                        assert!(centroid < 500.0, "{} ({:?}) should be a soft thud, centroid {:.0} Hz", name, ev, centroid);
+                        assert!(hi < 0.05, "{} ({:?}) should be muffled, {:.2} above 2.5 kHz", name, ev, hi);
+                    }
+                    Family::Sand | Family::Gravel => {
+                        assert!((400.0..=1100.0).contains(&centroid), "{} ({:?}) should hiss softly, centroid {:.0} Hz", name, ev, centroid);
+                        assert!(hi < 0.12, "{} ({:?}) should not ring, {:.2} above 2.5 kHz", name, ev, hi);
+                    }
+                    Family::Metal => {
+                        assert!((600.0..=1200.0).contains(&centroid), "gold ({:?}) should ring in the low-mids, centroid {:.0} Hz", ev, centroid);
+                        assert!(hi < 0.10, "gold ({:?}) ring is dull, {:.2} above 2.5 kHz", ev, hi);
+                    }
+                    Family::Liquid => {}
+                }
+            }
+        }
+        assert!(leaf_hi_max > 0.0 && glass_hi_min < f32::MAX && ice_hi_min < f32::MAX);
+        assert!(
+            glass_hi_min > leaf_hi_max + 0.15,
+            "glass brightness ({:.2}) must clearly beat the brightest leaf/plant ({:.2})",
+            glass_hi_min,
+            leaf_hi_max
+        );
+        assert!(
+            ice_hi_min > leaf_hi_max + 0.05,
+            "ice ({:.2}) must stay brighter than leaves/plants ({:.2})",
+            ice_hi_min,
+            leaf_hi_max
+        );
+        assert!(leaf_centroid_max < 1900.0);
     }
 
     #[test]

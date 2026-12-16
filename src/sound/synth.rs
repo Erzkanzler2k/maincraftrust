@@ -71,14 +71,18 @@ pub fn lowpass(samples: &mut [f32], cutoff_hz: f32, sr: u32) {
     }
 }
 
-/// One-pole high-pass in place.
+/// One-pole high-pass in place (true DC blocker: unity gain well above the cutoff).
 pub fn highpass(samples: &mut [f32], cutoff_hz: f32, sr: u32) {
-    let a = coeff(cutoff_hz, sr);
+    let fc = cutoff_hz.clamp(5.0, sr as f32 * 0.45);
+    let rc = 1.0 / (std::f32::consts::TAU * fc);
+    let dt = 1.0 / sr as f32;
+    let alpha = rc / (rc + dt);
     let mut y = 0.0f32;
     let mut px = 0.0f32;
     for x in samples.iter_mut() {
-        y = a * (y + *x - px);
-        px = *x;
+        let cur = *x;
+        y = alpha * (y + cur - px);
+        px = cur;
         *x = y;
     }
 }
@@ -190,7 +194,12 @@ mod tests {
         assert!(rms(&hp_low) < low_ref * 0.2);
         let mut hp_high = tone(8000.0);
         highpass(&mut hp_high, 4000.0, SR);
-        assert!(rms(&hp_high) > high_ref * 0.5);
+        assert!(rms(&hp_high) > high_ref * 0.6);
+        // a 1 kHz tone is barely touched by a 400 Hz high-pass (unity passband gain)
+        let mut mid = tone(1000.0);
+        let mid_ref = rms(&mid);
+        highpass(&mut mid, 400.0, SR);
+        assert!(rms(&mid) > mid_ref * 0.85, "high-pass ate its passband: {:.2} of {:.2}", rms(&mid), mid_ref);
     }
 
     #[test]
