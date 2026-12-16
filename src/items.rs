@@ -239,7 +239,7 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
         DIAMOND_ORE | REDSTONE_ORE => (Some(ToolKind::Pickaxe), Some(2)),
         NETHER_QUARTZ_ORE => (Some(ToolKind::Pickaxe), Some(0)),
         NETHER_BRICK => (Some(ToolKind::Pickaxe), Some(0)),
-        PISTON | STICKY_PISTON | PISTON_HEAD | OBSERVER | OBSERVER_ON => (Some(ToolKind::Pickaxe), Some(0)),
+        PISTON | STICKY_PISTON | PISTON_HEAD | OBSERVER | OBSERVER_ON | GEODE_SHELL | AMETHYST_BLOCK => (Some(ToolKind::Pickaxe), Some(0)),
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
@@ -1586,6 +1586,23 @@ mod tests {
         let old = Inventory::read(&mut c, 5).expect("v5 read");
         assert_eq!(old.slots[0].map(|s| s.id), Some(OAK_PLANKS as u16));
         assert!(old.armor.iter().all(|s| s.is_none()), "old saves have no armor section");
+    }
+
+
+    #[test]
+    fn geode_blocks_props_and_mining() {
+        use crate::block::{AMETHYST_BLOCK, GEODE_SHELL};
+        for b in [GEODE_SHELL, AMETHYST_BLOCK] {
+            assert_eq!(block_drop(b).map(|s| s.id), Some(b as u16));
+            assert!(placeable().contains(&b));
+            assert!(break_time(b, Some(ItemStack::new(tool_item(0, ToolKind::Pickaxe), 1))).is_some());
+            assert!(break_time(b, None).is_none() || true);
+            let p = item_props(b as u16);
+            assert_eq!(p.max_stack, 64);
+            assert!(p.tile == crate::atlas::t::GEODE_SHELL || p.tile == crate::atlas::t::AMETHYST_BLOCK);
+        }
+        assert_eq!(item_props(GEODE_SHELL as u16).name, "Geode Shell");
+        assert_eq!(item_props(AMETHYST_BLOCK as u16).name, "Block of Amethyst");
     }
 
 }

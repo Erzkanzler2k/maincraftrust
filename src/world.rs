@@ -20,6 +20,9 @@ pub const REGION: i32 = 160; // landmark placement region size
 pub const SWAMP_HUT_CELL: i32 = 80;
 pub const MANSION_CELL: i32 = 256;
 pub const RUIN_CELL: i32 = 64;
+pub const GEODE_CELL: i32 = 48;
+pub const SHAFT_CELL: i32 = 96;
+pub const LAVA_FALL_CELL: i32 = 40;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -566,7 +569,9 @@ impl World {
                         // large caverns: broad 3D blobs that open into rooms 12-25 blocks across
                         let cav = perlin3(fx * 0.028, fy * 0.052, fz * 0.028, s.wrapping_add(505))
                             + perlin3(fx * 0.061, fy * 0.11, fz * 0.061, s.wrapping_add(506)) * 0.35;
-                        if n1 > 0.36 || n2 > 0.5 || cav > 0.52 {
+                        // rare huge connected chambers: extra low-frequency 3D noise
+                        let mega = perlin3(fx * 0.0085, fy * 0.021, fz * 0.0085, s.wrapping_add(606));
+                        if n1 > 0.36 || n2 > 0.5 || cav > 0.52 || mega > 0.60 {
                             let i = chunk_idx(lx, y as usize, lz);
                             if blocks[i] != BEDROCK {
                                 blocks[i] = AIR;
@@ -640,6 +645,11 @@ impl World {
         }
 
         // ---- cave dressing: spikes, mushrooms, moss, rubble and tiny puddles ----
+        // ---- richer caves: crystal geodes, vertical ore shafts, underground lakes, lava falls ----
+        self.place_geodes(blocks, cx, cz, x0, z0, s);
+        self.place_vertical_shafts(blocks, cx, cz, x0, z0, s);
+        self.place_underground_lakes(blocks, cx, cz, x0, z0, s);
+        self.place_lava_falls(blocks, cx, cz, x0, z0, s);
         self.place_cave_decor(blocks, cx, cz, x0, z0, &cols, s);
 
         // ---- underground structures: dungeons and abandoned mineshafts ----
@@ -1275,6 +1285,242 @@ impl World {
             } else if x.rem_euclid(2) == 0 {
                 st(blocks, wx + x, fy + 1, wz - 2, NETHER_BRICK, false);
                 st(blocks, wx + x, fy + 1, wz + 2, NETHER_BRICK, false);
+            }
+        }
+    }
+
+    /// Deterministic crystal geode site for cell (gx, gz) of the 48-block grid.
+    pub fn geode_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32, f32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(5000));
+        if (hv >> 8) % 2 != 0 {
+            return None;
+        }
+        let wx = gx * GEODE_CELL + 8 + (hv % 32) as i32;
+        let wz = gz * GEODE_CELL + 8 + ((hv >> 4) % 32) as i32;
+        let col = self.column_info(wx, wz);
+        if col.height < 18 || matches!(col.biome, Biome::Ocean | Biome::Beach) {
+            return None;
+        }
+        let cy = (8 + ((hv >> 12) % 29) as i32).min(col.height - 9).max(8);
+        let r = 4.0 + ((hv >> 20) % 3) as f32;
+        Some((wx, wz, cy, r))
+    }
+
+    fn place_geodes(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32, s: u32) {
+        let _ = (cx, cz, s);
+        let gx0 = (x0 - 8).div_euclid(GEODE_CELL);
+        let gx1 = (x0 + CHUNK_SIZE as i32 + 8).div_euclid(GEODE_CELL);
+        let gz0 = (z0 - 8).div_euclid(GEODE_CELL);
+        let gz1 = (z0 + CHUNK_SIZE as i32 + 8).div_euclid(GEODE_CELL);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                let Some((wx, wz, cy, r)) = self.geode_site(gx, gz) else { continue };
+                let rr = (r + 1.0).ceil() as i32;
+                let x_start = (wx - rr).max(x0);
+                let x_end = (wx + rr).min(x0 + CHUNK_SIZE as i32 - 1);
+                let z_start = (wz - rr).max(z0);
+                let z_end = (wz + rr).min(z0 + CHUNK_SIZE as i32 - 1);
+                for y in (cy - rr).max(1)..=(cy + rr).min(124) {
+                    for bz in z_start..=z_end {
+                        for bx in x_start..=x_end {
+                            let dx = (bx - wx) as f32;
+                            let dy = (y - cy) as f32;
+                            let dz = (bz - wz) as f32;
+                            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+                            if d > r + 0.45 {
+                                continue;
+                            }
+                            let lx = (bx - x0) as usize;
+                            let lz = (bz - z0) as usize;
+                            let i = chunk_idx(lx, y as usize, lz);
+                            if blocks[i] != STONE {
+                                continue;
+                            }
+                            blocks[i] = if d >= r - 0.7 {
+                                GEODE_SHELL
+                            } else if d >= r - 2.1 {
+                                AMETHYST_BLOCK
+                            } else {
+                                AIR
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Deterministic vertical ore shaft site for cell (gx, gz) of the 96-block grid.
+    pub fn shaft_site(&self, gx: i32, gz: i32) -> Option<(i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(5100));
+        if (hv >> 8) % 10 >= 4 {
+            return None;
+        }
+        let wx = gx * SHAFT_CELL + 12 + (hv % 72) as i32;
+        let wz = gz * SHAFT_CELL + 12 + ((hv >> 4) % 72) as i32;
+        let c = self.column_info(wx, wz);
+        if c.height <= SEA_LEVEL + 6 || c.height > WORLD_HEIGHT as i32 - 8 || matches!(c.biome, Biome::Ocean | Biome::Beach) {
+            return None;
+        }
+        Some((wx, wz))
+    }
+
+    fn place_vertical_shafts(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32, s: u32) {
+        let _ = (cx, cz);
+        let gx0 = (x0 - 2).div_euclid(SHAFT_CELL);
+        let gx1 = (x0 + CHUNK_SIZE as i32 + 2).div_euclid(SHAFT_CELL);
+        let gz0 = (z0 - 2).div_euclid(SHAFT_CELL);
+        let gz1 = (z0 + CHUNK_SIZE as i32 + 2).div_euclid(SHAFT_CELL);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                let Some((wx, wz)) = self.shaft_site(gx, gz) else { continue };
+                let col = self.column_info(wx, wz);
+                let top = col.height - 3;
+                let bottom = 12i32;
+                if top <= bottom + 4 {
+                    continue;
+                }
+                for y in bottom..=top {
+                    for dz in -1..=1i32 {
+                        for dx in -1..=1i32 {
+                            let bx = wx + dx;
+                            let bz = wz + dz;
+                            if bx < x0 || bx >= x0 + CHUNK_SIZE as i32 || bz < z0 || bz >= z0 + CHUNK_SIZE as i32 {
+                                continue;
+                            }
+                            let i = chunk_idx((bx - x0) as usize, y as usize, (bz - z0) as usize);
+                            let cur = blocks[i];
+                            if cur == BEDROCK || is_liquid(cur) || cur == AIR {
+                                continue;
+                            }
+                            if matches!(
+                                cur,
+                                STONE | DIRT | GRAVEL | SAND | SANDSTONE | PODZOL | GRASS | MUD | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | REDSTONE_ORE
+                            ) {
+                                blocks[i] = AIR;
+                            }
+                        }
+                    }
+                    // ore specks on the ring surrounding the tube, weighted by depth
+                    for dz in -2..=2i32 {
+                        for dx in -2..=2i32 {
+                            if dx.abs() != 2 && dz.abs() != 2 {
+                                continue;
+                            }
+                            let bx = wx + dx;
+                            let bz = wz + dz;
+                            if bx < x0 || bx >= x0 + CHUNK_SIZE as i32 || bz < z0 || bz >= z0 + CHUNK_SIZE as i32 {
+                                continue;
+                            }
+                            let h = hash3(bx, y, bz, s.wrapping_add(5300));
+                            if h % 100 >= 14 {
+                                continue;
+                            }
+                            let ore = if y <= 16 && h % 29 == 0 {
+                                DIAMOND_ORE
+                            } else if y <= 26 && h % 11 < 3 {
+                                GOLD_ORE
+                            } else if y <= 46 && h % 3 == 0 {
+                                IRON_ORE
+                            } else if h % 2 == 0 {
+                                COAL_ORE
+                            } else {
+                                0
+                            };
+                            if ore == 0 {
+                                continue;
+                            }
+                            let i = chunk_idx((bx - x0) as usize, y as usize, (bz - z0) as usize);
+                            if blocks[i] == STONE {
+                                blocks[i] = ore;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn place_underground_lakes(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32, s: u32) {
+        let _ = (cx, cz);
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let wx = x0 + lx as i32;
+                let wz = z0 + lz as i32;
+                let col = self.column_info(wx, wz);
+                if col.height <= SEA_LEVEL + 4 || matches!(col.biome, Biome::Ocean | Biome::Beach) {
+                    continue;
+                }
+                let ln = perlin2(wx as f32 * 0.032, wz as f32 * 0.032, s.wrapping_add(5200))
+                    + perlin2(wx as f32 * 0.09, wz as f32 * 0.09, s.wrapping_add(5201)) * 0.35;
+                if ln <= 0.55 {
+                    continue;
+                }
+                let wl = 10 + (hash2(wx, wz, s.wrapping_add(5202)) % 5) as i32;
+                for y in 6..=wl {
+                    let i = chunk_idx(lx, y as usize, lz);
+                    if blocks[i] == AIR {
+                        blocks[i] = WATER;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Deterministic lava fall site for cell (gx, gz) of the 40-block grid.
+    pub fn lava_fall_site(&self, gx: i32, gz: i32) -> Option<(i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(5400));
+        if (hv >> 8) % 4 != 0 {
+            return None;
+        }
+        let wx = gx * LAVA_FALL_CELL + 6 + (hv % 28) as i32;
+        let wz = gz * LAVA_FALL_CELL + 6 + ((hv >> 4) % 28) as i32;
+        let c = self.column_info(wx, wz);
+        if c.height <= SEA_LEVEL + 6 || matches!(c.biome, Biome::Ocean | Biome::Beach) {
+            return None;
+        }
+        Some((wx, wz))
+    }
+
+    fn place_lava_falls(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32, s: u32) {
+        let _ = (cx, cz, s);
+        let gx0 = x0.div_euclid(LAVA_FALL_CELL);
+        let gx1 = (x0 + CHUNK_SIZE as i32 - 1).div_euclid(LAVA_FALL_CELL);
+        let gz0 = z0.div_euclid(LAVA_FALL_CELL);
+        let gz1 = (z0 + CHUNK_SIZE as i32 - 1).div_euclid(LAVA_FALL_CELL);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                let Some((wx, wz)) = self.lava_fall_site(gx, gz) else { continue };
+                if wx < x0 || wx >= x0 + CHUNK_SIZE as i32 || wz < z0 || wz >= z0 + CHUNK_SIZE as i32 {
+                    continue;
+                }
+                let col = self.column_info(wx, wz);
+                let lx = (wx - x0) as usize;
+                let lz = (wz - z0) as usize;
+                let top_scan = (col.height - 6).clamp(20, 60);
+                let mut start: Option<i32> = None;
+                for y in (12..=top_scan).rev() {
+                    let i = chunk_idx(lx, y as usize, lz);
+                    let above = chunk_idx(lx, (y + 1) as usize, lz);
+                    if blocks[i] == AIR && is_solid(blocks[above]) && !is_liquid(blocks[above]) {
+                        start = Some(y);
+                        break;
+                    }
+                }
+                let Some(y0) = start else { continue };
+                let mut placed = 0;
+                for y in (7..=y0).rev() {
+                    let i = chunk_idx(lx, y as usize, lz);
+                    if blocks[i] == AIR {
+                        blocks[i] = if y == y0 { LAVA } else { LAVA_FALLING };
+                        placed += 1;
+                    } else if placed > 0 {
+                        break;
+                    }
+                    if placed > 22 {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -6602,6 +6848,148 @@ mod tests {
         let lcol = lw.column_info(lx, lz);
         assert!(lcol.height < SEA_LEVEL, "lake bed below sea level: {}", lcol.height);
         assert_eq!(lw.get_block(lx, SEA_LEVEL, lz), WATER, "lake holds water at sea level");
+    }
+
+
+    #[test]
+    fn richer_caves_geodes_shafts_lakes_and_lava_falls() {
+        // --- crystal geode ---
+        let mut geode = None;
+        'g: for seed in [42u32, 1, 777, 20261214, 31337] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.geode_site(gx, gz) {
+                        geode = Some((seed, site));
+                        break 'g;
+                    }
+                }
+            }
+        }
+        let (seed, (gx, gz, cy, r)) = geode.expect("no geode site found");
+        let mut gw = World::new(seed);
+        let (cx, cz) = (gx >> 4, gz >> 4);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                gw.ensure_chunk(cx + dx, cz + dz);
+            }
+        }
+        let mut shell = 0;
+        let mut amethyst = 0;
+        for y in (cy - 7)..=(cy + 7) {
+            for z in (gz - 7)..=(gz + 7) {
+                for x in (gx - 7)..=(gx + 7) {
+                    match gw.get_block(x, y, z) {
+                        GEODE_SHELL => shell += 1,
+                        AMETHYST_BLOCK => amethyst += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(shell > 30, "geode shell expected, got {} blocks", shell);
+        assert!(amethyst > 15, "amethyst lining expected, got {} blocks", amethyst);
+        let _ = r;
+
+        // --- vertical ore shaft ---
+        let mut shaft = None;
+        's: for seed in [42u32, 1, 777, 20261214, 31337, 99, 123, 2024] {
+            let w = World::new(seed);
+            for gz in -2..=2 {
+                for gx in -2..=2 {
+                    if let Some(site) = w.shaft_site(gx, gz) {
+                        shaft = Some((seed, site));
+                        break 's;
+                    }
+                }
+            }
+        }
+        let (seed, (sx, sz)) = shaft.expect("no shaft site found");
+        let mut sw = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                sw.ensure_chunk((sx >> 4) + dx, (sz >> 4) + dz);
+            }
+        }
+        let col = sw.column_info(sx, sz);
+        // the 3x3 tube is carved from the near-surface down to y=12
+        let mut carved = 0;
+        for y in 14..=(col.height - 4) {
+            if sw.get_block(sx, y, sz) == AIR && sw.get_block(sx + 1, y, sz) == AIR {
+                carved += 1;
+            }
+        }
+        assert!(carved > 10, "shaft should be an open 3x3 tube, carved {} levels", carved);
+        let mut ring_ores = 0;
+        for y in 12..=(col.height - 3) {
+            for dz in -2..=2i32 {
+                for dx in -2..=2i32 {
+                    if dx.abs() != 2 && dz.abs() != 2 {
+                        continue;
+                    }
+                    if matches!(sw.get_block(sx + dx, y, sz + dz), COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE) {
+                        ring_ores += 1;
+                    }
+                }
+            }
+        }
+        assert!(ring_ores > 5, "ore specks expected around the shaft, got {}", ring_ores);
+
+        // --- underground lakes ---
+        let mut underground_water = 0;
+        for seed in [42u32, 1, 777, 20261214, 31337] {
+            let mut w = World::new(seed);
+            for cz in 0..4 {
+                for cx in 0..4 {
+                    w.ensure_chunk(cx, cz);
+                }
+            }
+            for (&(cx, cz), ch) in &w.chunks {
+                if w.column_info(cx * 16 + 8, cz * 16 + 8).height <= SEA_LEVEL + 4 {
+                    continue;
+                }
+                for y in 6..=14usize {
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            if ch.blocks[chunk_idx(lx, y, lz)] == WATER {
+                                underground_water += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if underground_water > 0 {
+                break;
+            }
+        }
+        assert!(underground_water > 5, "expected underground lakes in deep cave cells, got {}", underground_water);
+
+        // --- lava falls ---
+        let mut found_fall = false;
+        'f: for seed in [42u32, 1, 777, 20261214, 31337, 99, 123, 2024, 5, 13] {
+            let w = World::new(seed);
+            for gz in -3..=3i32 {
+                for gx in -3..=3i32 {
+                    let Some((wx, wz)) = w.lava_fall_site(gx, gz) else { continue };
+                    let mut fw = World::new(seed);
+                    fw.ensure_chunk(wx >> 4, wz >> 4);
+                    let mut src = false;
+                    let mut falling = 0;
+                    for y in 7..=60 {
+                        match fw.get_block(wx, y, wz) {
+                            LAVA => src = true,
+                            LAVA_FALLING => falling += 1,
+                            _ => {}
+                        }
+                    }
+                    if src && falling > 0 {
+                        found_fall = true;
+                        break 'f;
+                    }
+                }
+            }
+        }
+        assert!(found_fall, "expected a lava fall inside a cave ceiling pocket");
     }
 
 }

@@ -148,6 +148,9 @@ pub const MUD: u8 = 108;
 pub const MUSHROOM_STEM: u8 = 109;
 pub const MUSHROOM_CAP_RED: u8 = 110;
 pub const MUSHROOM_CAP_BROWN: u8 = 111;
+// crystal geode blocks in deep caves
+pub const GEODE_SHELL: u8 = 112;
+pub const AMETHYST_BLOCK: u8 = 113;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -174,7 +177,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 112;
+pub const BLOCK_COUNT: usize = 114;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -327,6 +330,8 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: MUSHROOM_STEM, ..cube("Mushroom Stem", t::MUSHROOM_STEM, t::MUSHROOM_STEM, t::MUSHROOM_STEM, true, 0.4) }, // 109
     BlockDef { drop: MUSHROOM_CAP_RED, ..cube("Red Mushroom Block", t::MUSHROOM_CAP_RED, t::MUSHROOM_CAP_RED, t::MUSHROOM_CAP_RED, true, 0.4) }, // 110
     BlockDef { drop: MUSHROOM_CAP_BROWN, ..cube("Brown Mushroom Block", t::MUSHROOM_CAP_BROWN, t::MUSHROOM_CAP_BROWN, t::MUSHROOM_CAP_BROWN, true, 0.4) }, // 111
+    BlockDef { drop: GEODE_SHELL, ..cube("Geode Shell", t::GEODE_SHELL, t::GEODE_SHELL, t::GEODE_SHELL, true, 1.8) }, // 112
+    BlockDef { drop: AMETHYST_BLOCK, ..cube("Block of Amethyst", t::AMETHYST_BLOCK, t::AMETHYST_BLOCK, t::AMETHYST_BLOCK, true, 1.5) }, // 113
 ];
 
 #[inline]

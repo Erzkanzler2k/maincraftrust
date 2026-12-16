@@ -176,6 +176,8 @@ pub mod t {
     pub const MUSHROOM_STEM: u8 = 200;
     pub const MUSHROOM_CAP_RED: u8 = 201;
     pub const MUSHROOM_CAP_BROWN: u8 = 202;
+    pub const GEODE_SHELL: u8 = 203;
+    pub const AMETHYST_BLOCK: u8 = 204;
 }
 
 pub type Rgba = [u8; 4];
@@ -1703,6 +1705,43 @@ pub fn build_atlas() -> Vec<u8> {
             }
         }
     }
+    // 203 geode shell: smooth dark slate with pale bands
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::GEODE_SHELL };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let band = ((x + y * 2) % 9 == 0) || ((x * 2 + y) % 11 == 0);
+                let v = p.noise(x / 2, y / 2, 240) * 0.6 + p.noise(x, y, 241) * 0.4;
+                let c = if band {
+                    [112, 114, 126]
+                } else if v > 0.62 {
+                    [66, 68, 82]
+                } else {
+                    [46, 48, 60]
+                };
+                p.put(x, y, shade(c, (p.noise(x, y, 242) - 0.5) * 10.0));
+            }
+        }
+    }
+    // 204 amethyst block: violet crystal facets with bright highlights
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::AMETHYST_BLOCK };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let facet = ((x * 3 + y * 5) % 7 + (x + y) % 3) % 5;
+                let v = p.noise(x / 2, y / 2, 243);
+                let c = match facet {
+                    0 => [214, 156, 246],
+                    1 => [178, 108, 226],
+                    2 => [150, 84, 204],
+                    3 => [124, 66, 178],
+                    _ => [188, 126, 236],
+                };
+                let c = if v > 0.78 { [238, 206, 255] } else { c };
+                p.put(x, y, shade(c, (p.noise(x, y, 244) - 0.5) * 16.0));
+            }
+        }
+    }
     // 32 bookshelf
     {
         let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
@@ -2465,6 +2504,8 @@ mod tests {
             }
             assert!(painted > 20, "armor tile {} looks empty ({} pixels)", tile, painted);
         }
+        let amethyst = tile_avg(&buf, t::AMETHYST_BLOCK);
+        assert!(amethyst[0] > amethyst[1] && amethyst[2] > amethyst[1], "amethyst should be violet: {amethyst:?}");
         let mud = tile_avg(&buf, t::MUD);
         assert!(mud[0] > mud[2], "mud should be warm brown: {mud:?}");
         let red_cap = tile_avg(&buf, t::MUSHROOM_CAP_RED);
