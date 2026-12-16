@@ -24,6 +24,8 @@ pub enum MobKind {
     Wolf,
     IronGolem,
     Horse,
+    Enderman,
+    EnderDragon,
 }
 
 impl MobKind {
@@ -42,6 +44,8 @@ impl MobKind {
             MobKind::Wolf => 10,
             MobKind::IronGolem => 11,
             MobKind::Horse => 12,
+            MobKind::Enderman => 13,
+            MobKind::EnderDragon => 14,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -59,11 +63,13 @@ impl MobKind {
             10 => Some(MobKind::Wolf),
             11 => Some(MobKind::IronGolem),
             12 => Some(MobKind::Horse),
+            13 => Some(MobKind::Enderman),
+            14 => Some(MobKind::EnderDragon),
             _ => None,
         }
     }
     pub fn hostile(self) -> bool {
-        matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Piglin | MobKind::WitherSkeleton)
+        matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Piglin | MobKind::WitherSkeleton | MobKind::EnderDragon)
     }
     pub fn max_health(self) -> f32 {
         match self {
@@ -80,6 +86,8 @@ impl MobKind {
             MobKind::Wolf => 8.0,
             MobKind::IronGolem => 60.0,
             MobKind::Horse => 20.0,
+            MobKind::Enderman => 20.0,
+            MobKind::EnderDragon => 200.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -97,6 +105,8 @@ impl MobKind {
             MobKind::Wolf => 0.4,
             MobKind::IronGolem => 0.45,
             MobKind::Horse => 0.55,
+            MobKind::Enderman => 0.35,
+            MobKind::EnderDragon => 2.2,
         }
     }
     pub fn height(self) -> f32 {
@@ -114,6 +124,8 @@ impl MobKind {
             MobKind::Wolf => 0.85,
             MobKind::IronGolem => 2.62,
             MobKind::Horse => 1.75,
+            MobKind::Enderman => 2.4,
+            MobKind::EnderDragon => 2.6,
         }
     }
     pub fn speed(self) -> f32 {
@@ -131,6 +143,8 @@ impl MobKind {
             MobKind::Wolf => 2.8,
             MobKind::IronGolem => 1.4,
             MobKind::Horse => 1.9,
+            MobKind::Enderman => 2.6,
+            MobKind::EnderDragon => 8.0,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -148,6 +162,8 @@ impl MobKind {
             MobKind::Wolf => t::WOLF_SKIN,
             MobKind::IronGolem => t::GOLEM_SKIN,
             MobKind::Horse => t::HORSE_SKIN,
+            MobKind::Enderman => t::WOOL_WHITE + 7,
+            MobKind::EnderDragon => t::OBSIDIAN,
         }
     }
     pub fn name(self) -> &'static str {
@@ -165,6 +181,8 @@ impl MobKind {
             MobKind::Wolf => "Wolf",
             MobKind::IronGolem => "Iron Golem",
             MobKind::Horse => "Horse",
+            MobKind::Enderman => "Enderman",
+            MobKind::EnderDragon => "Ender Dragon",
         }
     }
 }
@@ -315,6 +333,26 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
             }
             v
         }
+        MobKind::Enderman => {
+            let mut v = vec![
+                bx(0.0, 1.25, 0.0, 0.34, 1.0, 0.26, t::WOOL_WHITE + 7, None, 0, 0.0),
+                bx(0.0, 2.15, 0.0, 0.5, 0.5, 0.5, t::WOOL_WHITE + 7, Some(t::WITHER_FACE), 0, 0.0),
+                bx(-0.43, 1.35, 0.15, 0.16, 1.45, 0.16, t::WOOL_WHITE + 7, None, 0, 0.0),
+                bx(0.43, 1.35, 0.15, 0.16, 1.45, 0.16, t::WOOL_WHITE + 7, None, 0, 0.0),
+            ];
+            for (sx, sz, sw) in [(-0.15f32, 0.06f32, 1), (0.15, 0.06, 2), (-0.15, -0.08, 2), (0.15, -0.08, 1)] {
+                v.push(bx(sx, 0.55, sz, 0.16, 1.1, 0.16, t::WOOL_WHITE + 7, None, sw, 1.1));
+            }
+            v
+        }
+        MobKind::EnderDragon => vec![
+            bx(0.0, 1.2, 0.0, 1.3, 1.0, 2.6, t::OBSIDIAN, None, 0, 0.0),
+            bx(0.0, 1.85, 1.7, 0.7, 0.7, 1.4, t::OBSIDIAN, None, 0, 0.0),
+            bx(0.0, 2.0, 2.55, 0.85, 0.75, 0.9, t::WOOL_WHITE + 7, Some(t::WITHER_FACE), 0, 0.0),
+            bx(0.0, 1.1, -2.0, 0.5, 0.5, 2.4, t::OBSIDIAN, None, 0, 0.0),
+            bx(-2.0, 1.9, 0.0, 3.2, 0.16, 1.9, t::WOOL_WHITE + 6, None, 1, 0.0),
+            bx(2.0, 1.9, 0.0, 3.2, 0.16, 1.9, t::WOOL_WHITE + 6, None, 2, 0.0),
+        ],
     }
 }
 
@@ -682,6 +720,45 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
         m.shoot_timer = (m.shoot_timer - dt).max(0.0);
         m.leap_timer = (m.leap_timer - dt).max(0.0);
 
+        if m.kind == MobKind::EnderDragon {
+            if m.health <= 0.0 {
+                continue;
+            }
+            m.walking = true;
+            m.walk_phase += dt * 7.0;
+            let target = player_feet + Vec3::new(0.0, 5.5, 0.0);
+            let to = target - m.pos;
+            let dist = to.length().max(0.001);
+            let dir = to / dist;
+            let want = if dist > 10.0 {
+                dir * m.kind.speed()
+            } else if dist < 4.0 {
+                -dir * 5.0
+            } else {
+                Vec3::new(-dir.z, 0.15, dir.x) * 6.0
+            };
+            let k = 1.0 - (-2.2 * dt).exp();
+            m.vel += (want - m.vel) * k;
+            m.pos += m.vel * dt;
+            m.pos.y = m.pos.y.clamp(70.0, 124.0);
+            let hv = (m.vel.x * m.vel.x + m.vel.z * m.vel.z).sqrt();
+            if hv > 0.2 {
+                let target_yaw = m.vel.x.atan2(m.vel.z);
+                let mut diff = target_yaw - m.yaw;
+                while diff > std::f32::consts::PI { diff -= std::f32::consts::TAU; }
+                while diff < -std::f32::consts::PI { diff += std::f32::consts::TAU; }
+                m.yaw += diff * (1.0 - (-4.0 * dt).exp());
+            }
+            let flat = Vec3::new(player_feet.x - m.pos.x, 0.0, player_feet.z - m.pos.z);
+            let nd = flat.length();
+            if nd < 4.5 && (player_feet.y + 0.9 - m.pos.y).abs() < 5.0 && m.attack_cooldown <= 0.0 && player.health > 0.0 {
+                m.attack_cooldown = 1.0;
+                player.damage(4.0);
+                let push = flat.normalize_or_zero();
+                player.vel += push * 7.0 + Vec3::new(0.0, 4.0, 0.0);
+            }
+            continue;
+        }
         if m.kind == MobKind::Bat {
             if m.health <= 0.0 {
                 continue;
@@ -1314,6 +1391,35 @@ pub fn try_spawn_cave(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng:
             mobs.push(m);
             return true;
         }
+    }
+    false
+}
+
+/// Spawn an Enderman on loaded End Stone near the player (End dimension).
+pub fn try_spawn_end(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut Rng) -> bool {
+    let endermen = mobs.iter().filter(|m| m.kind == MobKind::Enderman).count();
+    if endermen >= 6 {
+        return false;
+    }
+    for _ in 0..12 {
+        let a = rng.f32() * std::f32::consts::TAU;
+        let d = 10.0 + rng.f32() * 22.0;
+        let x = player_pos.x.floor() as i32 + (a.cos() * d) as i32;
+        let z = player_pos.z.floor() as i32 + (a.sin() * d) as i32;
+        if !world.is_loaded(x, z) {
+            continue;
+        }
+        let Some(top) = world.highest_solid(x, z) else { continue };
+        if world.get_block(x, top, z) != crate::block::END_STONE {
+            continue;
+        }
+        if world.get_block(x, top + 1, z) != crate::block::AIR || world.get_block(x, top + 2, z) != crate::block::AIR {
+            continue;
+        }
+        let mut m = Mob::new(MobKind::Enderman, Vec3::new(x as f32 + 0.5, top as f32 + 1.02, z as f32 + 0.5));
+        m.yaw = rng.f32() * std::f32::consts::TAU;
+        mobs.push(m);
+        return true;
     }
     false
 }

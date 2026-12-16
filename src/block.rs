@@ -172,6 +172,9 @@ pub const WHITE_FLOWER: u8 = 129;
 pub const AUTUMN_LOG: u8 = 130;
 pub const AUTUMN_LEAVES: u8 = 131;
 pub const BREWING_STAND: u8 = 132;
+pub const END_STONE: u8 = 133;
+pub const END_PORTAL_FRAME: u8 = 134;
+pub const END_PORTAL: u8 = 135;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -198,7 +201,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 133;
+pub const BLOCK_COUNT: usize = 136;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -372,6 +375,9 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: AUTUMN_LOG, ..cube("Autumn Log", t::AUTUMN_LOG_TOP, t::AUTUMN_LOG_TOP, t::AUTUMN_LOG_SIDE, true, 1.0) }, // 130
     BlockDef { drop: AUTUMN_LEAVES, ..cube("Autumn Leaves", t::AUTUMN_LEAVES, t::AUTUMN_LEAVES, t::AUTUMN_LEAVES, false, 0.2) }, // 131
     BlockDef { drop: BREWING_STAND, ..cube("Brewing Stand", t::CRAFT_TOP, t::FURNACE_SIDE, t::FURNACE_SIDE, true, 1.2) }, // 132
+    BlockDef { drop: END_STONE, ..cube("End Stone", t::END_STONE, t::END_STONE, t::END_STONE, true, 1.8) },                 // 133
+    BlockDef { drop: END_PORTAL_FRAME, ..cube("End Portal Frame", t::END_STONE, t::END_STONE, t::END_STONE, true, -1.0) },  // 134
+    BlockDef { name: "End Portal", kind: BlockKind::Plant, top: t::END_PORTAL, bottom: t::END_PORTAL, side: t::END_PORTAL, solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: true }, // 135
 ];
 
 #[inline]

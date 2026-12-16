@@ -65,6 +65,9 @@ pub const ITEM_POTION_SPEED: u16 = 298;
 pub const ITEM_POTION_STRENGTH: u16 = 299;
 pub const ITEM_POTION_NIGHT_VISION: u16 = 300;
 pub const ITEM_POTION_FIRE_RES: u16 = 301;
+pub const ITEM_ENDER_PEARL: u16 = 302;
+pub const ITEM_ENDER_EYE: u16 = 303;
+pub const ITEM_DRAGON_EGG: u16 = 304;
 pub const EFFECT_REGEN: usize = 0;
 pub const EFFECT_SPEED: usize = 1;
 pub const EFFECT_STRENGTH: usize = 2;
@@ -343,6 +346,9 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_POTION_STRENGTH => ItemProps { name: "POTION OF STRENGTH", tile: t::GOLD_INGOT, max_stack: 1, tool: None, food: None },
         ITEM_POTION_NIGHT_VISION => ItemProps { name: "POTION OF NIGHT VISION", tile: t::COMPASS, max_stack: 1, tool: None, food: None },
         ITEM_POTION_FIRE_RES => ItemProps { name: "POTION OF FIRE RESISTANCE", tile: t::LAVA, max_stack: 1, tool: None, food: None },
+        ITEM_ENDER_PEARL => ItemProps { name: "ENDER PEARL", tile: t::QUARTZ, max_stack: 16, tool: None, food: None },
+        ITEM_ENDER_EYE => ItemProps { name: "ENDER EYE", tile: t::DIAMOND, max_stack: 64, tool: None, food: None },
+        ITEM_DRAGON_EGG => ItemProps { name: "DRAGON EGG", tile: t::OBSIDIAN, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -368,7 +374,7 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
         DIAMOND_ORE | REDSTONE_ORE => (Some(ToolKind::Pickaxe), Some(2)),
         NETHER_QUARTZ_ORE => (Some(ToolKind::Pickaxe), Some(0)),
         NETHER_BRICK => (Some(ToolKind::Pickaxe), Some(0)),
-        PISTON | STICKY_PISTON | PISTON_HEAD | OBSERVER | OBSERVER_ON | GEODE_SHELL | AMETHYST_BLOCK | PRISMARINE | SEA_LANTERN => (Some(ToolKind::Pickaxe), Some(0)),
+        PISTON | STICKY_PISTON | PISTON_HEAD | OBSERVER | OBSERVER_ON | GEODE_SHELL | AMETHYST_BLOCK | PRISMARINE | SEA_LANTERN | END_STONE | END_PORTAL_FRAME | BREWING_STAND => (Some(ToolKind::Pickaxe), Some(0)),
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | AUTUMN_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
@@ -561,6 +567,8 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::Piglin => vec![ItemStack::new(ITEM_GOLD_INGOT, n.min(1))],
         MobKind::WitherSkeleton => vec![ItemStack::new(ITEM_BONE, n), ItemStack::new(ITEM_COAL, 1)],
         MobKind::IronGolem => vec![ItemStack::new(ITEM_IRON_INGOT, 1 + rng.int(2) as u8)],
+        MobKind::Enderman => vec![ItemStack::new(ITEM_ENDER_PEARL, 1 + rng.int(2) as u8)],
+        MobKind::EnderDragon => vec![ItemStack::new(ITEM_DRAGON_EGG, 1)],
         MobKind::Creeper | MobKind::Bat | MobKind::Wolf | MobKind::Horse => vec![],
     };
     let target = kind.name().to_ascii_lowercase().replace(' ', "_");
@@ -1016,6 +1024,16 @@ pub fn recipes() -> &'static [Recipe] {
         v.push(Recipe { result: ItemStack::new(TORCH as u16, 4), pattern: &["C", "S"], key: key(vec![('C', Item(ITEM_CHARCOAL)), ('S', Item(ITEM_STICK))]) });
         v.push(Recipe { result: ItemStack::new(ITEM_FLINT, 1), pattern: &["GG", "GG"], key: key(vec![('G', Item(GRAVEL as u16))]) });
         v.push(Recipe { result: ItemStack::new(ITEM_EMPTY_BOTTLE, 3), pattern: &["G G", " G "], key: key(vec![('G', Item(GLASS as u16))]) });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_ENDER_EYE, 1),
+            pattern: &["DQR"],
+            key: key(vec![('D', Item(ITEM_DIAMOND)), ('Q', Item(ITEM_QUARTZ)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(END_PORTAL_FRAME as u16, 4),
+            pattern: &["OO", "OO"],
+            key: key(vec![('O', Item(OBSIDIAN as u16))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(BREWING_STAND as u16, 1),
             pattern: &[" I ", "CCC"],

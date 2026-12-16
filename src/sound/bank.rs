@@ -104,7 +104,7 @@ fn family_of(id: u8) -> Family {
         GRASS | DIRT | PODZOL | FARMLAND | SAVANNA_GRASS | CAVE_MOSS | MYCELIUM => Family::Earth,
         STONE | COBBLE | STONE_BRICKS | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | SPAWNER
         | MOSSY_COBBLE | SANDSTONE | BEDROCK => Family::Stone,
-        SAND | RED_SAND => Family::Sand,
+        END_STONE | SAND | RED_SAND => Family::Sand,
         GRAVEL => Family::Gravel,
         SNOW => Family::Snow,
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | AUTUMN_LOG | OAK_PLANKS | CRAFTING_TABLE | FURNACE
@@ -113,7 +113,7 @@ fn family_of(id: u8) -> Family {
         OAK_LEAVES | BIRCH_LEAVES | CHERRY_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES | AUTUMN_LEAVES => Family::Leaves,
         TALL_GRASS | POPPY | DANDELION | CACTUS | DEAD_BUSH | DRY_GRASS | FERN | STALAGMITE
         | STALACTITE | GLOW_MUSHROOM | CAVE_MUSHROOM | KELP | SEAGRASS | BLUE_FLOWER | WHITE_FLOWER | TORCH => Family::Plant,
-        GLASS => Family::Glass,
+        GLASS | END_PORTAL => Family::Glass,
         ICE => Family::Ice,
         WOOL_WHITE..=WOOL_BLACK => Family::Wool,
         GOLD_BLOCK => Family::Metal,
@@ -778,6 +778,25 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
                 _ => (320.0, 160.0, 0.5, 0.025, 0.22),
             };
             animal_call(f0, f1, dur, attack, decay, 8.0, 0.055, 1100.0, 0.3, rng)
+        }
+        MobKind::Enderman => {
+            let (f0, f1, dur, attack, decay) = match text {
+                "ambient" => (190.0, 130.0, 0.5, 0.05, 0.2),
+                "hurt" => (260.0, 170.0, 0.3, 0.01, 0.1),
+                _ => (210.0, 80.0, 0.55, 0.02, 0.22),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Sine, attack, decay, 0.8, 7.0, 0.04);
+            let mut nz = noise(dur, 2200.0, 500.0, attack, decay, 0.35, rng);
+            for (i, n) in nz.iter().enumerate() { if i < v.len() { v[i] += n; } }
+            (v, dur)
+        }
+        MobKind::EnderDragon => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (95.0, 70.0, 1.1, 0.5),
+                "hurt" => (130.0, 95.0, 0.45, 0.18),
+                _ => (110.0, 45.0, 1.3, 0.55),
+            };
+            animal_call(f0, f1, dur, 0.06, decay, 2.0, 0.02, 520.0, 0.6, rng)
         }
     }
 }

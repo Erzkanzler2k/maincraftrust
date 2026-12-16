@@ -2253,7 +2253,7 @@ impl Renderer {
             let p = self.player.pos;
             let (bx, by, bz) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
             let roofed = !self.world.exposed_to_sky(bx, by + 2, bz);
-            self.underground = self.world.dimension == Dimension::Nether || (roofed && by < 56);
+            self.underground = self.world.dimension == Dimension::Nether || ((self.world.dimension == Dimension::Overworld) && roofed && by < 56);
             let mut water = false;
             'scan: for dy in -1..=2 {
                 for dz in -4..=4 {
@@ -2282,7 +2282,7 @@ impl Renderer {
             underground: self.underground && mode == Mode::Playing,
             near_water: self.near_water,
             in_water: self.player.in_water,
-            precip: if self.world.dimension == Dimension::Nether {
+            precip: if self.world.dimension != Dimension::Overworld {
                 0.0
             } else {
                 self.world.precipitation_intensity()
@@ -3219,8 +3219,9 @@ impl Renderer {
             self.portal_cooldown = (self.portal_cooldown - dt).max(0.0);
             let feet_q = self.player.pos;
             let eye_q = self.player.eye();
-            let in_portal = self.world.get_block(feet_q.x.floor() as i32, feet_q.y.floor() as i32, feet_q.z.floor() as i32) == NETHER_PORTAL
-                || self.world.get_block(eye_q.x.floor() as i32, eye_q.y.floor() as i32, eye_q.z.floor() as i32) == NETHER_PORTAL;
+            let feet_block = self.world.get_block(feet_q.x.floor() as i32, feet_q.y.floor() as i32, feet_q.z.floor() as i32);
+            let eye_block = self.world.get_block(eye_q.x.floor() as i32, eye_q.y.floor() as i32, eye_q.z.floor() as i32);
+            let in_portal = matches!(feet_block, NETHER_PORTAL | END_PORTAL) || matches!(eye_block, NETHER_PORTAL | END_PORTAL);
             if in_portal && self.portal_cooldown <= 0.0 {
                 self.portal_timer += dt;
                 if self.portal_timer >= 3.0 {
@@ -3421,6 +3422,10 @@ impl Renderer {
             }
             for &(kind, pos) in &tick.killed {
                 self.audio.play(Sfx::MobDeath(kind), Some(pos));
+                if kind == mobs::MobKind::EnderDragon {
+                    self.world.end_dragon_defeated = true;
+                    self.toast = Some(("ENDER DRAGON DEFEATED!".into(), 3.0));
+                }
                 if kind == mobs::MobKind::Creeper {
                     // the creeper died in its own blast: a burst of dust instead of loot
                     self.spawn_particles_at(pos + Vec3::new(0.0, 0.7, 0.0), atlas::t::STONE, 30);
@@ -3476,12 +3481,19 @@ impl Renderer {
                     mobs::try_spawn_cave(world, mobs, player.pos, mob_rng);
                 }
             } else {
-                // nether: zombie piglins and wither skeletons on nether ground
                 self.spawn_timer += dt;
-                if self.spawn_timer > 2.8 && self.mobs.len() < 12 {
+                if self.world.dimension == Dimension::Nether {
+                    // nether: zombie piglins and wither skeletons on nether ground
+                    if self.spawn_timer > 2.8 && self.mobs.len() < 12 {
+                        self.spawn_timer = 0.0;
+                        let Renderer { world, mobs, mob_rng, player, .. } = self;
+                        mobs::try_spawn_nether(world, mobs, player.pos, mob_rng);
+                    }
+                } else if self.spawn_timer > 3.0 && self.mobs.len() < 12 {
+                    // end: endermen on end stone
                     self.spawn_timer = 0.0;
                     let Renderer { world, mobs, mob_rng, player, .. } = self;
-                    mobs::try_spawn_nether(world, mobs, player.pos, mob_rng);
+                    mobs::try_spawn_end(world, mobs, player.pos, mob_rng);
                 }
             }
             // pressure plates follow entity feet cells; repeaters run their delayed timers
@@ -3515,7 +3527,7 @@ impl Renderer {
                 }
             }
             // ---- weather: rain/snow particles and thunderstorms ----
-            let precip_now = if self.world.dimension == Dimension::Nether {
+            let precip_now = if self.world.dimension != Dimension::Overworld {
                 0.0
             } else {
                 self.world.precipitation_intensity()
@@ -3916,6 +3928,18 @@ impl Renderer {
                         }
                     }
                     rclick_used = true;
+                } else if h.id == END_PORTAL_FRAME && held.map_or(false, |s| s.id == items::ITEM_ENDER_EYE) {
+                    let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5);
+                    if self.world.try_ignite_end_portal(h.block.x, h.block.y, h.block.z) {
+                        self.consume_held(1);
+                        self.audio.play(Sfx::Craft, Some(c));
+                        self.spawn_particles_at(c + Vec3::new(0.0, 0.4, 0.0), atlas::t::END_PORTAL, 12);
+                        self.toast = Some(("END PORTAL OPEN".into(), 2.0));
+                    } else {
+                        self.audio.play(Sfx::CraftFail, Some(c));
+                        self.toast = Some(("NEED A 3x3 RING OF 8 FRAMES".into(), 1.8));
+                    }
+                    rclick_used = true;
                 } else if h.id == CRAFTING_TABLE {
                     self.open_inventory(InvUi::Survival { table: true });
                     self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
@@ -4017,6 +4041,19 @@ impl Renderer {
                     mob.vel.y = 4.5;
                     tile = mob.kind.body_color_tile();
                     mob_kind = mob.kind;
+                    if mob_kind == mobs::MobKind::Enderman && mob.health > 0.0 {
+                        // teleport away in a burst of purple particles
+                        let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                        let dist = 7.0 + self.mob_rng.f32() * 8.0;
+                        let nx = (mob.pos.x + ang.cos() * dist).floor() as i32;
+                        let nz = (mob.pos.z + ang.sin() * dist).floor() as i32;
+                        if self.world.is_loaded(nx, nz) {
+                            if let Some(top) = self.world.highest_solid(nx, nz) {
+                                mob.pos = Vec3::new(nx as f32 + 0.5, top as f32 + 1.02, nz as f32 + 0.5);
+                                mob.vel = Vec3::ZERO;
+                            }
+                        }
+                    }
                 }
                 self.spawn_particles_at(point, tile, 9);
                 self.audio.play(Sfx::MobHurt(mob_kind), Some(point));
@@ -4489,15 +4526,17 @@ impl Renderer {
         let inv_view_proj = view_proj.inverse();
 
         let nether = self.world.dimension == Dimension::Nether;
-        let sun_dir = if nether { Vec3::new(-0.35, 0.80, 0.45).normalize() } else { self.world.sun_dir() };
-        let daylight = if nether { 0.72 } else { self.world.daylight() };
-        let precip = if nether { 0.0 } else { self.world.precipitation_intensity() };
-        let flash = if nether { 0.0 } else { self.lightning_flash.clamp(0.0, 1.0) };
+        let end = self.world.dimension == Dimension::End;
+        let dark_dim = nether || end;
+        let sun_dir = if nether { Vec3::new(-0.35, 0.80, 0.45).normalize() } else if end { Vec3::new(0.35, 0.72, 0.2).normalize() } else { self.world.sun_dir() };
+        let daylight = if nether { 0.72 } else if end { 0.42 } else { self.world.daylight() };
+        let precip = if dark_dim { 0.0 } else { self.world.precipitation_intensity() };
+        let flash = if dark_dim { 0.0 } else { self.lightning_flash.clamp(0.0, 1.0) };
         let daylight_sh = (daylight * (1.0 - 0.35 * precip) + flash * 0.55).clamp(0.0, 1.4);
-        let shadows_on = self.audio.settings().graphics_shadows();
+        let shadows_on = self.audio.settings().graphics_shadows() && !end;
         let shadow_vp = {
             let ldir = sun_dir.normalize_or_zero();
-            if shadows_on && !nether && ldir.y > 0.03 {
+            if shadows_on && !dark_dim && ldir.y > 0.03 {
                 let c = Vec3::new(self.player.pos.x.floor(), self.player.pos.y.floor(), self.player.pos.z.floor());
                 let up = if ldir.y.abs() > 0.98 { Vec3::Z } else { Vec3::Y };
                 let eye_l = c + ldir * 100.0;
@@ -4508,11 +4547,11 @@ impl Renderer {
                 Mat4::IDENTITY
             }
         };
-        let mut fog_color = if nether { [0.30, 0.07, 0.04] } else { fog_color_for(&sun_dir, daylight) };
-        let mut fog_start = if nether { (self.render_dist as f32 * 16.0) * 0.16 } else { (self.render_dist as f32 * 16.0) * 0.62 };
-        let mut fog_end = if nether { (self.render_dist as f32 * 16.0) * 0.78 } else { (self.render_dist as f32 * 16.0) as f32 - 2.0 };
+        let mut fog_color = if nether { [0.30, 0.07, 0.04] } else if end { [0.055, 0.025, 0.10] } else { fog_color_for(&sun_dir, daylight) };
+        let mut fog_start = if dark_dim { (self.render_dist as f32 * 16.0) * 0.16 } else { (self.render_dist as f32 * 16.0) * 0.62 };
+        let mut fog_end = if dark_dim { (self.render_dist as f32 * 16.0) * 0.78 } else { (self.render_dist as f32 * 16.0) as f32 - 2.0 };
         let underwater = !cinematic && self.player.head_in_water;
-        if !nether && precip > 0.0 {
+        if !dark_dim && precip > 0.0 {
             let dimf = 0.35 + 0.65 * daylight;
             let grey = [0.40 * dimf + flash * 0.45, 0.44 * dimf + flash * 0.47, 0.52 * dimf + flash * 0.52];
             let k = (0.6 * precip).clamp(0.0, 0.6);
@@ -4539,11 +4578,11 @@ impl Renderer {
                 if underwater { 1.0 } else { 0.0 },
                 if cinematic { 0.0 } else { (self.player.damage_flash / 0.5).clamp(0.0, 1.0) },
                 self.fade,
-                if nether || !shadows_on { 0.0 } else { 1.0 }, // shadow map enabled
+                if dark_dim || !shadows_on { 0.0 } else { 1.0 }, // shadow map enabled
             ],
             shadow_vp: shadow_vp.to_cols_array_2d(),
             dim: [
-                if nether { 1.0 } else { 0.0 },
+                if dark_dim { 1.0 } else { 0.0 },
                 precip,
                 flash,
                 if self.player.held().map_or(false, |s| s.id == items::ITEM_LANTERN) { 1.0 } else { 0.0 },
@@ -4646,7 +4685,7 @@ impl Renderer {
 
         // ---- frustum planes for chunk culling (main camera and sun shadow ortho box) ----
         let main_planes = frustum_planes(view_proj);
-        let sun_up = !nether && sun_dir.y > 0.03;
+        let sun_up = !dark_dim && sun_dir.y > 0.03;
         let shadow_planes = frustum_planes(shadow_vp);
         let visible = |bounds: Option<([f32; 3], [f32; 3])>, planes: &[[f32; 4]; 6]| -> bool {
             match bounds {
@@ -5271,7 +5310,7 @@ impl Renderer {
                     let info = format!(
                         "SEED {}  -  {}  -  DAY {}  {:02}:{:02}  -  HP {:.0}  -  {:.1} MB",
                         m.seed,
-                        if m.dimension == Dimension::Nether { "NETHER" } else { "OVERWORLD" },
+                        match m.dimension { Dimension::Nether => "NETHER", Dimension::End => "END", _ => "OVERWORLD" },
                         (m.time / DAY_LENGTH) as i64,
                         dayf as i32,
                         (dayf.fract() * 60.0) as i32,
@@ -5828,8 +5867,62 @@ impl Renderer {
         self.portal_timer = 0.0;
     }
 
-    /// Teleport through a portal: coordinates scale 1:8, the target world finds or builds a portal.
+    /// Teleport through a portal: Nether scales 1:8, the End is a fixed central island.
     fn teleport_dimension(&mut self) {
+        let feet_block = self.world.get_block(
+            self.player.pos.x.floor() as i32,
+            self.player.pos.y.floor() as i32,
+            self.player.pos.z.floor() as i32,
+        );
+        if self.world.dimension == Dimension::End {
+            // leave the End back to the overworld spawn area
+            let target_dim = Dimension::Overworld;
+            let tx = self.player.spawn.x.round() as i32;
+            let tz = self.player.spawn.z.round() as i32;
+            let mut target = match self.other_world.take() {
+                Some(w) if w.dimension == target_dim => w,
+                Some(w) => { self.other_world = Some(w); World::new_with_dimension(self.world.seed, target_dim) }
+                None => World::new_with_dimension(self.world.seed, target_dim),
+            };
+            let arrival = target.find_or_create_portal(tx, tz);
+            let old = std::mem::replace(&mut self.world, target);
+            self.other_world = Some(old);
+            self.player.pos = arrival;
+            self.player.vel = Vec3::ZERO;
+            self.player.fall_distance = 0.0;
+            self.reset_dimension_render_state();
+            self.portal_cooldown = 3.0;
+            self.fade = 1.0;
+            self.audio.play(Sfx::UiOpen, None);
+            return;
+        }
+        if feet_block == END_PORTAL && self.world.dimension == Dimension::Overworld {
+            let mut target = match self.other_world.take() {
+                Some(w) if w.dimension == Dimension::End => w,
+                Some(w) => { self.other_world = Some(w); World::new_with_dimension(self.world.seed, Dimension::End) }
+                None => World::new_with_dimension(self.world.seed, Dimension::End),
+            };
+            let arrival = target.end_arrival();
+            let old = std::mem::replace(&mut self.world, target);
+            self.other_world = Some(old);
+            self.player.pos = arrival;
+            self.player.vel = Vec3::ZERO;
+            self.player.fall_distance = 0.0;
+            self.reset_dimension_render_state();
+            if !self.world.end_dragon_defeated && !self.mobs.iter().any(|m| m.kind == mobs::MobKind::EnderDragon) {
+                let mut d = mobs::Mob::new(mobs::MobKind::EnderDragon, Vec3::new(0.0, 104.0, 0.0));
+                d.yaw = 0.0;
+                self.mobs.push(d);
+            }
+            for _ in 0..6 {
+                mobs::try_spawn_end(&self.world, &mut self.mobs, self.player.pos, &mut self.mob_rng);
+            }
+            self.portal_cooldown = 3.5;
+            self.fade = 1.0;
+            self.audio.play(Sfx::UiOpen, None);
+            log::info!("teleported to End at {:?}", arrival);
+            return;
+        }
         let target_dim = if self.world.dimension == Dimension::Nether { Dimension::Overworld } else { Dimension::Nether };
         let scale = if target_dim == Dimension::Nether { 1.0 / 8.0 } else { 8.0 };
         let tx = (self.player.pos.x * scale).round() as i32;

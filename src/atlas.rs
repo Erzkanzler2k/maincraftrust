@@ -221,6 +221,8 @@ pub mod t {
     pub const AUTUMN_LOG_TOP: u8 = 248;
     pub const MYCELIUM_TOP: u8 = 249;
     pub const MYCELIUM_SIDE: u8 = 250;
+    pub const END_STONE: u8 = 251;
+    pub const END_PORTAL: u8 = 252;
 }
 
 pub type Rgba = [u8; 4];
@@ -2836,6 +2838,25 @@ pub fn build_atlas() -> Vec<u8> {
             let depth = 3 + (p.h(x, 0, 937) % 3) as usize;
             if y < depth { p.put(x, y, shade([132, 124, 132], n)); }
             else { p.put(x, y, shade([134, 96, 67], n)); }
+        }}
+    }
+    // 251 end stone: pale porous yellow rock
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::END_STONE };
+        for y in 0..TILE { for x in 0..TILE {
+            let v = p.noise(x / 2, y / 2, 940) * 0.6 + p.noise(x, y, 941) * 0.4;
+            let c = if v > 0.72 { [236, 232, 184] } else if v > 0.42 { [216, 210, 152] } else { [176, 170, 116] };
+            p.put(x, y, shade(c, (p.noise(x, y, 942) - 0.5) * 12.0));
+        }}
+    }
+    // 252 end portal: deep void starfield
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::END_PORTAL };
+        p.clear();
+        for y in 0..TILE { for x in 0..TILE {
+            let n = p.noise(x, y, 943) * 0.7 + p.noise(x / 2, y / 2, 944) * 0.3;
+            let c = if n > 0.80 { [190, 240, 220, 240] } else if n > 0.55 { [70, 40, 120, 220] } else { [8, 6, 18, 210] };
+            p.put(x, y, c);
         }}
     }
     // ---- player skin (120..125), default Steve colours; repainted live by the character editor ----

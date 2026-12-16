@@ -235,6 +235,7 @@ fn canyon_block(y: i32, wx: i32, wz: i32, seed: u32) -> u8 {
 pub enum Dimension {
     Overworld,
     Nether,
+    End,
 }
 
 impl Dimension {
@@ -242,10 +243,15 @@ impl Dimension {
         match self {
             Dimension::Overworld => 0,
             Dimension::Nether => 1,
+            Dimension::End => 2,
         }
     }
     pub fn from_index(v: u8) -> Dimension {
-        if v == 1 { Dimension::Nether } else { Dimension::Overworld }
+        match v {
+            1 => Dimension::Nether,
+            2 => Dimension::End,
+            _ => Dimension::Overworld,
+        }
     }
 }
 
@@ -375,6 +381,8 @@ pub struct World {
     pub village_blueprints: HashMap<(i32, i32), Vec<(i32, i32, i32, u8)>>,
     /// transient birth cooldown per village
     pub village_birth_cd: HashMap<(i32, i32), f32>,
+    /// true after the Ender Dragon has been defeated in this session
+    pub end_dragon_defeated: bool,
 }
 
 impl World {
@@ -419,6 +427,7 @@ impl World {
             village_built: HashMap::new(),
             village_blueprints: HashMap::new(),
             village_birth_cd: HashMap::new(),
+            end_dragon_defeated: false,
         }
     }
 
@@ -878,6 +887,9 @@ impl World {
     fn generate_chunk_with(&self, cx: i32, cz: i32, edits: Option<&HashMap<u16, u8>>) -> Chunk {
         if self.dimension == Dimension::Nether {
             return self.generate_nether_chunk(cx, cz, edits);
+        }
+        if self.dimension == Dimension::End {
+            return self.generate_end_chunk(cx, cz, edits);
         }
         let mut chunk = Chunk::new();
         let blocks = &mut chunk.blocks;
@@ -1658,6 +1670,100 @@ impl World {
 
     /// Nether chunk: bedrock floor/ceiling, netherrack body with 3D-noise caverns, lava sea below
     /// y 32, soul sand patches, quartz veins, hanging glowstone and rare brick fortresses.
+    /// Height of the floating End island (or None in the void outside islands).
+    pub fn end_height(&self, x: i32, z: i32) -> Option<i32> {
+        let s = self.seed;
+        let fx = x as f32;
+        let fz = z as f32;
+        let dist = (fx * fx + fz * fz).sqrt();
+        if dist <= 46.0 {
+            return Some(82 - (dist * 0.18) as i32);
+        }
+        if dist > 70.0 && dist < 230.0 {
+            let isl = perlin2(fx * 0.012, fz * 0.012, s.wrapping_add(8400));
+            if isl > 0.42 {
+                return Some(78 - ((dist - 70.0) * 0.04) as i32);
+            }
+        }
+        None
+    }
+
+    fn generate_end_chunk(&self, cx: i32, cz: i32, edits: Option<&HashMap<u16, u8>>) -> Chunk {
+        let mut chunk = Chunk::new();
+        let blocks = &mut chunk.blocks;
+        let s = self.seed;
+        let x0 = cx * CHUNK_SIZE as i32;
+        let z0 = cz * CHUNK_SIZE as i32;
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let wx = x0 + lx as i32;
+                let wz = z0 + lz as i32;
+                if let Some(top) = self.end_height(wx, wz) {
+                    let dist = ((wx * wx + wz * wz) as f32).sqrt();
+                    let thickness = if dist <= 46.0 { 7 + (dist * 0.22) as i32 } else { 6 };
+                    let bottom = (top - thickness).max(1);
+                    for y in bottom..=top {
+                        let i = chunk_idx(lx, y as usize, lz);
+                        blocks[i] = END_STONE;
+                    }
+                    // porous end stone holes near the underside edge
+                    if hash3(wx, top, wz, s.wrapping_add(8500)) % 97 == 0 && top > bottom + 2 {
+                        let i = chunk_idx(lx, (top - 1) as usize, lz);
+                        blocks[i] = AIR;
+                    }
+                }
+            }
+        }
+        let glow = |blocks: &mut [u8], x: i32, y: i32, z: i32, id: u8| {
+            self.stamp(blocks, cx, cz, x, y, z, id, true);
+        };
+        // four obsidian pillars around the centre
+        for &(px, pz) in &[(18i32, 0i32), (-18, 0), (0, 18), (0, -18)] {
+            if px + 1 < x0 || px - 1 >= x0 + CHUNK_SIZE as i32 || pz + 1 < z0 || pz - 1 >= z0 + CHUNK_SIZE as i32 {
+                continue;
+            }
+            let base = self.end_height(px, pz).unwrap_or(78);
+            let tall = 12 + (hash2(px, pz, s.wrapping_add(8510)) % 10) as i32;
+            for y in base + 1..=(base + tall).min(WORLD_HEIGHT as i32 - 2) {
+                for dz in -1..=1i32 {
+                    for dx in -1..=1i32 {
+                        if dx == 0 || dz == 0 {
+                            glow(blocks, px + dx, y, pz + dz, OBSIDIAN);
+                        }
+                    }
+                }
+            }
+            glow(blocks, px, base + tall + 1, pz, GLOWSTONE);
+        }
+        // exit portal on the central island
+        if x0 <= 2 && x0 + CHUNK_SIZE as i32 > -3 && z0 <= 2 && z0 + CHUNK_SIZE as i32 > -3 {
+            let top = self.end_height(0, 0).unwrap_or(82);
+            for dz in -2..=2i32 {
+                for dx in -2..=2i32 {
+                    if dx.abs() == 2 || dz.abs() == 2 {
+                        glow(blocks, dx, top + 1, dz, END_STONE);
+                    } else if dx == 0 && dz == 0 {
+                        glow(blocks, 0, top + 1, 0, END_PORTAL);
+                    } else {
+                        glow(blocks, dx, top + 1, dz, AIR);
+                    }
+                }
+            }
+            for &(dx, dz) in &[(-2, -2), (2, -2), (-2, 2), (2, 2)] {
+                glow(blocks, dx, top + 2, dz, OBSIDIAN);
+            }
+        }
+        if let Some(map) = edits {
+            for (&idx, &id) in map {
+                if (idx as usize) < blocks.len() {
+                    blocks[idx as usize] = id;
+                }
+            }
+        }
+        chunk.dirty = true;
+        chunk
+    }
+
     fn generate_nether_chunk(&self, cx: i32, cz: i32, edits: Option<&HashMap<u16, u8>>) -> Chunk {
         let mut chunk = Chunk::new();
         let blocks = &mut chunk.blocks;
@@ -4990,6 +5096,48 @@ impl World {
 
     /// Find an existing nether portal near (tx, tz) in this world, or build a fresh obsidian
     /// frame (with a small cleared pocket) and return the arrival spot inside its portal field.
+    /// Try to open an End portal: a 3x3 ring of End Portal Frame around an air centre at the
+    /// same Y level. Returns true when the centre was turned into an End Portal block.
+    pub fn try_ignite_end_portal(&mut self, fx: i32, fy: i32, fz: i32) -> bool {
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                let (cx, cz) = (fx + dx, fz + dz);
+                if self.get_block(cx, fy, cz) != AIR {
+                    continue;
+                }
+                let mut ring_ok = true;
+                for rz in -1..=1i32 {
+                    for rx in -1..=1i32 {
+                        if rx == 0 && rz == 0 {
+                            continue;
+                        }
+                        if self.get_block(cx + rx, fy, cz + rz) != END_PORTAL_FRAME {
+                            ring_ok = false;
+                            break;
+                        }
+                    }
+                    if !ring_ok { break; }
+                }
+                if ring_ok {
+                    self.set_block(cx, fy, cz, END_PORTAL);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Arrival point in the End near the central exit portal (assumes End chunks are loaded).
+    pub fn end_arrival(&mut self) -> Vec3 {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                self.ensure_chunk(dx, dz);
+            }
+        }
+        let y = self.highest_solid(4, 0).unwrap_or(82) as f32 + 1.02;
+        Vec3::new(4.5, y, 0.5)
+    }
+
     pub fn find_or_create_portal(&mut self, tx: i32, tz: i32) -> Vec3 {
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -5764,7 +5912,7 @@ impl World {
         if let Some(w) = self.weather_forced {
             return w;
         }
-        if self.dimension == Dimension::Nether {
+        if self.dimension != Dimension::Overworld {
             return Weather::Clear;
         }
         let cycle = (self.time / WEATHER_PERIOD).floor() as i32;
@@ -5778,7 +5926,7 @@ impl World {
 
     /// Precipitation strength 0..1 with a 20 s ramp at the edges of each weather cycle.
     pub fn precipitation_intensity(&self) -> f32 {
-        if self.dimension == Dimension::Nether {
+        if self.dimension != Dimension::Overworld {
             return 0.0;
         }
         match self.weather() {
@@ -5794,7 +5942,7 @@ impl World {
 
     /// What falls from the sky at (x, z): none in dry biomes or the Nether, snow in cold biomes.
     pub fn precip_at(&self, x: i32, z: i32) -> Precip {
-        if self.dimension == Dimension::Nether || self.weather() == Weather::Clear {
+        if self.dimension != Dimension::Overworld || self.weather() == Weather::Clear {
             return Precip::None;
         }
         match self.column_info(x, z).biome {
@@ -5807,7 +5955,7 @@ impl World {
     /// Lightning impact at the surface of (x, z): ignites a fire on top when possible.
     /// Returns the impact cell (top solid + 1) for entity damage.
     pub fn strike_lightning(&mut self, x: i32, z: i32) -> Option<(i32, i32, i32)> {
-        if self.dimension == Dimension::Nether || !self.is_loaded(x, z) {
+        if self.dimension != Dimension::Overworld || !self.is_loaded(x, z) {
             return None;
         }
         if self.precip_at(x, z) == Precip::None {
@@ -5826,6 +5974,9 @@ impl World {
         if self.dimension == Dimension::Nether {
             return Vec3::new(0.0, -1.0, 0.0);
         }
+        if self.dimension == Dimension::End {
+            return Vec3::new(0.35, 0.72, 0.2).normalize();
+        }
         let a = (self.time / DAY_LENGTH) as f32 * std::f32::consts::TAU;
         Vec3::new(a.cos(), a.sin(), 0.28).normalize()
     }
@@ -5834,6 +5985,9 @@ impl World {
     pub fn daylight(&self) -> f32 {
         if self.dimension == Dimension::Nether {
             return 0.25;
+        }
+        if self.dimension == Dimension::End {
+            return 0.32;
         }
         let s = self.sun_dir().y;
         smoothstep(-0.12, 0.22, s)
