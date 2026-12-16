@@ -87,6 +87,7 @@ enum UiAction {
     OpenSkin,
     OpenWorlds,
     OpenMods,
+    OpenSettings,
 }
 
 struct LoadingState {
@@ -144,6 +145,7 @@ enum UiSlot {
     ModUp(usize),
     ModDown(usize),
     ModsBack,
+    SettingsBack,
 }
 
 /// A dropped item lying in the world.
@@ -231,6 +233,7 @@ pub struct Renderer {
     /// worlds menu (save slots) state
     in_worlds_menu: bool,
     in_mods_menu: bool,
+    in_settings_menu: bool,
     current_slot: usize,
     world_slots: Vec<Option<crate::world::SaveMeta>>,
     worlds_delete_armed: Option<usize>,
@@ -961,6 +964,7 @@ impl Renderer {
             in_skin_editor: false,
             in_worlds_menu: false,
             in_mods_menu: false,
+            in_settings_menu: false,
             current_slot,
             world_slots: Vec::new(),
             worlds_delete_armed: None,
@@ -1493,6 +1497,15 @@ impl Renderer {
         }
     }
 
+    fn click_settings_slot(&mut self, slot: UiSlot) {
+        if slot == UiSlot::SettingsBack {
+            self.audio.play(Sfx::UiClick, None);
+            self.in_settings_menu = false;
+        } else {
+            self.click_pause_slot(slot);
+        }
+    }
+
     fn click_mods_slot(&mut self, slot: UiSlot) {
         self.audio.play(Sfx::UiClick, None);
         match slot {
@@ -1641,7 +1654,14 @@ impl Renderer {
             UiAction::SaveToMenu => self.save_and_to_menu(),
             UiAction::OpenSkin => {
                 self.in_skin_editor = true;
+                self.in_settings_menu = false;
                 self.preview_rect = None;
+            }
+            UiAction::OpenSettings => {
+                self.in_settings_menu = true;
+                self.in_worlds_menu = false;
+                self.in_mods_menu = false;
+                self.in_skin_editor = false;
             }
             UiAction::OpenWorlds => {
                 self.refresh_world_slots();
@@ -1653,6 +1673,7 @@ impl Renderer {
                 self.in_mods_menu = true;
                 self.in_worlds_menu = false;
                 self.in_skin_editor = false;
+                self.in_settings_menu = false;
             }
         }
     }
@@ -2725,6 +2746,10 @@ impl Renderer {
                     if code == KeyCode::Escape || code == KeyCode::Backspace {
                         self.in_mods_menu = false;
                     }
+                } else if self.in_settings_menu {
+                    if code == KeyCode::Escape || code == KeyCode::Backspace {
+                        self.in_settings_menu = false;
+                    }
                 } else {
                     match code {
                         KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => self.enter_play(),
@@ -2738,6 +2763,13 @@ impl Renderer {
                         KeyCode::KeyO => {
                             self.in_mods_menu = true;
                             self.in_worlds_menu = false;
+                            self.in_settings_menu = false;
+                        }
+                        KeyCode::KeyS => {
+                            self.in_settings_menu = true;
+                            self.in_worlds_menu = false;
+                            self.in_mods_menu = false;
+                            self.in_skin_editor = false;
                         }
                         _ => {}
                     }
@@ -2863,6 +2895,26 @@ impl Renderer {
                         .map(|s| s.4);
                     if let Some(kind) = hit {
                         self.click_mods_slot(kind);
+                    }
+                } else if self.in_settings_menu {
+                    if button == MouseButton::Left && pressed {
+                        if let Some(ch) = self.slider_at(self.cursor_pos.0, self.cursor_pos.1) {
+                            self.sound_drag = Some(ch);
+                            self.apply_sound_drag(self.cursor_pos.0, ch);
+                        } else {
+                            let (mx, my) = self.cursor_pos;
+                            let hit = self
+                                .ui_slots
+                                .iter()
+                                .rev()
+                                .find(|(x, y, w, h, _)| mx >= *x && mx <= *x + *w && my >= *y && my <= *y + *h)
+                                .map(|s| s.4);
+                            if let Some(kind) = hit {
+                                self.click_settings_slot(kind);
+                            }
+                        }
+                    } else if button == MouseButton::Left {
+                        self.sound_drag = None;
                     }
                 } else if let Some(action) = self.menu_hover {
                     self.activate_ui(action);
@@ -4881,10 +4933,10 @@ impl Renderer {
         self.hud.text_centered(w * 0.5, h * 0.10 + log_scale * 10.4, sp, 1.45 * u, rgba(1.0, 0.86, 0.30, 0.95));
 
         let bw = 320.0 * u;
-        let bh = 46.0 * u;
-        let gap = 12.0 * u;
+        let bh = 38.0 * u;
+        let gap = 8.0 * u;
         let bx = w * 0.5 - bw * 0.5;
-        let mut by = h * 0.43;
+        let mut by = h * 0.36;
         let info = if self.loaded_from_save {
             format!("SAVED WORLD  -  SEED {}  -  {} MOBS", self.world.seed, self.mobs.len())
         } else {
@@ -4899,6 +4951,8 @@ impl Renderer {
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "MODS", UiAction::OpenMods, u, false);
         by += bh + gap;
+        self.ui_button(bx, by, bw, bh, "SETTINGS", UiAction::OpenSettings, u, false);
+        by += bh + gap;
         self.ui_button(bx, by, bw, bh, "CHARACTER", UiAction::OpenSkin, u, false);
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "QUIT", UiAction::Quit, u, false);
@@ -4910,7 +4964,7 @@ impl Renderer {
             1.15 * u,
             rgba(0.88, 0.92, 0.97, 0.85),
         );
-        self.hud.text_centered(w * 0.5, h - 28.0 * u, "V0.2  -  ENTER: PLAY  -  N: NEW WORLD  -  W: WORLDS  -  O: MODS  -  M: MUTE", 1.1 * u, rgba(0.70, 0.74, 0.80, 0.80));
+        self.hud.text_centered(w * 0.5, h - 28.0 * u, "V0.2  -  ENTER: PLAY  -  N: NEW WORLD  -  W: WORLDS  -  O: MODS  -  S: SETTINGS  -  M: MUTE", 1.1 * u, rgba(0.70, 0.74, 0.80, 0.80));
     }
 
     /// Character editor: live 3D preview on the left, colour swatches for skin/hair/shirt/pants/shoes.
@@ -5040,6 +5094,66 @@ impl Renderer {
         let tw = Hud::text_width(label, sc) - sc;
         self.hud.text(x + (w - tw) * 0.5, y + (h - 7.0 * sc) * 0.5, label, sc, rgba(1.0, 1.0, 1.0, 0.95));
         self.ui_slots.push((x, y, w, h, slot));
+    }
+
+    fn build_settings_hud(&mut self, w: f32, h: f32, u: f32) {
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.06, 0.62));
+        self.draw_logo(w * 0.5, h * 0.07, "SETTINGS", 4.2 * u);
+        let bw = 400.0 * u;
+        let bx = w * 0.5 - bw * 0.5;
+        let mut y = h * 0.20;
+        self.hud.text_centered(w * 0.5, y, "SOUND  -  M: MUTE", 1.15 * u, rgba(0.85, 0.90, 0.97, 0.9));
+        y += 20.0 * u;
+        self.sound_slider(bx, y, bw, "MASTER", VolumeChannel::Master, u);
+        y += 28.0 * u;
+        self.sound_slider(bx, y, bw, "SFX", VolumeChannel::Sfx, u);
+        y += 28.0 * u;
+        self.sound_slider(bx, y, bw, "MUSIC", VolumeChannel::Music, u);
+        y += 34.0 * u;
+        self.hud.text_centered(w * 0.5, y, "GRAPHICS  -  POTATO MODE FOR OLD PCs", 1.15 * u, rgba(0.85, 0.90, 0.97, 0.9));
+        let gbh = 24.0 * u;
+        y += 22.0 * u;
+        let gtxt = rgba(0.92, 0.95, 1.0, 0.95);
+        let s = *self.audio.settings();
+        let mut row = |hud: &mut Hud, label: &str, value: &str, sl: UiSlot, sr: UiSlot| {
+            let _ = (hud, label, value, sl, sr);
+        };
+        let _ = &mut row;
+        let row_h = 30.0 * u;
+        self.hud.text(bx, y + 7.0 * u, "PRESET", 1.15 * u, rgba(1.0, 0.92, 0.6, 0.95));
+        self.pause_mini(bx + 150.0 * u, y, 30.0 * u, gbh, "-", UiSlot::GraphicsPresetDown, u);
+        self.hud.text_centered(bx + 250.0 * u, y + 7.0 * u, s.preset_name(), 1.15 * u, rgba(1.0, 0.92, 0.6, 0.95));
+        self.pause_mini(bx + 350.0 * u, y, 30.0 * u, gbh, "+", UiSlot::GraphicsPresetUp, u);
+        y += row_h;
+        self.hud.text(bx, y + 7.0 * u, "DISTANCE", 1.15 * u, gtxt);
+        self.pause_mini(bx + 150.0 * u, y, 30.0 * u, gbh, "-", UiSlot::GraphicsRdDown, u);
+        self.hud.text_centered(bx + 245.0 * u, y + 7.0 * u, &format!("{} CHUNKS", self.render_dist), 1.15 * u, gtxt);
+        self.pause_mini(bx + 320.0 * u, y, 30.0 * u, gbh, "+", UiSlot::GraphicsRdUp, u);
+        y += row_h;
+        self.hud.text(bx, y + 7.0 * u, "SCALE", 1.15 * u, gtxt);
+        self.pause_mini(bx + 150.0 * u, y, 30.0 * u, gbh, "-", UiSlot::GraphicsScaleDown, u);
+        self.hud.text_centered(bx + 245.0 * u, y + 7.0 * u, &format!("{:.0}%", s.graphics_scale() * 100.0), 1.15 * u, gtxt);
+        self.pause_mini(bx + 320.0 * u, y, 30.0 * u, gbh, "+", UiSlot::GraphicsScaleUp, u);
+        y += row_h;
+        self.hud.text(bx, y + 7.0 * u, "MSAA", 1.15 * u, gtxt);
+        self.pause_mini(bx + 150.0 * u, y, 30.0 * u, gbh, "-", UiSlot::GraphicsMsaaDown, u);
+        self.hud.text_centered(bx + 245.0 * u, y + 7.0 * u, &format!("{}X (NEXT RUN)", s.graphics_msaa()), 1.0 * u, gtxt);
+        self.pause_mini(bx + 320.0 * u, y, 30.0 * u, gbh, "+", UiSlot::GraphicsMsaaUp, u);
+        y += row_h;
+        self.hud.text(bx, y + 7.0 * u, "SHADOWS", 1.15 * u, gtxt);
+        self.pause_mini(bx + 150.0 * u, y, 54.0 * u, gbh, if s.shadows { "ON" } else { "OFF" }, UiSlot::GraphicsShadows, u);
+        self.hud.text(bx + 220.0 * u, y + 7.0 * u, "PARTICLES", 1.15 * u, gtxt);
+        self.pause_mini(bx + 320.0 * u, y, 30.0 * u, gbh, "-", UiSlot::GraphicsParticlesDown, u);
+        self.pause_mini(bx + 380.0 * u, y, 30.0 * u, gbh, "+", UiSlot::GraphicsParticlesUp, u);
+        y += row_h;
+        self.hud.text(bx, y + 7.0 * u, "FPS LIMIT", 1.15 * u, gtxt);
+        self.pause_mini(bx + 150.0 * u, y, 30.0 * u, gbh, "-", UiSlot::GraphicsFpsDown, u);
+        let fps_txt = if s.graphics_fps_limit() == 0 { "VSYNC".to_string() } else { format!("{} FPS", s.graphics_fps_limit()) };
+        self.hud.text_centered(bx + 250.0 * u, y + 7.0 * u, &fps_txt, 1.15 * u, gtxt);
+        self.pause_mini(bx + 350.0 * u, y, 30.0 * u, gbh, "+", UiSlot::GraphicsFpsUp, u);
+        y += row_h + 14.0 * u;
+        self.worlds_button(w * 0.5 - 90.0 * u, y, 180.0 * u, 36.0 * u, "BACK", UiSlot::SettingsBack, u);
+        self.hud.text_centered(w * 0.5, h - 28.0 * u, "ALL GRAPHICS CHANGES APPLY LIVE EXCEPT MSAA   -   ESC: BACK", 1.1 * u, rgba(0.80, 0.84, 0.90, 0.85));
     }
 
     fn build_mods_hud(&mut self, w: f32, h: f32, u: f32) {
@@ -5961,6 +6075,8 @@ impl Renderer {
                 self.build_worlds_hud(w, h, u);
             } else if self.in_mods_menu {
                 self.build_mods_hud(w, h, u);
+            } else if self.in_settings_menu {
+                self.build_settings_hud(w, h, u);
             } else {
                 self.build_menu_hud(w, h, u);
             }
