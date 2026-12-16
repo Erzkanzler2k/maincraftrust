@@ -178,6 +178,19 @@ pub mod t {
     pub const MUSHROOM_CAP_BROWN: u8 = 202;
     pub const GEODE_SHELL: u8 = 203;
     pub const AMETHYST_BLOCK: u8 = 204;
+    pub const PRISMARINE: u8 = 205;
+    pub const SEA_LANTERN: u8 = 206;
+    /// preview-only armor material plates (cloth, iron, diamond)
+    pub const ARMOR_CLOTH: u8 = 207;
+    pub const ARMOR_IRON: u8 = 208;
+    pub const ARMOR_DIAMOND: u8 = 209;
+    // new mobs: wolf, iron golem, horse (210..215)
+    pub const WOLF_SKIN: u8 = 210;
+    pub const WOLF_FACE: u8 = 211;
+    pub const GOLEM_SKIN: u8 = 212;
+    pub const GOLEM_FACE: u8 = 213;
+    pub const HORSE_SKIN: u8 = 214;
+    pub const HORSE_FACE: u8 = 215;
 }
 
 pub type Rgba = [u8; 4];
@@ -1742,6 +1755,135 @@ pub fn build_atlas() -> Vec<u8> {
             }
         }
     }
+    // 205 prismarine: teal-green stone bricks with sea-weathered veins
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PRISMARINE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let brick = (y % 5 == 4) || ((x + if (y / 5) % 2 == 0 { 0 } else { 4 }) % 8 == 7);
+                let v = p.noise(x / 2, y / 2, 250) * 0.6 + p.noise(x, y, 251) * 0.4;
+                let c = if brick {
+                    [34, 84, 76]
+                } else if v > 0.65 {
+                    [96, 168, 150]
+                } else if v > 0.38 {
+                    [70, 142, 126]
+                } else {
+                    [50, 118, 106]
+                };
+                p.put(x, y, shade(c, (p.noise(x, y, 252) - 0.5) * 12.0));
+            }
+        }
+    }
+    // 206 sea lantern: pale cyan glowing core with a prismarine frame
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SEA_LANTERN };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let frame = x < 2 || y < 2 || x > 13 || y > 13;
+                let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+                let c = if frame {
+                    [70, 132, 120]
+                } else if d < 3.0 {
+                    [236, 255, 250]
+                } else if d < 5.5 {
+                    [176, 240, 230]
+                } else {
+                    [130, 208, 198]
+                };
+                p.put(x, y, shade(c, (p.noise(x, y, 253) - 0.5) * 10.0));
+            }
+        }
+    }
+    // 207..209 preview armor plates: cloth, iron, diamond
+    let plates: [[u8; 3]; 3] = [[224, 214, 196], [198, 202, 210], [88, 216, 210]];
+    for (i, col) in plates.iter().enumerate() {
+        let mut p = Painter { buf: &mut buf, tile: t::ARMOR_CLOTH + i as u8 };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x, y, 254 + i as u32);
+                let c = if v > 0.72 { [col[0] / 2 + 120, col[1] / 2 + 120, col[2] / 2 + 120] } else { *col };
+                p.put(x, y, shade(c, (v - 0.5) * 12.0));
+            }
+        }
+    }
+    // 210..215 wolf, iron golem and horse skins/faces
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::WOLF_SKIN };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let c = if p.noise(x, y, 260) > 0.62 { [200, 198, 192] } else { [156, 154, 150] };
+                p.put(x, y, shade(c, (p.noise(x, y, 261) - 0.5) * 10.0));
+            }
+        }
+        p.tile = t::WOLF_FACE;
+        for y in 0..TILE {
+            for x in 0..TILE {
+                p.put(x, y, shade([166, 162, 156], (p.noise(x, y, 262) - 0.5) * 8.0));
+            }
+        }
+        for x in [4usize, 5, 10, 11] {
+            p.put(x, 5, [30, 28, 28, 255]);
+            p.put(x, 6, [30, 28, 28, 255]);
+        }
+        for x in 6..10 {
+            for y in 9..13 {
+                p.put(x, y, [62, 58, 56, 255]);
+            }
+        }
+        p.put(7, 10, [20, 18, 18, 255]);
+        p.put(8, 10, [20, 18, 18, 255]);
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::GOLEM_SKIN };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let c = if p.noise(x / 2, y / 2, 263) > 0.55 { [212, 208, 198] } else { [186, 182, 172] };
+                p.put(x, y, shade(c, (p.noise(x, y, 264) - 0.5) * 10.0));
+            }
+        }
+        p.tile = t::GOLEM_FACE;
+        for y in 0..TILE {
+            for x in 0..TILE {
+                p.put(x, y, shade([192, 188, 178], (p.noise(x, y, 265) - 0.5) * 8.0));
+            }
+        }
+        for x in [4usize, 5, 10, 11] {
+            p.put(x, 6, [90, 150, 92, 255]);
+            p.put(x, 7, [70, 120, 72, 255]);
+        }
+        for x in [5usize, 6, 9, 10] {
+            p.put(x, 11, [110, 62, 52, 255]);
+        }
+    }
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::HORSE_SKIN };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let c = if p.noise(x, y, 266) > 0.65 { [150, 106, 70] } else { [124, 86, 56] };
+                p.put(x, y, shade(c, (p.noise(x, y, 267) - 0.5) * 10.0));
+            }
+        }
+        p.tile = t::HORSE_FACE;
+        for y in 0..TILE {
+            for x in 0..TILE {
+                p.put(x, y, shade([136, 94, 62], (p.noise(x, y, 268) - 0.5) * 8.0));
+            }
+        }
+        for x in [4usize, 5] {
+            p.put(x, 5, [28, 22, 20, 255]);
+        }
+        for x in [10usize, 11] {
+            p.put(x, 5, [28, 22, 20, 255]);
+        }
+        for y in 9..13 {
+            for x in 6..10 {
+                if (x + y) % 2 == 0 {
+                    p.put(x, y, [96, 64, 44, 255]);
+                }
+            }
+        }
+    }
     // 32 bookshelf
     {
         let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
@@ -2504,6 +2646,10 @@ mod tests {
             }
             assert!(painted > 20, "armor tile {} looks empty ({} pixels)", tile, painted);
         }
+        let prismarine = tile_avg(&buf, t::PRISMARINE);
+        assert!(prismarine[1] > prismarine[0] && prismarine[2] > prismarine[0], "prismarine should be teal: {prismarine:?}");
+        let lantern = tile_avg(&buf, t::SEA_LANTERN);
+        assert!(lantern[1] > 0.6 && lantern[2] > 0.6, "sea lantern should be pale cyan: {lantern:?}");
         let amethyst = tile_avg(&buf, t::AMETHYST_BLOCK);
         assert!(amethyst[0] > amethyst[1] && amethyst[2] > amethyst[1], "amethyst should be violet: {amethyst:?}");
         let mud = tile_avg(&buf, t::MUD);

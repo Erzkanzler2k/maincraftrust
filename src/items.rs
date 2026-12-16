@@ -239,7 +239,7 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
         DIAMOND_ORE | REDSTONE_ORE => (Some(ToolKind::Pickaxe), Some(2)),
         NETHER_QUARTZ_ORE => (Some(ToolKind::Pickaxe), Some(0)),
         NETHER_BRICK => (Some(ToolKind::Pickaxe), Some(0)),
-        PISTON | STICKY_PISTON | PISTON_HEAD | OBSERVER | OBSERVER_ON | GEODE_SHELL | AMETHYST_BLOCK => (Some(ToolKind::Pickaxe), Some(0)),
+        PISTON | STICKY_PISTON | PISTON_HEAD | OBSERVER | OBSERVER_ON | GEODE_SHELL | AMETHYST_BLOCK | PRISMARINE | SEA_LANTERN => (Some(ToolKind::Pickaxe), Some(0)),
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
@@ -335,7 +335,8 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::Spider => vec![ItemStack::new(ITEM_STRING, n)],
         MobKind::Piglin => vec![ItemStack::new(ITEM_GOLD_INGOT, n.min(1))],
         MobKind::WitherSkeleton => vec![ItemStack::new(ITEM_BONE, n), ItemStack::new(ITEM_COAL, 1)],
-        MobKind::Creeper | MobKind::Bat => vec![],
+        MobKind::IronGolem => vec![ItemStack::new(ITEM_IRON_INGOT, 1 + rng.int(2) as u8)],
+        MobKind::Creeper | MobKind::Bat | MobKind::Wolf | MobKind::Horse => vec![],
     }
 }
 

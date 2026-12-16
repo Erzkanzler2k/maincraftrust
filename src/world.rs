@@ -86,6 +86,8 @@ pub const RUIN_CELL: i32 = 64;
 pub const GEODE_CELL: i32 = 48;
 pub const SHAFT_CELL: i32 = 96;
 pub const LAVA_FALL_CELL: i32 = 40;
+pub const MONUMENT_CELL: i32 = 448;
+pub const BRIDGE_CELL: i32 = 96;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -1734,6 +1736,224 @@ impl World {
                 }
             }
         }
+        // ocean monuments (17x17 footprint: padding 9)
+        let (gx0, gx1) = ((x0 - 9).div_euclid(MONUMENT_CELL), (x1 + 9).div_euclid(MONUMENT_CELL));
+        let (gz0, gz1) = ((z0 - 9).div_euclid(MONUMENT_CELL), (z1 + 9).div_euclid(MONUMENT_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz)) = self.monument_site(gx, gz) {
+                    self.build_monument(blocks, cx, cz, wx, wz);
+                }
+            }
+        }
+        // river bridges (span up to 13 blocks along X, 5 wide along Z: padding 15)
+        let (gx0, gx1) = ((x0 - 15).div_euclid(BRIDGE_CELL), (x1 + 15).div_euclid(BRIDGE_CELL));
+        let (gz0, gz1) = ((z0 - 5).div_euclid(BRIDGE_CELL), (z1 + 5).div_euclid(BRIDGE_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz)) = self.bridge_site(gx, gz) {
+                    if let Some((lx, rx, dy)) = self.bridge_span(wx, wz) {
+                        self.build_bridge(blocks, cx, cz, wx, wz, lx, rx, dy);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Deterministic ocean monument site for cell (gx, gz) of the 448-block grid: half the cells
+    /// whose 17x17 footprint is open ocean with a fairly even seabed. Returns (center x, center z).
+    pub fn monument_site(&self, gx: i32, gz: i32) -> Option<(i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(7700));
+        if hv % 2 != 0 {
+            return None;
+        }
+        let wx = gx * MONUMENT_CELL + 64 + ((hv >> 4) % 320) as i32;
+        let wz = gz * MONUMENT_CELL + 64 + ((hv >> 14) % 320) as i32;
+        let (mut max_h, mut min_h) = (i32::MIN, i32::MAX);
+        for dz in -8..=8i32 {
+            for dx in -8..=8i32 {
+                let c = self.column_info(wx + dx, wz + dz);
+                if c.biome != Biome::Ocean {
+                    return None;
+                }
+                max_h = max_h.max(c.height);
+                min_h = min_h.min(c.height);
+            }
+        }
+        if max_h > SEA_LEVEL - 4 || max_h - min_h > 16 {
+            return None;
+        }
+        Some((wx, wz))
+    }
+
+    /// Stepped prismarine monument with a lit treasure room and two chests. The whole structure
+    /// uses a fixed underwater vertical layout (floor y=50 .. cap y=59) so it always stays below
+    /// the sea surface, and the terrain inside its footprint is reshaped to fit.
+    fn build_monument(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32) {
+        let y_base = SEA_LEVEL - 10; // 50: treasure room floor
+        let ty = SEA_LEVEL - 6; // 54: base tier top / room ceiling
+        let tier_top = |m: i32| -> i32 {
+            if m <= 1 {
+                SEA_LEVEL - 1
+            } else if m <= 3 {
+                SEA_LEVEL - 2
+            } else if m <= 5 {
+                SEA_LEVEL - 4
+            } else {
+                ty
+            }
+        };
+        for dz in -7..=7i32 {
+            for dx in -7..=7i32 {
+                let g = self.column_info(wx + dx, wz + dz).height;
+                let m = dx.abs().max(dz.abs());
+                let top = tier_top(m);
+                let start = g.min(y_base) + 1;
+                for y in start..=top {
+                    let corner = (m == 1 || m == 3 || m == 5 || m == 7)
+                        && dx.abs() == m
+                        && dz.abs() == m
+                        && y == top;
+                    let id = if corner || (dx == 0 && dz == 0 && y == top) { SEA_LANTERN } else { PRISMARINE };
+                    self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, id, true);
+                }
+                // water above the reshaped top (replaces any terrain that poked higher)
+                for y in (top + 1)..=SEA_LEVEL {
+                    self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, WATER, true);
+                }
+            }
+        }
+        // treasure room 11x11 inside the base tier, floor at y_base, ceiling at ty
+        for dz in -5..=5i32 {
+            for dx in -5..=5i32 {
+                for y in (y_base + 1)..ty {
+                    self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, AIR, true);
+                }
+            }
+        }
+        // door openings on all four sides
+        for k in -1..=1i32 {
+            for y in (y_base + 1)..=(y_base + 2) {
+                self.stamp(blocks, cx, cz, wx + 6, y, wz + k, AIR, true);
+                self.stamp(blocks, cx, cz, wx + 7, y, wz + k, AIR, true);
+                self.stamp(blocks, cx, cz, wx - 6, y, wz + k, AIR, true);
+                self.stamp(blocks, cx, cz, wx - 7, y, wz + k, AIR, true);
+                self.stamp(blocks, cx, cz, wx + k, y, wz + 6, AIR, true);
+                self.stamp(blocks, cx, cz, wx + k, y, wz + 7, AIR, true);
+                self.stamp(blocks, cx, cz, wx + k, y, wz - 6, AIR, true);
+                self.stamp(blocks, cx, cz, wx + k, y, wz - 7, AIR, true);
+            }
+        }
+        // treasure: gold centerpiece on the floor, two chests in opposite corners
+        self.stamp(blocks, cx, cz, wx, y_base, wz, GOLD_BLOCK, true);
+        self.stamp(blocks, cx, cz, wx - 3, y_base + 1, wz - 3, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 3, y_base + 1, wz + 3, CHEST, true);
+    }
+
+    /// Deterministic river bridge site for cell (gx, gz) of the 96-block grid.
+    pub fn bridge_site(&self, gx: i32, gz: i32) -> Option<(i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(8800));
+        if hv % 5 != 0 {
+            return None;
+        }
+        let wx = gx * BRIDGE_CELL + 16 + ((hv >> 4) % 64) as i32;
+        let wz = gz * BRIDGE_CELL + 16 + ((hv >> 14) % 64) as i32;
+        self.bridge_span(wx, wz)?;
+        Some((wx, wz))
+    }
+
+    /// Bridge span details for a river center: dry bank x coordinates on both sides along X and
+    /// the deck height (top of the highest bank, at least SEA_LEVEL+1).
+    pub fn bridge_span(&self, wx: i32, wz: i32) -> Option<(i32, i32, i32)> {
+        let c = self.column_info(wx, wz);
+        if c.height > SEA_LEVEL || c.biome == Biome::Ocean || c.biome == Biome::Beach {
+            return None;
+        }
+        if self.river_strength(wx, wz) < 0.6 {
+            return None;
+        }
+        let mut lx = None;
+        for k in 3..=12i32 {
+            let cc = self.column_info(wx - k, wz);
+            if cc.height > SEA_LEVEL && cc.biome != Biome::Ocean && cc.biome != Biome::Beach {
+                if cc.height > SEA_LEVEL + 6 {
+                    return None;
+                }
+                lx = Some(wx - k);
+                break;
+            }
+        }
+        let mut rx = None;
+        for k in 3..=12i32 {
+            let cc = self.column_info(wx + k, wz);
+            if cc.height > SEA_LEVEL && cc.biome != Biome::Ocean && cc.biome != Biome::Beach {
+                if cc.height > SEA_LEVEL + 6 {
+                    return None;
+                }
+                rx = Some(wx + k);
+                break;
+            }
+        }
+        let (lx, rx) = (lx?, rx?);
+        let hl = self.column_info(lx, wz).height;
+        let hr = self.column_info(rx, wz).height;
+        let deck_y = hl.max(hr).max(SEA_LEVEL + 1);
+        Some((lx, rx, deck_y))
+    }
+
+    /// Wooden plank bridge with log pillars down to the riverbed and plank/log railings.
+    fn build_bridge(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, lx: i32, rx: i32, dy: i32) {
+        let _ = wx;
+        for x in (lx - 1)..=(rx + 1) {
+            for z in (wz - 2)..=(wz + 2) {
+                for y in (dy + 1)..=(dy + 5) {
+                    self.stamp(blocks, cx, cz, x, y, z, AIR, true);
+                }
+            }
+        }
+        for x in lx..=rx {
+            for z in (wz - 2)..=(wz + 2) {
+                self.stamp(blocks, cx, cz, x, dy, z, OAK_PLANKS, true);
+            }
+        }
+        // embankment fill at both ends down to the ground
+        for &ex in &[lx, rx] {
+            for z in (wz - 2)..=(wz + 2) {
+                let g = self.column_info(ex, z).height;
+                for y in (g + 1)..dy {
+                    self.stamp(blocks, cx, cz, ex, y, z, COBBLE, true);
+                }
+            }
+        }
+        // log pillars into the riverbed along both deck edges
+        for x in lx..=rx {
+            let g_edge = (self.column_info(x, wz - 2).height).min(self.column_info(x, wz + 2).height);
+            for z in [wz - 2, wz + 2] {
+                if g_edge <= SEA_LEVEL {
+                    let g = self.column_info(x, z).height;
+                    if g > SEA_LEVEL {
+                        continue;
+                    }
+                    for y in (g + 1)..dy {
+                        self.stamp(blocks, cx, cz, x, y, z, OAK_LOG, true);
+                    }
+                }
+            }
+        }
+        // railings: plank rail on the outer edges, log posts every 4 blocks
+        for x in lx..=rx {
+            let post = (x - lx) % 4 == 0 || x == rx;
+            for z in [wz - 2, wz + 2] {
+                if post {
+                    self.stamp(blocks, cx, cz, x, dy + 1, z, OAK_LOG, true);
+                    self.stamp(blocks, cx, cz, x, dy + 2, z, OAK_LOG, true);
+                } else {
+                    self.stamp(blocks, cx, cz, x, dy + 1, z, OAK_PLANKS, true);
+                }
+            }
+        }
+        // a modest arched cap of planks over the middle is skipped: flat deck stays walkable
+        let _ = cz;
     }
 
     fn build_swamp_hut(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, gy: i32) {
@@ -2052,7 +2272,7 @@ impl World {
             if c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 24 {
                 return None;
             }
-            if !matches!(c.biome, Biome::Plains | Biome::Savanna) {
+            if !matches!(c.biome, Biome::Plains | Biome::Savanna | Biome::Taiga | Biome::Snowy | Biome::Desert) {
                 return None;
             }
         }
@@ -2077,7 +2297,14 @@ impl World {
     /// Entire village layout is deterministic from (center, hash): roads, a roofed well, a tilled
     /// crop plot and five houses, each with a chest (loot is rolled when a chest is first opened).
     fn build_village(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, hv: u32) {
-        let savanna = self.column_info(wx, wz).biome == Biome::Savanna;
+        let center_biome = self.column_info(wx, wz).biome;
+        let savanna = matches!(center_biome, Biome::Savanna | Biome::Desert);
+        let fixed_style: Option<u8> = match center_biome {
+            Biome::Savanna => Some(1),
+            Biome::Desert => Some(2),
+            Biome::Taiga | Biome::Snowy => Some(3),
+            _ => None,
+        };
         let mut rng = Rng::new((hv as u64) ^ 0x56494c4c41474501);
         let path = GRAVEL;
         // central well: 3x3 cobble rim around a water source, four oak posts and a plank roof
@@ -2116,7 +2343,7 @@ impl World {
         }
         self.build_farm(blocks, cx, cz, wx + 11, wz + 4, savanna);
         for &(ox, oz, w, d, door) in &VILLAGE_HOUSES {
-            let style = if savanna { 1 } else { rng.int(2) as u8 };
+            let style = fixed_style.unwrap_or_else(|| rng.int(2) as u8);
             self.build_house(blocks, cx, cz, wx + ox, wz + oz, w, d, door, style);
             let (dx, dz) = match door {
                 0 => (0, d / 2),
@@ -2148,7 +2375,7 @@ impl World {
         }
         let y = col.height as usize;
         let i = chunk_idx(lx as usize, y, lz as usize);
-        if matches!(blocks[i], GRASS | SAVANNA_GRASS | DIRT | PODZOL | SNOW) {
+        if matches!(blocks[i], GRASS | SAVANNA_GRASS | DIRT | PODZOL | SNOW | SAND | RED_SAND) {
             blocks[i] = path;
         }
         // clear plants and any tree standing on the path cell
@@ -2507,19 +2734,24 @@ impl World {
         // sinks more than 2 blocks below the highest corner of the footprint
         let door_ground = self.column_info(wx + door_x + out_dx, wz + door_z + out_dz).height;
         let fy = door_ground.max(top - 2);
-        let (upper, roof) = if style == 0 { (OAK_PLANKS, OAK_PLANKS) } else { (SANDSTONE, BRICKS) };
+        let (upper, roof, corner, base, floor_out, floor_in) = match style {
+            0 => (OAK_PLANKS, OAK_PLANKS, OAK_LOG, COBBLE, COBBLE, OAK_PLANKS),
+            1 => (SANDSTONE, BRICKS, OAK_LOG, COBBLE, COBBLE, OAK_PLANKS),
+            2 => (SANDSTONE, SANDSTONE, SANDSTONE, SANDSTONE, SANDSTONE, SANDSTONE),
+            _ => (OAK_PLANKS, COBBLE, OAK_LOG, COBBLE, COBBLE, OAK_PLANKS),
+        };
         for lz in 0..d {
             for lx in 0..w {
                 let (gx, gz) = (wx + lx, wz + lz);
                 let ground = self.column_info(gx, gz).height;
                 for y in (ground + 1)..=fy {
-                    self.stamp(blocks, cx, cz, gx, y, gz, COBBLE, true);
+                    self.stamp(blocks, cx, cz, gx, y, gz, base, true);
                 }
                 for y in (fy + 1)..=(fy + 9) {
                     self.stamp(blocks, cx, cz, gx, y, gz, AIR, true);
                 }
                 let edge = lx == 0 || lx == w - 1 || lz == 0 || lz == d - 1;
-                let floor_id = if edge { COBBLE } else { OAK_PLANKS };
+                let floor_id = if edge { floor_out } else { floor_in };
                 self.stamp(blocks, cx, cz, gx, fy, gz, floor_id, true);
             }
         }
@@ -2532,9 +2764,9 @@ impl World {
                     if !edge_x && !edge_z {
                         continue;
                     }
-                    let corner = edge_x && edge_z;
-                    let mut id = if corner { OAK_LOG } else if ly == 1 { COBBLE } else { upper };
-                    if !corner && (ly == 2 || ly == 3) {
+                    let is_corner = edge_x && edge_z;
+                    let mut id = if is_corner { corner } else if ly == 1 { base } else { upper };
+                    if !is_corner && (ly == 2 || ly == 3) {
                         let window = if edge_x { lz == 1 || lz == d - 2 } else { lx == 1 || lx == w - 2 };
                         if window {
                             id = GLASS;
@@ -7104,6 +7336,176 @@ mod tests {
         assert!((lm.pos.x - 4.0).abs() < 1e-4);
         let _ = std::fs::remove_file(&lp);
         let _ = std::fs::remove_file(&path);
+    }
+
+
+    #[test]
+    fn biome_villages_ocean_monument_and_river_bridges_generate() {
+        use crate::atlas::t;
+        // ---- villages in taiga/snowy and desert ----
+        for (want, seed_hint) in [
+            (Biome::Taiga, 20261214u32),
+            (Biome::Snowy, 20261214u32),
+            (Biome::Desert, 20261214u32),
+        ] {
+            let mut found = None;
+            'search: for seed in [seed_hint, 42, 7, 1, 99, 31337, 555, 1234, 2024, 77, 31415, 2026, 8888] {
+                let w = World::new(seed);
+                for rz in -9..=9 {
+                    for rx in -9..=9 {
+                        if let Some((vx, vz, _)) = w.village_site(rx, rz) {
+                            if w.column_info(vx, vz).biome == want {
+                                found = Some((seed, vx, vz));
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+            let (seed, vx, vz) = found.unwrap_or_else(|| panic!("no {:?} village site found", want));
+            let mut w = World::new(seed);
+            let (ccx, ccz) = (vx >> 4, vz >> 4);
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    w.ensure_chunk(ccx + dx, ccz + dz);
+                }
+            }
+            let mut chests = 0;
+            let mut sandstone = 0;
+            let mut planks = 0;
+            let mut cobble = 0;
+            for dz in -20..=20 {
+                for dx in -20..=20 {
+                    for y in (SEA_LEVEL..WORLD_HEIGHT as i32 - 4).rev() {
+                        match w.get_block(vx + dx, y, vz + dz) {
+                            CHEST => {
+                                chests += 1;
+                                break;
+                            }
+                            SANDSTONE => sandstone += 1,
+                            OAK_PLANKS => planks += 1,
+                            COBBLE => cobble += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            assert!(chests >= 5, "{:?} village should keep 5 chests, got {}", want, chests);
+            match want {
+                Biome::Desert => {
+                    assert!(sandstone >= 120, "desert village walls/roofs should be sandstone, got {}", sandstone);
+                    assert!(planks < sandstone, "desert village should not be mostly planks");
+                }
+                _ => {
+                    assert!(planks >= 80, "{:?} village walls should be planks, got {}", want, planks);
+                    assert!(cobble >= 60, "{:?} village should have cobble roof/foundation, got {}", want, cobble);
+                }
+            }
+        }
+
+        // ---- ocean monument ----
+        let mut mon = None;
+        'msearch: for seed in [42u32, 1, 777, 20261214, 31337, 99, 123, 2024, 7, 555, 1234, 77, 31415] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some((mx, mz)) = w.monument_site(gx, gz) {
+                        mon = Some((seed, mx, mz));
+                        break 'msearch;
+                    }
+                }
+            }
+        }
+        let (seed, mx, mz) = mon.expect("no ocean monument site found");
+        let mut w = World::new(seed);
+        let (mcx, mcz) = (mx >> 4, mz >> 4);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk(mcx + dx, mcz + dz);
+            }
+        }
+        let (mut prism, mut lanterns, mut chests, mut gold, mut air_room) = (0, 0, 0, 0, 0);
+        for y in (SEA_LEVEL - 20)..=(SEA_LEVEL + 2) {
+            for dz in -8..=8i32 {
+                for dx in -8..=8i32 {
+                    match w.get_block(mx + dx, y, mz + dz) {
+                        PRISMARINE => prism += 1,
+                        SEA_LANTERN => lanterns += 1,
+                        CHEST => chests += 1,
+                        GOLD_BLOCK => gold += 1,
+                        AIR if dx >= -5 && dx <= 5 && dz >= -5 && dz <= 5 => air_room += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(prism > 250, "monument should be built of prismarine, got {}", prism);
+        assert!(lanterns >= 4, "monument should be lit with sea lanterns, got {}", lanterns);
+        assert_eq!(gold, 1, "monument treasure room has one gold block");
+        assert_eq!(chests, 2, "monument treasure room has two chests");
+        assert!(air_room > 100, "monument treasure room should be hollow, got {} air", air_room);
+        // the whole monument stays underwater
+        for y in SEA_LEVEL..(SEA_LEVEL + 4) {
+            for dz in -8..=8i32 {
+                for dx in -8..=8i32 {
+                    assert!(
+                        !matches!(w.get_block(mx + dx, y, mz + dz), PRISMARINE | SEA_LANTERN),
+                        "monument pokes above the sea surface at y={}",
+                        y
+                    );
+                }
+            }
+        }
+        let _ = t::PRISMARINE;
+
+        // ---- river bridge ----
+        let mut br = None;
+        'bsearch: for seed in [20261214u32, 42, 7, 1, 99, 31337, 555, 1234, 2024, 77, 31415, 2026, 8888, 55555] {
+            let w = World::new(seed);
+            for gz in -5..=5 {
+                for gx in -5..=5 {
+                    if let Some((bx, bz)) = w.bridge_site(gx, gz) {
+                        if let Some((lx, rx, dy)) = w.bridge_span(bx, bz) {
+                            br = Some((seed, bx, bz, lx, rx, dy));
+                            break 'bsearch;
+                        }
+                    }
+                }
+            }
+        }
+        let (seed, bx, bz, lx, rx, dy) = br.expect("no river bridge site found");
+        let mut w = World::new(seed);
+        for cz in ((bz - 6) >> 4)..=((bz + 6) >> 4) {
+            for cx in ((lx - 1) >> 4)..=((rx + 1) >> 4) {
+                w.ensure_chunk(cx, cz);
+            }
+        }
+        for x in lx..=rx {
+            for z in (bz - 2)..=(bz + 2) {
+                assert_eq!(
+                    w.get_block(x, dy, z),
+                    OAK_PLANKS,
+                    "bridge deck missing at ({},{},{})",
+                    x,
+                    dy,
+                    z
+                );
+            }
+            for z in [bz - 2, bz + 2] {
+                assert!(matches!(w.get_block(x, dy + 1, z), OAK_PLANKS | OAK_LOG), "railing missing at x={}", x);
+                assert_eq!(w.get_block(x, dy + 1, bz), AIR, "walkway should be clear at x={}", x);
+            }
+        }
+        let mut pillars = 0;
+        for x in lx..=rx {
+            for z in [bz - 2, bz + 2] {
+                let g = w.column_info(x, z).height;
+                if g <= SEA_LEVEL && w.get_block(x, dy - 1, z) == OAK_LOG {
+                    pillars += 1;
+                }
+            }
+        }
+        assert!(pillars > 0, "bridge should have log pillars into the riverbed");
     }
 
 }

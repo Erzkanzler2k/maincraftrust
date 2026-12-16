@@ -39,6 +39,7 @@ pub fn light_emission(id: u8) -> u8 {
         LAVA | LAVA_FLOW1 | LAVA_FLOW2 | LAVA_FLOW3 | LAVA_FLOW4 | LAVA_FALLING => 15,
         REDSTONE_LAMP_ON => 15,
         GLOWSTONE => 15,
+        SEA_LANTERN => 15,
         FIRE => 15,
         NETHER_PORTAL => 11,
         REDSTONE_TORCH => 9,
@@ -752,6 +753,7 @@ mod tests {
         assert_eq!(light_emission(REDSTONE_LAMP_OFF), 0);
         assert_eq!(light_emission(REDSTONE_ORE), 0);
         assert_eq!(light_emission(GLOWSTONE), 15);
+        assert_eq!(light_emission(SEA_LANTERN), 15);
         assert_eq!(light_emission(NETHER_PORTAL), 11);
         assert_eq!(light_emission(FIRE), 15);
     }

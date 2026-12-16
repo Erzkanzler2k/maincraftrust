@@ -2047,6 +2047,18 @@ impl Renderer {
                 }
             }
             self.villager_villages.insert(plan.key);
+            let has_golem = self
+                .mobs
+                .iter()
+                .any(|m| m.kind == mobs::MobKind::IronGolem && m.pos.distance(plan.center) < 48.0);
+            if !has_golem {
+                let gx = plan.center.x.floor() as i32 + 3;
+                let gz = plan.center.z.floor() as i32;
+                let gy = self.world.column_info(gx, gz).height as f32 + 1.02;
+                let mut g = mobs::Mob::new(mobs::MobKind::IronGolem, Vec3::new(gx as f32 + 0.5, gy, gz as f32 + 0.5));
+                g.home = Vec3::new(plan.center.x, gy, plan.center.z);
+                self.mobs.push(g);
+            }
             self.villagers.extend(plan.villagers);
         }
         let mut gone: Vec<(i32, i32)> = Vec::new();
@@ -3597,6 +3609,25 @@ impl Renderer {
             self.audio.play(Sfx::UiOpen, None);
             rclick_used = true;
         }
+        // taming: right-click an untamed wolf while holding a bone
+        if rclick && !rclick_used && mob_is_target {
+            if let Some((idx, t)) = mob_hit {
+                let is_wolf = self.mobs[idx].kind == mobs::MobKind::Wolf;
+                let has_bone = held.map(|s| s.id == items::ITEM_BONE).unwrap_or(false);
+                if is_wolf && has_bone && !self.mobs[idx].tamed {
+                    self.mobs[idx].tamed = true;
+                    self.mobs[idx].hurt_timer = 0.0;
+                    self.mobs[idx].flee_timer = 0.0;
+                    self.consume_held(1);
+                    let point = eye + dir * t;
+                    self.spawn_particles_at(point, atlas::t::WOLF_FACE, 10);
+                    self.audio.play(Sfx::MobAmbient(mobs::MobKind::Wolf), Some(point));
+                    self.toast = Some(("WOLF TAMED".into(), 1.4));
+                    self.place_cooldown = 0.25;
+                    rclick_used = true;
+                }
+            }
+        }
         if rclick && !rclick_used {
             if let Some(h) = hit {
                 if h.id == LEVER {
@@ -4454,7 +4485,7 @@ impl Renderer {
                 let yaw = hx.clamp(-1.0, 1.0) * 0.85;
                 let head_pitch = (-hy.clamp(-1.0, 1.0)) * 0.5;
                 let swing = (self.tick * 1.8).sin() * 0.06;
-                build_player_model(yaw, head_pitch, swing, &mut verts, &mut idx);
+                build_player_model(yaw, head_pitch, swing, &self.player.inv.armor, &mut verts, &mut idx);
                 let n_idx = idx.len().min(1536);
                 if n_idx > 0 {
                     self.queue.write_buffer(&self.model_vb, 0, bytemuck::cast_slice(&verts));
@@ -5943,8 +5974,17 @@ fn push_model_box(verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, center: [f32;
     }
 }
 
-/// Steve-like blocky player model for the inventory preview. Front faces +Z.
-fn build_player_model(yaw: f32, head_pitch: f32, arm_swing: f32, verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+/// Steve-like blocky player model for the inventory preview. Front faces +Z. Equipped armor
+/// pieces (slots: 0 helmet, 1 chestplate, 2 leggings, 3 boots) are drawn as material-tinted
+/// overlay boxes on top of the base body.
+fn build_player_model(
+    yaw: f32,
+    head_pitch: f32,
+    arm_swing: f32,
+    armor: &[Option<ItemStack>; 4],
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
     use crate::atlas::t;
     verts.clear();
     indices.clear();
@@ -5960,6 +6000,28 @@ fn build_player_model(yaw: f32, head_pitch: f32, arm_swing: f32, verts: &mut Vec
         // legs: trousers + shoes
         push_model_box(verts, indices, [side * 0.125, 0.45, 0.0], [0.25, 0.50, 0.25], [t::PLAYER_PANTS; 6], 0.0, 0.0, yaw);
         push_model_box(verts, indices, [side * 0.125, 0.10, 0.01], [0.25, 0.20, 0.27], [t::PLAYER_SHOES; 6], 0.0, 0.0, yaw);
+    }
+    let tile_for = |k: usize| -> Option<u8> {
+        armor[k]
+            .and_then(|s| items::armor_info(s.id))
+            .filter(|(kind, _)| *kind as usize == k)
+            .map(|(_, tier)| t::ARMOR_CLOTH + tier.min(2))
+    };
+    if let Some(tile) = tile_for(0) {
+        push_model_box(verts, indices, [0.0, 1.82, 0.0], [0.55, 0.26, 0.55], [tile; 6], -head_pitch, 1.45, yaw);
+    }
+    if let Some(tile) = tile_for(1) {
+        push_model_box(verts, indices, [0.0, 1.09, 0.0], [0.55, 0.66, 0.30], [tile; 6], 0.0, 0.0, yaw);
+    }
+    if let Some(tile) = tile_for(2) {
+        for side in [-1.0f32, 1.0f32] {
+            push_model_box(verts, indices, [side * 0.125, 0.47, 0.0], [0.28, 0.48, 0.28], [tile; 6], 0.0, 0.0, yaw);
+        }
+    }
+    if let Some(tile) = tile_for(3) {
+        for side in [-1.0f32, 1.0f32] {
+            push_model_box(verts, indices, [side * 0.125, 0.11, 0.01], [0.28, 0.22, 0.30], [tile; 6], 0.0, 0.0, yaw);
+        }
     }
 }
 
@@ -6059,6 +6121,29 @@ mod tests {
         // ordinary building blocks are unaffected
         assert!(placement_supported(DIRT, GRASS, side));
         assert!(placement_supported(OAK_PLANKS, OAK_LOG, side));
+    }
+
+    #[test]
+    fn player_model_shows_equipped_armor_boxes() {
+        let mut v = Vec::new();
+        let mut i = Vec::new();
+        let empty: [Option<ItemStack>; 4] = [None; 4];
+        build_player_model(0.0, 0.0, 0.0, &empty, &mut v, &mut i);
+        let base_v = v.len();
+        let base_i = i.len();
+        assert_eq!(base_v, 10 * 24, "10 body boxes without armor");
+        let mut armor: [Option<ItemStack>; 4] = [None; 4];
+        for k in 0..4usize {
+            armor[k] = Some(ItemStack::new(items::armor_item(1, k as u8), 1));
+        }
+        build_player_model(0.0, 0.0, 0.0, &armor, &mut v, &mut i);
+        // helmet + chestplate + 2 leggings + 2 boots = 6 extra boxes
+        assert_eq!(v.len(), base_v + 6 * 24);
+        assert_eq!(i.len(), base_i + 6 * 36);
+        // an item in the wrong slot is ignored
+        armor[0] = Some(ItemStack::new(items::armor_item(1, 3), 1));
+        build_player_model(0.0, 0.0, 0.0, &armor, &mut v, &mut i);
+        assert_eq!(v.len(), base_v + 5 * 24);
     }
 
     #[test]

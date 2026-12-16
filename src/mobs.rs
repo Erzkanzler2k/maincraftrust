@@ -21,6 +21,9 @@ pub enum MobKind {
     Bat,
     Piglin,
     WitherSkeleton,
+    Wolf,
+    IronGolem,
+    Horse,
 }
 
 impl MobKind {
@@ -36,6 +39,9 @@ impl MobKind {
             MobKind::Bat => 7,
             MobKind::Piglin => 8,
             MobKind::WitherSkeleton => 9,
+            MobKind::Wolf => 10,
+            MobKind::IronGolem => 11,
+            MobKind::Horse => 12,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -50,6 +56,9 @@ impl MobKind {
             7 => Some(MobKind::Bat),
             8 => Some(MobKind::Piglin),
             9 => Some(MobKind::WitherSkeleton),
+            10 => Some(MobKind::Wolf),
+            11 => Some(MobKind::IronGolem),
+            12 => Some(MobKind::Horse),
             _ => None,
         }
     }
@@ -68,6 +77,9 @@ impl MobKind {
             MobKind::Bat => 6.0,
             MobKind::Piglin => 12.0,
             MobKind::WitherSkeleton => 16.0,
+            MobKind::Wolf => 8.0,
+            MobKind::IronGolem => 60.0,
+            MobKind::Horse => 20.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -82,6 +94,9 @@ impl MobKind {
             MobKind::Bat => 0.22,
             MobKind::Piglin => 0.32,
             MobKind::WitherSkeleton => 0.32,
+            MobKind::Wolf => 0.4,
+            MobKind::IronGolem => 0.45,
+            MobKind::Horse => 0.55,
         }
     }
     pub fn height(self) -> f32 {
@@ -96,6 +111,9 @@ impl MobKind {
             MobKind::Bat => 0.45,
             MobKind::Piglin => 1.8,
             MobKind::WitherSkeleton => 1.85,
+            MobKind::Wolf => 0.85,
+            MobKind::IronGolem => 2.62,
+            MobKind::Horse => 1.75,
         }
     }
     pub fn speed(self) -> f32 {
@@ -110,6 +128,9 @@ impl MobKind {
             MobKind::Bat => 3.4,
             MobKind::Piglin => 2.3,
             MobKind::WitherSkeleton => 2.2,
+            MobKind::Wolf => 2.8,
+            MobKind::IronGolem => 1.4,
+            MobKind::Horse => 1.9,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -124,6 +145,9 @@ impl MobKind {
             MobKind::Bat => t::BAT_SKIN,
             MobKind::Piglin => t::PIGLIN_SKIN,
             MobKind::WitherSkeleton => t::WITHER_SKIN,
+            MobKind::Wolf => t::WOLF_SKIN,
+            MobKind::IronGolem => t::GOLEM_SKIN,
+            MobKind::Horse => t::HORSE_SKIN,
         }
     }
     pub fn name(self) -> &'static str {
@@ -138,6 +162,9 @@ impl MobKind {
             MobKind::Bat => "Bat",
             MobKind::Piglin => "Zombie Piglin",
             MobKind::WitherSkeleton => "Wither Skeleton",
+            MobKind::Wolf => "Wolf",
+            MobKind::IronGolem => "Iron Golem",
+            MobKind::Horse => "Horse",
         }
     }
 }
@@ -258,6 +285,36 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
             bx(0.0, 1.58, 0.0, 0.46, 0.46, 0.46, t::WITHER_SKIN, Some(t::WITHER_FACE), 0, 0.0),
             bx(0.36, 1.45, 0.66, 0.08, 0.14, 0.8, t::WITHER_SKIN, None, 0, 0.0),
         ],
+        MobKind::Wolf => {
+            let mut v = vec![
+                bx(0.0, 0.56, 0.0, 0.44, 0.42, 0.86, t::WOLF_SKIN, None, 0, 0.0),
+                bx(0.0, 0.68, 0.52, 0.38, 0.36, 0.4, t::WOLF_SKIN, Some(t::WOLF_FACE), 0, 0.0),
+                bx(0.0, 0.68, -0.5, 0.12, 0.12, 0.36, t::WOLF_SKIN, None, 0, 0.0),
+            ];
+            for (sx, sz, sw) in [(-0.14f32, 0.28f32, 1), (0.14, 0.28, 2), (-0.14, -0.28, 2), (0.14, -0.28, 1)] {
+                v.push(bx(sx, 0.18, sz, 0.16, 0.36, 0.16, t::WOLF_SKIN, None, sw, 0.36));
+            }
+            v
+        }
+        MobKind::IronGolem => vec![
+            bx(-0.22, 0.55, 0.0, 0.3, 1.1, 0.32, t::GOLEM_SKIN, None, 1, 1.1),
+            bx(0.22, 0.55, 0.0, 0.3, 1.1, 0.32, t::GOLEM_SKIN, None, 2, 1.1),
+            bx(0.0, 1.65, 0.0, 0.9, 1.0, 0.5, t::GOLEM_SKIN, None, 0, 0.0),
+            bx(-0.64, 1.55, 0.16, 0.3, 1.3, 0.3, t::GOLEM_SKIN, None, 0, 0.0),
+            bx(0.64, 1.55, 0.16, 0.3, 1.3, 0.3, t::GOLEM_SKIN, None, 0, 0.0),
+            bx(0.0, 2.34, 0.04, 0.55, 0.55, 0.5, t::GOLEM_SKIN, Some(t::GOLEM_FACE), 0, 0.0),
+        ],
+        MobKind::Horse => {
+            let mut v = vec![
+                bx(0.0, 1.02, 0.0, 0.62, 0.68, 1.2, t::HORSE_SKIN, None, 0, 0.0),
+                bx(0.0, 1.55, 0.62, 0.36, 0.62, 0.4, t::HORSE_SKIN, None, 0, 0.0),
+                bx(0.0, 1.95, 0.82, 0.38, 0.4, 0.52, t::HORSE_SKIN, Some(t::HORSE_FACE), 0, 0.0),
+            ];
+            for (sx, sz, sw) in [(-0.2f32, 0.42f32, 1), (0.2, 0.42, 2), (-0.2, -0.42, 2), (0.2, -0.42, 1)] {
+                v.push(bx(sx, 0.33, sz, 0.18, 0.66, 0.18, t::HORSE_SKIN, None, sw, 0.66));
+            }
+            v
+        }
     }
 }
 
@@ -287,6 +344,8 @@ pub struct Mob {
     /// seconds left burning after lava contact (not saved)
     pub burning: f32,
     pub burn_tick: f32,
+    /// tamed wolf companion (transient, set by right-clicking a wolf with a bone)
+    pub tamed: bool,
 }
 
 impl Mob {
@@ -312,6 +371,7 @@ impl Mob {
             home: pos,
             burning: 0.0,
             burn_tick: 0.0,
+            tamed: false,
         }
     }
 
@@ -607,6 +667,13 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
     let mut blasts: Vec<Vec3> = Vec::new();
     let mut arrow_shots: Vec<Vec3> = Vec::new();
     let mut hisses: Vec<Vec3> = Vec::new();
+    let hostiles: Vec<(usize, Vec3)> = mobs
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x.kind.hostile() && x.health > 0.0)
+        .map(|(i, x)| (i, x.pos))
+        .collect();
+    let mut attacks: Vec<(usize, f32, Vec3)> = Vec::new();
 
     for m in mobs.iter_mut() {
         m.hurt_timer = (m.hurt_timer - dt).max(0.0);
@@ -803,6 +870,75 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                     m.vel.y = 2.8;
                 }
             }
+        } else if m.kind == MobKind::Wolf && m.tamed {
+            // tamed wolf: guard the player from nearby hostiles, otherwise follow them
+            let mut target: Option<(usize, Vec3)> = None;
+            let mut best = 12.0f32;
+            for &(hi, hp) in &hostiles {
+                let d = hp.distance(m.pos);
+                if d < best {
+                    best = d;
+                    target = Some((hi, hp));
+                }
+            }
+            if let Some((ti, tp)) = target {
+                wish = if best > 1.3 {
+                    Vec3::new(tp.x - m.pos.x, 0.0, tp.z - m.pos.z).normalize_or_zero()
+                } else {
+                    Vec3::ZERO
+                };
+                if best < 1.9 && m.attack_cooldown <= 0.0 {
+                    m.attack_cooldown = 0.8;
+                    attacks.push((ti, 2.0, m.pos));
+                }
+            } else if horiz_dist > 4.5 {
+                wish = Vec3::new(to_player.x, 0.0, to_player.z).normalize_or_zero();
+            } else {
+                m.wander_timer -= dt;
+                if m.wander_timer <= 0.0 {
+                    m.wander_timer = 2.0 + rng.f32() * 4.0;
+                    let a = rng.f32() * std::f32::consts::TAU;
+                    m.wander_dir = if rng.f32() < 0.5 { Vec3::ZERO } else { Vec3::new(a.cos(), 0.0, a.sin()) };
+                }
+                wish = m.wander_dir;
+            }
+        } else if m.kind == MobKind::IronGolem {
+            // village guardian: attack hostiles around its home, otherwise patrol near home
+            let mut target: Option<(usize, Vec3)> = None;
+            let mut best = 16.0f32;
+            for &(hi, hp) in &hostiles {
+                let dh = (hp.x - m.home.x).abs().max((hp.z - m.home.z).abs());
+                let d = hp.distance(m.pos);
+                if dh < 16.0 && d < best {
+                    best = d;
+                    target = Some((hi, hp));
+                }
+            }
+            if let Some((ti, tp)) = target {
+                wish = if best > 1.6 {
+                    Vec3::new(tp.x - m.pos.x, 0.0, tp.z - m.pos.z).normalize_or_zero()
+                } else {
+                    Vec3::ZERO
+                };
+                if best < 2.2 && m.attack_cooldown <= 0.0 {
+                    m.attack_cooldown = 1.2;
+                    attacks.push((ti, 6.0, m.pos));
+                }
+            } else {
+                let from_home = m.pos - m.home;
+                let dh = (from_home.x * from_home.x + from_home.z * from_home.z).sqrt();
+                if dh > 6.0 {
+                    wish = Vec3::new(-from_home.x, 0.0, -from_home.z).normalize_or_zero();
+                } else {
+                    m.wander_timer -= dt;
+                    if m.wander_timer <= 0.0 {
+                        m.wander_timer = 3.0 + rng.f32() * 4.0;
+                        let a = rng.f32() * std::f32::consts::TAU;
+                        m.wander_dir = if rng.f32() < 0.5 { Vec3::ZERO } else { Vec3::new(a.cos(), 0.0, a.sin()) * 0.6 };
+                    }
+                    wish = m.wander_dir;
+                }
+            }
         } else {
             // passive animals (and daytime spiders): wander or flee when hurt
             if m.flee_timer > 0.0 {
@@ -883,6 +1019,22 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
         }
         if m.pos.y < -10.0 {
             m.health = 0.0;
+        }
+    }
+
+    // wolf bites and golem punches land after the AI loop so no mob is borrowed twice
+    for (ti, dmg, from) in attacks {
+        if let Some(t) = mobs.get_mut(ti) {
+            if t.health > 0.0 {
+                t.health -= dmg;
+                t.hurt_timer = 0.3;
+                let dx = t.pos.x - from.x;
+                let dz = t.pos.z - from.z;
+                let l = (dx * dx + dz * dz).sqrt().max(0.001);
+                t.vel.x += dx / l * 3.5;
+                t.vel.z += dz / l * 3.5;
+                t.vel.y += 2.5;
+            }
         }
     }
 
@@ -1012,10 +1164,19 @@ pub fn try_spawn(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut
                 _ => MobKind::Creeper,
             }
         } else {
-            match rng.int(3) {
-                0 => MobKind::Pig,
-                1 => MobKind::Sheep,
-                _ => MobKind::Cow,
+            use crate::world::Biome;
+            let biome = world.column_info(x, z).biome;
+            let roll = rng.f32();
+            if roll < 0.14 && matches!(biome, Biome::Forest | Biome::Taiga | Biome::Snowy | Biome::DarkForest) {
+                MobKind::Wolf
+            } else if roll < 0.30 && matches!(biome, Biome::Plains | Biome::Savanna) {
+                MobKind::Horse
+            } else {
+                match rng.int(3) {
+                    0 => MobKind::Pig,
+                    1 => MobKind::Sheep,
+                    _ => MobKind::Cow,
+                }
             }
         };
         if !want_hostile {
@@ -1594,6 +1755,72 @@ mod tests {
         assert!(hostile.is_empty());
         assert!(cues.iter().any(|c| c.player));
         let _ = &mut w;
+    }
+
+
+    #[test]
+    fn new_mobs_mesh_save_and_stats() {
+        for kind in [MobKind::Wolf, MobKind::IronGolem, MobKind::Horse] {
+            assert!(!kind.hostile());
+            assert!(kind.max_health() > 0.0);
+            let m = Mob::new(kind, Vec3::new(2.0, 70.0, 3.0));
+            let mut v = Vec::new();
+            let mut i = Vec::new();
+            build_mob_mesh(&[m], &mut v, &mut i);
+            let boxes = boxes_for(kind).len();
+            assert_eq!(v.len(), boxes * 24);
+            assert_eq!(i.len(), boxes * 36);
+            assert!(v.iter().all(|x| x.pos.iter().all(|c| c.is_finite())));
+            // save roundtrip keeps the new kind ids
+            let mut out = Vec::new();
+            MobSave { kind, pos: Vec3::new(4.0, 60.0, -3.0), yaw: 0.7, health: 5.0 }.write(&mut out);
+            let mut cur = crate::world::Cursor { data: &out, pos: 0 };
+            let back = MobSave::read(&mut cur).expect("new mob save read");
+            assert_eq!(back.kind, kind);
+            let mob = back.into_mob();
+            assert!((mob.health - 5.0).abs() < 1e-4);
+        }
+        let mut rng = Rng::new(3);
+        assert!(!crate::items::mob_loot(MobKind::IronGolem, &mut rng).is_empty());
+        assert!(crate::items::mob_loot(MobKind::Horse, &mut rng).is_empty());
+        assert!(crate::items::mob_loot(MobKind::Wolf, &mut rng).is_empty());
+    }
+
+    #[test]
+    fn tamed_wolf_and_iron_golem_guard_against_hostiles() {
+        // tamed wolf bites a zombie next to it
+        let (mut world, gy) = flat_arena();
+        world.time = 0.75 * crate::world::DAY_LENGTH;
+        let mut wolf = Mob::new(MobKind::Wolf, Vec3::new(6.5, gy as f32 + 1.02, 6.5));
+        wolf.tamed = true;
+        let mut mobs = vec![wolf, Mob::new(MobKind::Zombie, Vec3::new(8.5, gy as f32 + 1.02, 6.5))];
+        let mut player = Player::new(Vec3::new(12.5, gy as f32 + 1.02, 12.5));
+        let mut rng = Rng::new(17);
+        let mut arrows = Vec::new();
+        for _ in 0..90 {
+            let _ = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
+        }
+        let zombie = mobs.iter().find(|m| m.kind == MobKind::Zombie).expect("zombie still alive");
+        assert!(zombie.health < 20.0, "tamed wolf should have bitten the zombie (hp {})", zombie.health);
+
+        // iron golem punches a zombie near its village home
+        let (mut world, gy) = flat_arena();
+        world.time = 0.75 * crate::world::DAY_LENGTH;
+        let mut golem = Mob::new(MobKind::IronGolem, Vec3::new(8.5, gy as f32 + 1.02, 12.5));
+        golem.home = golem.pos;
+        let mut mobs = vec![golem, Mob::new(MobKind::Zombie, Vec3::new(10.5, gy as f32 + 1.02, 12.5))];
+        let mut player = Player::new(Vec3::new(20.5, gy as f32 + 1.02, 20.5));
+        let mut rng = Rng::new(23);
+        let mut arrows = Vec::new();
+        for _ in 0..45 {
+            let _ = update_mobs(&mut world, &mut mobs, &mut player, &mut arrows, 1.0 / 60.0, &mut rng);
+        }
+        let zombie = mobs.iter().find(|m| m.kind == MobKind::Zombie).expect("zombie still alive");
+        assert!(
+            zombie.health <= 14.5,
+            "iron golem should have punched the zombie for 6 (hp {})",
+            zombie.health
+        );
     }
 
 }

@@ -151,6 +151,9 @@ pub const MUSHROOM_CAP_BROWN: u8 = 111;
 // crystal geode blocks in deep caves
 pub const GEODE_SHELL: u8 = 112;
 pub const AMETHYST_BLOCK: u8 = 113;
+// ocean monument blocks
+pub const PRISMARINE: u8 = 114;
+pub const SEA_LANTERN: u8 = 115;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -177,7 +180,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 114;
+pub const BLOCK_COUNT: usize = 116;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -332,6 +335,8 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: MUSHROOM_CAP_BROWN, ..cube("Brown Mushroom Block", t::MUSHROOM_CAP_BROWN, t::MUSHROOM_CAP_BROWN, t::MUSHROOM_CAP_BROWN, true, 0.4) }, // 111
     BlockDef { drop: GEODE_SHELL, ..cube("Geode Shell", t::GEODE_SHELL, t::GEODE_SHELL, t::GEODE_SHELL, true, 1.8) }, // 112
     BlockDef { drop: AMETHYST_BLOCK, ..cube("Block of Amethyst", t::AMETHYST_BLOCK, t::AMETHYST_BLOCK, t::AMETHYST_BLOCK, true, 1.5) }, // 113
+    BlockDef { drop: PRISMARINE, ..cube("Prismarine", t::PRISMARINE, t::PRISMARINE, t::PRISMARINE, true, 1.5) },          // 114
+    BlockDef { drop: SEA_LANTERN, ..cube("Sea Lantern", t::SEA_LANTERN, t::SEA_LANTERN, t::SEA_LANTERN, true, 0.3) },    // 115
 ];
 
 #[inline]

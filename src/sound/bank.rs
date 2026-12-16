@@ -486,6 +486,42 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
             let out = mix_all(&parts, dur, 0.78);
             (out, dur)
         }
+        MobKind::Wolf => {
+            let (f0, f1, dur, dec) = match text {
+                "ambient" => (460.0, 360.0, 0.2, 0.1),
+                "hurt" => (560.0, 440.0, 0.16, 0.08),
+                _ => (520.0, 260.0, 0.34, 0.16),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.008, dec, 0.8, 24.0, 0.06);
+            synth::lowpass(&mut v, 1600.0, SR);
+            (v, dur)
+        }
+        MobKind::IronGolem => {
+            let (f0, f1, dur, dec) = match text {
+                "ambient" => (92.0, 68.0, 0.7, 0.36),
+                "hurt" => (130.0, 96.0, 0.36, 0.16),
+                _ => (100.0, 52.0, 0.8, 0.4),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.03, dec, 0.85, 4.0, 0.03);
+            let nz = noise(dur, 700.0, 180.0, 0.03, dec, 0.35, rng);
+            for (i, n) in nz.iter().enumerate() {
+                if i < v.len() {
+                    v[i] += n;
+                }
+            }
+            synth::lowpass(&mut v, 520.0, SR);
+            (v, dur)
+        }
+        MobKind::Horse => {
+            let (f0, f1, dur, dec) = match text {
+                "ambient" => (520.0, 340.0, 0.5, 0.24),
+                "hurt" => (640.0, 480.0, 0.28, 0.12),
+                _ => (560.0, 300.0, 0.55, 0.26),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.02, dec, 0.8, 11.0, 0.09);
+            synth::lowpass(&mut v, 1900.0, SR);
+            (v, dur)
+        }
     }
 }
 
