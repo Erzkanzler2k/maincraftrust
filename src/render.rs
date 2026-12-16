@@ -425,7 +425,30 @@ impl Renderer {
             4 => 4,
             _ => 2,
         };
-        let sample_count = if msaa_req > 1 { msaa_req } else { 1 };
+        // not every adapter/device supports 2x MSAA on Depth32Float; without the
+        // TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES feature only 1x and 4x are guaranteed
+        let depth_flags = adapter.get_texture_format_features(wgpu::TextureFormat::Depth32Float).flags;
+        let color_flags = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba8Unorm).flags;
+        let adapter_specific = device
+            .features()
+            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
+        let msaa_supported = |n: u32| {
+            if n <= 1 {
+                true
+            } else if adapter_specific {
+                depth_flags.sample_count_supported(n) && color_flags.sample_count_supported(n)
+            } else {
+                n == 4
+            }
+        };
+        let mut sample_count = if msaa_req > 1 { msaa_req } else { 1 };
+        if !msaa_supported(sample_count) {
+            sample_count = [4u32, 2, 1]
+                .into_iter()
+                .find(|&n| n <= msaa_req && msaa_supported(n))
+                .unwrap_or(1);
+        }
+        log::info!("MSAA requested {}x, using {}x", msaa_req, sample_count);
         let (depth_view, scene_msaa_view, scene_resolve_view) = create_targets(&device, &config, sample_count);
 
         // scene texture layout (post-processing input)
