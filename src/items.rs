@@ -353,7 +353,7 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
         PISTON | STICKY_PISTON | PISTON_HEAD | OBSERVER | OBSERVER_ON | GEODE_SHELL | AMETHYST_BLOCK | PRISMARINE | SEA_LANTERN => (Some(ToolKind::Pickaxe), Some(0)),
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
-        OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
+        OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | AUTUMN_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
         OAK_STAIRS | OAK_SLAB | OAK_FENCE | OAK_TRAPDOOR | BARREL | TABLE => (Some(ToolKind::Axe), None),
         GLASS_PANE => (Some(ToolKind::Pickaxe), None),
         GRASS | DIRT | SAND | RED_SAND | GRAVEL | SNOW | PODZOL | SAVANNA_GRASS | SANDSTONE | MUD => (Some(ToolKind::Shovel), None),
@@ -543,7 +543,7 @@ impl Inventory {
     pub fn count_ingredient(&self, ing: Ingredient) -> u32 {
         match ing {
             Ingredient::Item(id) => self.count(id),
-            Ingredient::AnyLog => [OAK_LOG, BIRCH_LOG, CHERRY_LOG, JUNGLE_LOG].iter().map(|&b| self.count(b as u16)).sum(),
+            Ingredient::AnyLog => [OAK_LOG, BIRCH_LOG, CHERRY_LOG, JUNGLE_LOG, AUTUMN_LOG].iter().map(|&b| self.count(b as u16)).sum(),
         }
     }
 
@@ -580,7 +580,7 @@ impl Inventory {
             Ingredient::Item(id) => self.consume_id(id, n),
             Ingredient::AnyLog => {
                 let mut left = n;
-                for b in [OAK_LOG, BIRCH_LOG, CHERRY_LOG, JUNGLE_LOG] {
+                for b in [OAK_LOG, BIRCH_LOG, CHERRY_LOG, JUNGLE_LOG, AUTUMN_LOG] {
                     if left == 0 {
                         break;
                     }
@@ -1097,7 +1097,7 @@ pub fn smelt_result(id: u16) -> Option<u16> {
         x if x == ITEM_RAW_IRON => Some(ITEM_IRON_INGOT),
         x if x == ITEM_RAW_GOLD => Some(ITEM_GOLD_INGOT),
         x if x == ITEM_RAW_COPPER => Some(ITEM_COPPER_INGOT),
-        x if x == OAK_LOG as u16 || x == BIRCH_LOG as u16 || x == CHERRY_LOG as u16 || x == JUNGLE_LOG as u16 => Some(ITEM_CHARCOAL),
+        x if x == OAK_LOG as u16 || x == BIRCH_LOG as u16 || x == CHERRY_LOG as u16 || x == JUNGLE_LOG as u16 || x == AUTUMN_LOG as u16 => Some(ITEM_CHARCOAL),
 
         x if x == SAND as u16 => Some(GLASS as u16),
         x if x == COBBLE as u16 => Some(STONE as u16),

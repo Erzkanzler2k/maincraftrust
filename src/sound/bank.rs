@@ -101,18 +101,18 @@ fn hash_name(s: &str) -> u64 {
 
 fn family_of(id: u8) -> Family {
     match id {
-        GRASS | DIRT | PODZOL | FARMLAND | SAVANNA_GRASS | CAVE_MOSS => Family::Earth,
+        GRASS | DIRT | PODZOL | FARMLAND | SAVANNA_GRASS | CAVE_MOSS | MYCELIUM => Family::Earth,
         STONE | COBBLE | STONE_BRICKS | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | SPAWNER
         | MOSSY_COBBLE | SANDSTONE | BEDROCK => Family::Stone,
         SAND | RED_SAND => Family::Sand,
         GRAVEL => Family::Gravel,
         SNOW => Family::Snow,
-        OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_PLANKS | CRAFTING_TABLE | FURNACE
+        OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | AUTUMN_LOG | OAK_PLANKS | CRAFTING_TABLE | FURNACE
         | CHEST => Family::Wood,
         BOOKSHELF => Family::Bookshelf,
-        OAK_LEAVES | BIRCH_LEAVES | CHERRY_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES => Family::Leaves,
+        OAK_LEAVES | BIRCH_LEAVES | CHERRY_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES | AUTUMN_LEAVES => Family::Leaves,
         TALL_GRASS | POPPY | DANDELION | CACTUS | DEAD_BUSH | DRY_GRASS | FERN | STALAGMITE
-        | STALACTITE | GLOW_MUSHROOM | CAVE_MUSHROOM | TORCH => Family::Plant,
+        | STALACTITE | GLOW_MUSHROOM | CAVE_MUSHROOM | KELP | SEAGRASS | BLUE_FLOWER | WHITE_FLOWER | TORCH => Family::Plant,
         GLASS => Family::Glass,
         ICE => Family::Ice,
         WOOL_WHITE..=WOOL_BLACK => Family::Wool,

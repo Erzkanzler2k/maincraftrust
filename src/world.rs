@@ -123,6 +123,10 @@ pub enum Biome {
     Swamp,
     DarkForest,
     BambooJungle,
+    MushroomFields,
+    FrozenOcean,
+    FlowerMeadow,
+    AutumnForest,
 }
 
 impl Biome {
@@ -143,6 +147,10 @@ impl Biome {
             Biome::Swamp => "Swamp",
             Biome::DarkForest => "Dark Forest",
             Biome::BambooJungle => "Bamboo Jungle",
+            Biome::MushroomFields => "Mushroom Fields",
+            Biome::FrozenOcean => "Frozen Ocean",
+            Biome::FlowerMeadow => "Flower Meadow",
+            Biome::AutumnForest => "Autumn Forest",
         }
     }
 }
@@ -603,7 +611,7 @@ impl World {
         let bad_w = smoothstep(0.16, 0.36, temp_b) * (1.0 - smoothstep(-0.30, -0.10, humid_b));
 
         let mut biome = if cont < -0.27 {
-            Biome::Ocean
+            if temp_b < -0.30 { Biome::FrozenOcean } else { Biome::Ocean }
         } else if temp_b > 0.2 {
             if humid_b < -0.12 {
                 Biome::Badlands
@@ -617,12 +625,18 @@ impl World {
             if humid_b < 0.02 { Biome::Desert } else { Biome::Savanna }
         } else if temp_b < -0.2 {
             if humid_b > 0.08 { Biome::Taiga } else { Biome::Snowy }
+        } else if weird > 0.36 && temp_b > -0.05 && temp_b < 0.30 && humid_b > 0.0 {
+            Biome::MushroomFields
+        } else if weird > 0.04 && temp_b > 0.0 && temp_b < 0.18 && humid_b > 0.03 && humid_b < 0.16 {
+            Biome::FlowerMeadow
         } else if temp_b > 0.04 && humid_b > 0.22 {
             if weird > 0.10 { Biome::BambooJungle } else { Biome::Jungle }
         } else if humid_b > 0.20 && (-0.08..=0.20).contains(&temp_b) && weird < -0.03 {
             Biome::Swamp
         } else if humid_b > 0.07 {
-            if (-0.12..=0.13).contains(&temp_b) && weird > 0.02 {
+            if humid_b > 0.16 && temp_b > 0.0 && temp_b < 0.18 && weird > 0.12 {
+                Biome::AutumnForest
+            } else if (-0.12..=0.13).contains(&temp_b) && weird > 0.02 {
                 Biome::CherryGrove
             } else if humid_b > 0.10 && temp_b <= 0.04 && weird < -0.03 {
                 Biome::DarkForest
@@ -671,7 +685,7 @@ impl World {
 
         // canyons: winding dry gorges with stepped terraces
         let mut canyon = 0.0f32;
-        if !matches!(biome, Biome::Ocean | Biome::Beach | Biome::Swamp) && raw > SEA_LEVEL as f32 + 10.0 {
+        if !matches!(biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach | Biome::Swamp) && raw > SEA_LEVEL as f32 + 10.0 {
             let cs = self.canyon_strength(x, z);
             if cs > 0.0 {
                 canyon = cs;
@@ -689,7 +703,7 @@ impl World {
         // ravines: narrow, very deep fissures with steep 2-block stepped walls
         let mut ravine = 0.0f32;
         if canyon <= 0.05
-            && !matches!(biome, Biome::Ocean | Biome::Beach | Biome::Swamp)
+            && !matches!(biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach | Biome::Swamp)
             && raw > SEA_LEVEL as f32 + 8.0
         {
             let rs = self.ravine_strength(x, z);
@@ -705,7 +719,8 @@ impl World {
         }
 
         // ocean: archipelagos (islands in open ocean), trenches and shallow reef shelves
-        let was_ocean = biome == Biome::Ocean;
+        let was_ocean = matches!(biome, Biome::Ocean | Biome::FrozenOcean);
+        let frozen_ocean = biome == Biome::FrozenOcean;
         let mut ocean_feat = OceanFeature::None;
         let mut island = false;
         if was_ocean {
@@ -746,7 +761,7 @@ impl World {
         }
 
         // rivers: winding channels carved below sea level through low and mid land
-        if !matches!(biome, Biome::Ocean | Biome::Beach | Biome::Badlands) && cont > -0.15 && raw < 82.0 {
+        if !matches!(biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach | Biome::Badlands) && cont > -0.15 && raw < 82.0 {
             let rs = self.river_strength(x, z);
             if rs > 0.0 {
                 let bed = SEA_LEVEL as f32 - 3.2 - perlin2(fx * 0.02, fz * 0.02, s.wrapping_add(4110)) * 1.2;
@@ -769,7 +784,7 @@ impl World {
         }
 
         // expressive coastlines: coves, spits and headlands near the shoreline
-        if !was_ocean && !matches!(biome, Biome::Swamp | Biome::Ocean | Biome::Beach) {
+        if !was_ocean && !matches!(biome, Biome::Swamp | Biome::Ocean | Biome::FrozenOcean | Biome::Beach) {
             let near = 1.0 - smoothstep(0.0, 6.0, (hf - SEA_LEVEL as f32).abs());
             if near > 0.0 {
                 // bias slightly inward so shorelines gain coves and spits without creating new dry land
@@ -804,22 +819,22 @@ impl World {
                 biome = Biome::Beach;
                 ocean_feat = OceanFeature::None;
             } else {
-                biome = Biome::Ocean;
+                biome = if frozen_ocean { Biome::FrozenOcean } else { Biome::Ocean };
             }
-        } else if biome != Biome::Badlands && biome != Biome::Ocean
+        } else if biome != Biome::Badlands && biome != Biome::Ocean && biome != Biome::FrozenOcean
             && cont < -0.2 && height <= SEA_LEVEL + 2 && self.near_water(x, z)
         {
             // sandy coast only where water is actually nearby (no inland sand flats)
             biome = Biome::Beach;
         }
-        if height > 86 && mask > 0.35 && !matches!(biome, Biome::Ocean | Biome::Beach | Biome::Badlands) {
+        if height > 86 && mask > 0.35 && !matches!(biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach | Biome::Badlands) {
             biome = Biome::Mountains;
         }
         if biome != Biome::Ocean && biome != Biome::Beach {
             ocean_feat = OceanFeature::None;
         }
-        let canyon = if biome != Biome::Ocean && biome != Biome::Beach && height > SEA_LEVEL { canyon } else { 0.0 };
-        let ravine = if biome != Biome::Ocean && biome != Biome::Beach && height > 4 { ravine } else { 0.0 };
+        let canyon = if biome != Biome::Ocean && biome != Biome::FrozenOcean && biome != Biome::Beach && height > SEA_LEVEL { canyon } else { 0.0 };
+        let ravine = if biome != Biome::Ocean && biome != Biome::FrozenOcean && biome != Biome::Beach && height > 4 { ravine } else { 0.0 };
         ColumnInfo {
             height,
             biome,
@@ -880,7 +895,7 @@ impl World {
                 let surf_biome = col.biome;
                 cols[lz * CHUNK_SIZE + lx] = (col.height, surf_biome, col.temp);
                 let h = col.height.min(WORLD_HEIGHT as i32 - 1);
-                let snowy = matches!(col.biome, Biome::Snowy | Biome::Taiga);
+                let snowy = matches!(col.biome, Biome::Snowy | Biome::Taiga | Biome::FrozenOcean);
 
                 let (mut top_id, mut sub_id) = match surf_biome {
                     Biome::Beach | Biome::Desert => (SAND, if surf_biome == Biome::Desert { SANDSTONE } else { SAND }),
@@ -891,7 +906,10 @@ impl World {
                     Biome::BambooJungle => (GRASS, DIRT),
                     Biome::Taiga => (PODZOL, DIRT),
                     Biome::Snowy => (SNOW, DIRT),
-                    Biome::Ocean => (if hash3(wx, 0, wz, s.wrapping_add(71)) % 3 == 0 { SAND } else { GRAVEL }, GRAVEL),
+                    Biome::Ocean | Biome::FrozenOcean => (if hash3(wx, 0, wz, s.wrapping_add(71)) % 3 == 0 { SAND } else { GRAVEL }, GRAVEL),
+                    Biome::MushroomFields => (MYCELIUM, DIRT),
+                    Biome::FlowerMeadow => (GRASS, DIRT),
+                    Biome::AutumnForest => (PODZOL, DIRT),
                     Biome::Mountains => {
                         if col.height > 98 {
                             (SNOW, SNOW)
@@ -912,7 +930,7 @@ impl World {
                     sub_id = GRAVEL;
                 }
                 // river and lake beds: gravel/sand floors under inland water
-                if col.height <= SEA_LEVEL && !matches!(surf_biome, Biome::Ocean | Biome::Beach | Biome::Swamp) {
+                if col.height <= SEA_LEVEL && !matches!(surf_biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach | Biome::Swamp) {
                     let hsel = hash3(wx, 0, wz, s.wrapping_add(4301)) % 4;
                     top_id = if self.river_strength(wx, wz) > 0.35 {
                         if hsel == 0 { SAND } else { GRAVEL }
@@ -954,7 +972,7 @@ impl World {
                 }
 
                 // caves (leave a crust near the surface so oceans don't leak)
-                if col.height > SEA_LEVEL + 2 && col.biome != Biome::Ocean {
+                if col.height > SEA_LEVEL + 2 && col.biome != Biome::Ocean && col.biome != Biome::FrozenOcean {
                     let top_cave = (h - 4).min(WORLD_HEIGHT as i32 - 1);
                     let fx = wx as f32;
                     let fz = wz as f32;
@@ -982,7 +1000,7 @@ impl World {
                 }
 
                 // lava: deep cave lakes below y=8 and rarer pockets up to y=26
-                if col.height > SEA_LEVEL + 2 && col.biome != Biome::Ocean {
+                if col.height > SEA_LEVEL + 2 && col.biome != Biome::Ocean && col.biome != Biome::FrozenOcean {
                     let fx = wx as f32;
                     let fz = wz as f32;
                     for y in 4..=26i32 {
@@ -1059,6 +1077,16 @@ impl World {
                     }
                     if snowy {
                         blocks[chunk_idx(lx, SEA_LEVEL as usize, lz)] = ICE;
+                    }
+                }
+                // icebergs in the frozen ocean
+                if col.biome == Biome::FrozenOcean && col.height < SEA_LEVEL {
+                    let berg = perlin2(wx as f32 * 0.024, wz as f32 * 0.024, s.wrapping_add(8100));
+                    if berg > 0.30 {
+                        let hh = (((berg - 0.30) * 14.0) as i32 + 1).min(6);
+                        for y in SEA_LEVEL..=(SEA_LEVEL + hh).min(WORLD_HEIGHT as i32 - 2) {
+                            blocks[chunk_idx(lx, y as usize, lz)] = if y == (SEA_LEVEL + hh).min(WORLD_HEIGHT as i32 - 2) { SNOW } else { ICE };
+                        }
                     }
                 }
             }
@@ -1200,6 +1228,22 @@ impl World {
                         if r < 0.10 { blocks[above] = TALL_GRASS; }
                         else if r < 0.16 { blocks[above] = FERN; }
                     }
+                    Biome::MushroomFields if top == MYCELIUM => {
+                        if r < 0.06 { blocks[above] = if hv & 1 == 0 { GLOW_MUSHROOM } else { CAVE_MUSHROOM }; }
+                    }
+                    Biome::FlowerMeadow if top == GRASS => {
+                        if r < 0.08 { blocks[above] = TALL_GRASS; }
+                        else if r < 0.62 {
+                            blocks[above] = match (hv >> 8) % 4 {
+                                0 => POPPY, 1 => DANDELION, 2 => BLUE_FLOWER, _ => WHITE_FLOWER,
+                            };
+                        }
+                    }
+                    Biome::AutumnForest if top == PODZOL || top == GRASS => {
+                        if r < 0.12 { blocks[above] = TALL_GRASS; }
+                        else if r < 0.18 { blocks[above] = FERN; }
+                        else if r < 0.22 { blocks[above] = if hv & 1 == 0 { BLUE_FLOWER } else { WHITE_FLOWER }; }
+                    }
                     Biome::BambooJungle if top == GRASS => {
                         if r < 0.45 {
                             // dense bamboo stalks, 2-4 blocks tall
@@ -1217,6 +1261,39 @@ impl World {
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+
+        // sea plants: kelp and seagrass on ocean floors
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let (h, biome, _) = cols[lz * CHUNK_SIZE + lx];
+                if !matches!(biome, Biome::Ocean | Biome::FrozenOcean) || h + 2 > SEA_LEVEL {
+                    continue;
+                }
+                let wx = x0 + lx as i32;
+                let wz = z0 + lz as i32;
+                let floor = blocks[chunk_idx(lx, h as usize, lz)];
+                if !matches!(floor, SAND | GRAVEL) {
+                    continue;
+                }
+                let hv = hash2(wx, wz, s.wrapping_add(8200));
+                if frand(hv) >= 0.14 {
+                    continue;
+                }
+                let max_h = (SEA_LEVEL - h - 1).clamp(1, 4);
+                let kind = if frand(hv >> 11) < 0.35 { KELP } else { SEAGRASS };
+                let tall = if kind == KELP { 1 + ((hv >> 16) % max_h as u32) as i32 } else { 1 };
+                for dy in 1..=tall {
+                    let y = h + dy;
+                    if y >= SEA_LEVEL {
+                        break;
+                    }
+                    let idx = chunk_idx(lx, y as usize, lz);
+                    if blocks[idx] == WATER {
+                        blocks[idx] = kind;
+                    }
                 }
             }
         }
@@ -1264,6 +1341,8 @@ impl World {
                     Biome::Taiga => 0.68 * smoothstep(-0.35, 0.2, den),
                     Biome::Mountains => 0.1,
                     Biome::BambooJungle => 0.06,
+                    Biome::FlowerMeadow => 0.05,
+                    Biome::AutumnForest => 0.75 * smoothstep(-0.35, 0.15, den),
                     _ => 0.0,
                 };
                 let r = frand(hv >> 9);
@@ -1349,6 +1428,22 @@ impl World {
                                     }
                                 }
                             }
+                        }
+                    }
+                    Biome::AutumnForest => {
+                        let trunk_h = 4 + (kind % 3) as i32;
+                        for y in 1..=trunk_h {
+                            self.stamp(blocks, cx, cz, wx, h + y, wz, AUTUMN_LOG, true);
+                        }
+                        let t = top + trunk_h;
+                        let shapes: [&[(i32, i32, bool)]; 3] = [
+                            &[(-2, 2, true), (-1, 2, true), (0, 1, true), (1, 1, true)],
+                            &[(-2, 2, false), (-1, 3, true), (0, 2, true), (1, 1, true)],
+                            &[(-1, 2, true), (0, 2, false), (1, 1, true), (2, 1, true)],
+                        ];
+                        let shape = ((kind >> 4) % 3) as usize;
+                        for &(dy, rad, round) in shapes[shape] {
+                            self.leaf_layer(blocks, cx, cz, wx, t + dy, wz, rad, round, AUTUMN_LEAVES);
                         }
                     }
                     Biome::Taiga | Biome::Snowy | Biome::Mountains => {
@@ -1993,13 +2088,17 @@ impl World {
         for gz in gz0..=gz1 {
             for gx in gx0..=gx1 {
                 let hv = hash2(gx, gz, s.wrapping_add(1400));
-                if frand(hv >> 9) >= 0.28 {
+                let wx0 = gx * cell + (hv % 5) as i32;
+                let wz0 = gz * cell + ((hv >> 4) % 5) as i32;
+                let bchk = self.column_info(wx0, wz0).biome;
+                let dens = if bchk == Biome::MushroomFields { 0.55 } else { 0.28 };
+                if frand(hv >> 9) >= dens {
                     continue;
                 }
                 let wx = gx * cell + (hv % 5) as i32;
                 let wz = gz * cell + ((hv >> 4) % 5) as i32;
                 let col = self.column_info(wx, wz);
-                if col.biome != Biome::DarkForest || col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 14 {
+                if !matches!(col.biome, Biome::DarkForest | Biome::MushroomFields) || col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 14 {
                     continue;
                 }
                 let h = col.height;
@@ -5700,7 +5799,7 @@ impl World {
         }
         match self.column_info(x, z).biome {
             Biome::Desert | Biome::Badlands | Biome::Savanna => Precip::None,
-            Biome::Snowy | Biome::Taiga => Precip::Snow,
+            Biome::Snowy | Biome::Taiga | Biome::FrozenOcean => Precip::Snow,
             _ => Precip::Rain,
         }
     }

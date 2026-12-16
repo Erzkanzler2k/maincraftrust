@@ -212,6 +212,15 @@ pub mod t {
     pub const GLASS_PANE: u8 = 239;
     pub const BARREL: u8 = 240;
     pub const TABLE: u8 = 241;
+    pub const KELP: u8 = 242;
+    pub const SEAGRASS: u8 = 243;
+    pub const BLUE_FLOWER: u8 = 244;
+    pub const WHITE_FLOWER: u8 = 245;
+    pub const AUTUMN_LEAVES: u8 = 246;
+    pub const AUTUMN_LOG_SIDE: u8 = 247;
+    pub const AUTUMN_LOG_TOP: u8 = 248;
+    pub const MYCELIUM_TOP: u8 = 249;
+    pub const MYCELIUM_SIDE: u8 = 250;
 }
 
 pub type Rgba = [u8; 4];
@@ -2752,6 +2761,82 @@ pub fn build_atlas() -> Vec<u8> {
                 }
             }
         }
+    }
+    // 242 kelp: tall green ribbons on transparent background
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::KELP };
+        p.clear();
+        for y in 0..TILE {
+            let wob = ((y as f32 * 0.5).sin() * 1.6) as i32;
+            for w in 0..3 {
+                p.put((6 + w as i32 + wob).clamp(0, 15) as usize, y, if w == 1 { [86, 152, 66, 255] } else { [52, 112, 48, 255] });
+            }
+        }
+    }
+    // 243 seagrass: low tufts
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SEAGRASS };
+        p.clear();
+        for x in [3usize, 6, 9, 12] {
+            let h = 5 + (x % 3) * 2;
+            for y in (TILE - h)..TILE {
+                p.put(x + ((y % 3 == 0) as usize), y, [64, 138, 72, 255]);
+            }
+        }
+    }
+    // 244 bluebell and 245 white daisy
+    for (tile, col, center) in [(t::BLUE_FLOWER, [86u8, 124, 226], [236u8, 232, 140]), (t::WHITE_FLOWER, [236u8, 236, 228], [244u8, 204, 66])] {
+        let mut p = Painter { buf: &mut buf, tile };
+        p.clear();
+        for y in 8..TILE { p.put(8, y, [60, 130, 54, 255]); }
+        for (dx, dy) in [(-2i32, -2i32), (2, -2), (-2, 2), (2, 2), (0, -3), (0, 3), (-3, 0), (3, 0)] {
+            for oy in 0..2 { for ox in 0..2 {
+                let x = (8 + dx + ox).clamp(0, 15) as usize; let y = (6 + dy + oy).clamp(0, 15) as usize;
+                p.put(x, y, [col[0], col[1], col[2], 255]);
+            }}
+        }
+        p.put(8, 6, [center[0], center[1], center[2], 255]);
+    }
+    // 246 autumn leaves: orange/red/gold dappled canopy
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::AUTUMN_LEAVES };
+        for y in 0..TILE { for x in 0..TILE {
+            let v = p.noise(x / 2, y / 2, 930) * 0.6 + p.noise(x, y, 931) * 0.4;
+            let c = if v > 0.66 { [232, 150, 44] } else if v > 0.42 { [198, 96, 38] } else { [156, 62, 34] };
+            p.put(x, y, shade(c, (p.noise(x, y, 932) - 0.5) * 16.0));
+        }}
+    }
+    // 247 autumn log side and 248 top
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::AUTUMN_LOG_SIDE };
+        for y in 0..TILE { for x in 0..TILE {
+            let grain = x % 4 == 0 || p.noise(x * 2, y / 3, 933) > 0.68;
+            let c = if grain { [76, 50, 34] } else if (x + y) % 7 == 0 { [132, 92, 54] } else { [104, 70, 42] };
+            p.put(x, y, [c[0], c[1], c[2], 255]);
+        }}
+        p.tile = t::AUTUMN_LOG_TOP;
+        for y in 0..TILE { for x in 0..TILE {
+            let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+            let ring = ((d * 1.2).sin() * 0.5 + 0.5) > 0.5;
+            let c = if d > 6.5 { [92, 62, 38] } else if ring { [148, 104, 62] } else { [116, 78, 46] };
+            p.put(x, y, [c[0], c[1], c[2], 255]);
+        }}
+    }
+    // 249 mycelium top and 250 side
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::MYCELIUM_TOP };
+        for y in 0..TILE { for x in 0..TILE {
+            let v = p.noise(x, y, 934);
+            let c = if v > 0.72 { [196, 188, 190] } else if v > 0.45 { [142, 134, 140] } else { [104, 96, 104] };
+            p.put(x, y, shade(c, (p.noise(x, y, 935) - 0.5) * 12.0));
+        }}
+        p.tile = t::MYCELIUM_SIDE;
+        for y in 0..TILE { for x in 0..TILE {
+            let n = (p.noise(x, y, 936) - 0.5) * 20.0;
+            let depth = 3 + (p.h(x, 0, 937) % 3) as usize;
+            if y < depth { p.put(x, y, shade([132, 124, 132], n)); }
+            else { p.put(x, y, shade([134, 96, 67], n)); }
+        }}
     }
     // ---- player skin (120..125), default Steve colours; repainted live by the character editor ----
     paint_player_tiles(&mut buf, &SkinColors::default());

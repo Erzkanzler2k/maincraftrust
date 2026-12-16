@@ -163,6 +163,14 @@ pub const OAK_TRAPDOOR: u8 = 121;
 pub const GLASS_PANE: u8 = 122;
 pub const BARREL: u8 = 123;
 pub const TABLE: u8 = 124;
+// biomes & flora batch
+pub const MYCELIUM: u8 = 125;
+pub const KELP: u8 = 126;
+pub const SEAGRASS: u8 = 127;
+pub const BLUE_FLOWER: u8 = 128;
+pub const WHITE_FLOWER: u8 = 129;
+pub const AUTUMN_LOG: u8 = 130;
+pub const AUTUMN_LEAVES: u8 = 131;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -189,7 +197,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 125;
+pub const BLOCK_COUNT: usize = 132;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -355,6 +363,13 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: GLASS_PANE, ..cube("Glass Pane", t::GLASS_PANE, t::GLASS_PANE, t::GLASS_PANE, false, 0.3) },          // 122
     BlockDef { drop: BARREL, ..cube("Barrel", t::BARREL, t::BARREL, t::BARREL, true, 0.9) },                              // 123
     BlockDef { drop: TABLE, ..cube("Table", t::TABLE, t::PLANKS, t::TABLE, true, 0.8) },                              // 124
+    BlockDef { drop: DIRT, ..cube("Mycelium", t::MYCELIUM_TOP, t::DIRT, t::MYCELIUM_SIDE, true, 0.6) },                 // 125
+    plant("Kelp", t::KELP, KELP),                                                                                          // 126
+    plant("Seagrass", t::SEAGRASS, SEAGRASS),                                                                              // 127
+    plant("Bluebell", t::BLUE_FLOWER, BLUE_FLOWER),                                                                        // 128
+    plant("White Daisy", t::WHITE_FLOWER, WHITE_FLOWER),                                                                   // 129
+    BlockDef { drop: AUTUMN_LOG, ..cube("Autumn Log", t::AUTUMN_LOG_TOP, t::AUTUMN_LOG_TOP, t::AUTUMN_LOG_SIDE, true, 1.0) }, // 130
+    BlockDef { drop: AUTUMN_LEAVES, ..cube("Autumn Leaves", t::AUTUMN_LEAVES, t::AUTUMN_LEAVES, t::AUTUMN_LEAVES, false, 0.2) }, // 131
 ];
 
 #[inline]
