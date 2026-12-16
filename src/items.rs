@@ -74,6 +74,32 @@ pub const ITEM_GOLEM_HEART: u16 = 307;
 pub const ITEM_RAID_TOKEN: u16 = 308;
 pub const ITEM_GOLEM_HAMMER: u16 = 309;
 pub const GOLEM_HAMMER_DURABILITY: u16 = 600;
+// batch 2
+pub const ITEM_STEEL_INGOT: u16 = 310;
+pub const ITEM_RUBY: u16 = 311;
+pub const ITEM_SAPPHIRE: u16 = 312;
+pub const ITEM_WHEAT: u16 = 313;
+pub const ITEM_BREAD: u16 = 314;
+pub const ITEM_COOKIE: u16 = 315;
+pub const ITEM_CAKE: u16 = 316;
+pub const ITEM_STEEL_SWORD: u16 = 317;
+pub const ITEM_GEM_SWORD: u16 = 318;
+pub const ITEM_HALBERD: u16 = 319;
+pub const ITEM_RAPIER: u16 = 320;
+pub const ITEM_SPYGLASS: u16 = 321;
+pub const ITEM_STAFF: u16 = 322;
+pub const ITEM_BURGER: u16 = 323;
+pub const ITEM_SALAD: u16 = 324;
+pub const ITEM_SOUP: u16 = 325;
+pub const ITEM_TOWER_SHIELD: u16 = 326;
+pub const ITEM_SPIKED_CLUB: u16 = 327;
+pub const STEEL_SWORD_DUR: u16 = 500;
+pub const GEM_SWORD_DUR: u16 = 750;
+pub const HALBERD_DUR: u16 = 450;
+pub const RAPIER_DUR: u16 = 300;
+pub const STAFF_DUR: u16 = 220;
+pub const TOWER_SHIELD_DUR: u16 = 900;
+pub const SPIKED_CLUB_DUR: u16 = 260;
 pub const EFFECT_REGEN: usize = 0;
 pub const EFFECT_SPEED: usize = 1;
 pub const EFFECT_STRENGTH: usize = 2;
@@ -89,6 +115,8 @@ pub const SHIELD_DURABILITY: u16 = 336;
 pub const LANTERN_LIGHT_RADIUS: f32 = 13.0;
 /// armor ids: ARMOR_ITEM_BASE + tier * 4 + kind (0 helmet, 1 chestplate, 2 leggings, 3 boots)
 pub const ARMOR_ITEM_BASE: u16 = 250;
+/// steel armor tier 3 uses a separate id block to avoid shifting old ids
+pub const STEEL_ARMOR_BASE: u16 = 332;
 
 /// Old saves stored non-block items at 100+, which collided with block ids once the block
 /// registry grew past 100. MCR11 moved them to 200+; this maps legacy ids during migration.
@@ -109,7 +137,11 @@ pub fn migrate_legacy_item_id(id: u16) -> u16 {
 pub const BOW_DURABILITY: u16 = 384;
 
 pub fn armor_item(tier: u8, kind: u8) -> u16 {
-    ARMOR_ITEM_BASE + tier.min(2) as u16 * 4 + kind.min(3) as u16
+    if tier >= 3 {
+        STEEL_ARMOR_BASE + kind.min(3) as u16
+    } else {
+        ARMOR_ITEM_BASE + tier.min(2) as u16 * 4 + kind.min(3) as u16
+    }
 }
 
 /// (kind 0..4, tier 0..3) for armor item ids.
@@ -117,6 +149,8 @@ pub fn armor_info(id: u16) -> Option<(u8, u8)> {
     if (ARMOR_ITEM_BASE..ARMOR_ITEM_BASE + 12).contains(&id) {
         let k = (id - ARMOR_ITEM_BASE) as u8;
         Some((k % 4, k / 4))
+    } else if (STEEL_ARMOR_BASE..STEEL_ARMOR_BASE + 4).contains(&id) {
+        Some(((id - STEEL_ARMOR_BASE) as u8, 3))
     } else {
         None
     }
@@ -124,14 +158,14 @@ pub fn armor_info(id: u16) -> Option<(u8, u8)> {
 
 /// Damage-reduction points per piece: wool [1,3,2,1], iron [2,6,5,2], diamond [3,8,6,3].
 pub fn armor_points(tier: u8, kind: u8) -> u8 {
-    let table: [[u8; 4]; 3] = [[1, 3, 2, 1], [2, 6, 5, 2], [3, 8, 6, 3]];
-    table[tier.min(2) as usize][kind.min(3) as usize]
+    let table: [[u8; 4]; 4] = [[1, 3, 2, 1], [2, 6, 5, 2], [3, 8, 6, 3], [4, 10, 8, 4]];
+    table[tier.min(3) as usize][kind.min(3) as usize]
 }
 
 /// Durability per piece: wool [60,80,75,65], iron [165,240,225,195], diamond [363,528,495,429].
 pub fn armor_durability(tier: u8, kind: u8) -> u16 {
-    let table: [[u16; 4]; 3] = [[60, 80, 75, 65], [165, 240, 225, 195], [363, 528, 495, 429]];
-    table[tier.min(2) as usize][kind.min(3) as usize]
+    let table: [[u16; 4]; 4] = [[60, 80, 75, 65], [165, 240, 225, 195], [363, 528, 495, 429], [420, 640, 600, 520]];
+    table[tier.min(3) as usize][kind.min(3) as usize]
 }
 
 /// tool ids: TOOL_ITEM_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
@@ -218,6 +252,13 @@ impl ItemStack {
             CROSSBOW_DURABILITY
         } else if id == ITEM_GOLEM_HAMMER {
             GOLEM_HAMMER_DURABILITY
+        } else if id == ITEM_STEEL_SWORD { STEEL_SWORD_DUR
+        } else if id == ITEM_GEM_SWORD { GEM_SWORD_DUR
+        } else if id == ITEM_HALBERD { HALBERD_DUR
+        } else if id == ITEM_RAPIER { RAPIER_DUR
+        } else if id == ITEM_STAFF { STAFF_DUR
+        } else if id == ITEM_TOWER_SHIELD { TOWER_SHIELD_DUR
+        } else if id == ITEM_SPIKED_CLUB { SPIKED_CLUB_DUR
         } else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
@@ -299,12 +340,16 @@ pub fn item_props(id: u16) -> ItemProps {
             (1, 1) => "IRON CHESTPLATE",
             (1, 2) => "IRON LEGGINGS",
             (1, 3) => "IRON BOOTS",
+            (3, 0) => "STEEL HELMET",
+            (3, 1) => "STEEL CHESTPLATE",
+            (3, 2) => "STEEL LEGGINGS",
+            (3, 3) => "STEEL BOOTS",
             (_, 0) => "DIAMOND HELMET",
             (_, 1) => "DIAMOND CHESTPLATE",
             (_, 2) => "DIAMOND LEGGINGS",
             _ => "DIAMOND BOOTS",
         };
-        return ItemProps { name, tile: t::ARMOR_BASE + tier * 4 + kind, max_stack: 1, tool: None, food: None };
+        return ItemProps { name, tile: t::ARMOR_BASE + tier.min(2) * 4 + kind, max_stack: 1, tool: None, food: None };
     }
     match id {
         ITEM_BOW => ItemProps { name: "BOW", tile: t::BOW, max_stack: 1, tool: None, food: None },
@@ -367,6 +412,24 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_GOLEM_HEART => ItemProps { name: "GOLEM HEART", tile: t::REDSTONE_DUST, max_stack: 64, tool: None, food: None },
         ITEM_RAID_TOKEN => ItemProps { name: "RAID TOKEN", tile: t::QUARTZ, max_stack: 64, tool: None, food: None },
         ITEM_GOLEM_HAMMER => ItemProps { name: "GOLEM HAMMER", tile: t::HAMMER, max_stack: 1, tool: None, food: None },
+        ITEM_STEEL_INGOT => ItemProps { name: "STEEL INGOT", tile: t::IRON_INGOT, max_stack: 64, tool: None, food: None },
+        ITEM_RUBY => ItemProps { name: "RUBY", tile: t::FOOD_BASE + 2, max_stack: 64, tool: None, food: None },
+        ITEM_SAPPHIRE => ItemProps { name: "SAPPHIRE", tile: t::DIAMOND, max_stack: 64, tool: None, food: None },
+        ITEM_WHEAT => ItemProps { name: "WHEAT", tile: t::DANDELION, max_stack: 64, tool: None, food: None },
+        ITEM_BREAD => ItemProps { name: "BREAD", tile: t::FOOD_BASE + 3, max_stack: 64, tool: None, food: Some((6.0, false)) },
+        ITEM_COOKIE => ItemProps { name: "COOKIE", tile: t::FOOD_BASE + 1, max_stack: 64, tool: None, food: Some((4.0, false)) },
+        ITEM_CAKE => ItemProps { name: "CAKE", tile: t::FOOD_BASE + 5, max_stack: 16, tool: None, food: Some((12.0, false)) },
+        ITEM_STEEL_SWORD => ItemProps { name: "STEEL SWORD", tile: t::OBSIDIAN_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_GEM_SWORD => ItemProps { name: "GEM SWORD", tile: t::COPPER_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_HALBERD => ItemProps { name: "HALBERD", tile: t::SPEAR, max_stack: 1, tool: None, food: None },
+        ITEM_RAPIER => ItemProps { name: "RAPIER", tile: t::TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_SPYGLASS => ItemProps { name: "SPYGLASS", tile: t::COMPASS, max_stack: 1, tool: None, food: None },
+        ITEM_STAFF => ItemProps { name: "STAFF", tile: t::STICK, max_stack: 1, tool: None, food: None },
+        ITEM_BURGER => ItemProps { name: "BURGER", tile: t::FOOD_BASE + 3, max_stack: 64, tool: None, food: Some((10.0, false)) },
+        ITEM_SALAD => ItemProps { name: "SALAD", tile: t::FOOD_BASE + 4, max_stack: 64, tool: None, food: Some((6.0, false)) },
+        ITEM_SOUP => ItemProps { name: "SOUP", tile: t::FOOD_BASE + 5, max_stack: 64, tool: None, food: Some((8.0, false)) },
+        ITEM_TOWER_SHIELD => ItemProps { name: "TOWER SHIELD", tile: t::SHIELD, max_stack: 1, tool: None, food: None },
+        ITEM_SPIKED_CLUB => ItemProps { name: "SPIKED CLUB", tile: t::OBSIDIAN_TOOL_BASE + 1, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -454,6 +517,12 @@ pub fn attack_damage(held: Option<ItemStack>) -> f32 {
         Some(ITEM_DAGGER) => 5.0,
         Some(ITEM_BATTLEAXE) => 8.5,
         Some(ITEM_GOLEM_HAMMER) => 11.0,
+        Some(ITEM_STEEL_SWORD) => 8.0,
+        Some(ITEM_GEM_SWORD) => 9.5,
+        Some(ITEM_HALBERD) => 9.0,
+        Some(ITEM_RAPIER) => 7.0,
+        Some(ITEM_STAFF) => 5.5,
+        Some(ITEM_SPIKED_CLUB) => 7.0,
         _ => match held.and_then(|s| tool_info(s.id)) {
             Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
             Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
@@ -473,6 +542,12 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
         Some(ITEM_DAGGER) => 0.32,
         Some(ITEM_BATTLEAXE) => 0.85,
         Some(ITEM_GOLEM_HAMMER) => 0.9,
+        Some(ITEM_STEEL_SWORD) => 0.5,
+        Some(ITEM_GEM_SWORD) => 0.45,
+        Some(ITEM_HALBERD) => 0.95,
+        Some(ITEM_RAPIER) => 0.26,
+        Some(ITEM_STAFF) => 0.7,
+        Some(ITEM_SPIKED_CLUB) => 0.65,
         _ => 0.42,
     }
 }
@@ -485,6 +560,9 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
     match held.map(|s| s.id) {
         Some(ITEM_SPEAR) => 1.5,
         Some(ITEM_GOLEM_HAMMER) => 0.5,
+        Some(ITEM_HALBERD) => 2.0,
+        Some(ITEM_RAPIER) => 0.5,
+        Some(ITEM_STAFF) => 1.5,
         _ => 0.0,
     }
 }
@@ -492,7 +570,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -735,7 +813,7 @@ impl Inventory {
 
     /// Index of the first working shield carried in the inventory.
     pub fn shield_slot(&self) -> Option<usize> {
-        self.slots.iter().position(|s| s.map_or(false, |st| st.id == ITEM_SHIELD && st.dur > 0))
+        self.slots.iter().position(|s| s.map_or(false, |st| (st.id == ITEM_SHIELD || st.id == ITEM_TOWER_SHIELD) && st.dur > 0))
     }
 
     /// Compact and sort the 36 inventory slots by item id (armor untouched).
@@ -1127,6 +1205,30 @@ pub fn recipes() -> &'static [Recipe] {
         v.push(Recipe { result: ItemStack::new(ITEM_TRAIL_MIX, 1), pattern: &["PM"], key: key(vec![('P', Item(cooked_pork)), ('M', Item(cooked_mutton))]) });
         v.push(Recipe { result: ItemStack::new(ITEM_ROAST, 1), pattern: &["B", "S", "C"], key: key(vec![('B', Item(FOOD_ITEM_BASE + 2)), ('S', Item(ITEM_STICK)), ('C', Item(ITEM_COAL))]) });
         v.push(Recipe { result: ItemStack::new(ITEM_NETHER_STEW, 1), pattern: &["MM", "G "], key: key(vec![('M', Item(cooked_mutton)), ('G', Item(GLOW_MUSHROOM as u16))]) });
+        // batch 2 recipes
+        v.push(Recipe { result: ItemStack::new(ITEM_STEEL_INGOT, 1), pattern: &["IC"], key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('C', Item(ITEM_COAL))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_RUBY, 1), pattern: &["RD"], key: key(vec![('R', Item(ITEM_REDSTONE_DUST)), ('D', Item(ITEM_DIAMOND))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_SAPPHIRE, 1), pattern: &["QD"], key: key(vec![('Q', Item(ITEM_QUARTZ)), ('D', Item(ITEM_DIAMOND))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_BREAD, 1), pattern: &["WWW"], key: key(vec![('W', Item(ITEM_WHEAT))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_COOKIE, 4), pattern: &["WW"], key: key(vec![('W', Item(ITEM_WHEAT))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_CAKE, 1), pattern: &["WWW", "WWW", "WWW"], key: key(vec![('W', Item(ITEM_WHEAT))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_STEEL_SWORD, 1), pattern: &["S", "S", "T"], key: key(vec![('S', Item(ITEM_STEEL_INGOT)), ('T', Item(ITEM_STICK))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_GEM_SWORD, 1), pattern: &["R", "Q", "T"], key: key(vec![('R', Item(ITEM_RUBY)), ('Q', Item(ITEM_SAPPHIRE)), ('T', Item(ITEM_STICK))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_HALBERD, 1), pattern: &["ISI", " I ", " S "], key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STICK))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_RAPIER, 1), pattern: &[" S ", " S ", "I "], key: key(vec![('S', Item(ITEM_STICK)), ('I', Item(ITEM_IRON_INGOT))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_SPYGLASS, 1), pattern: &["C", "G"], key: key(vec![('C', Item(ITEM_COPPER_INGOT)), ('G', Item(GLASS as u16))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_STAFF, 1), pattern: &[" G ", " S ", " S "], key: key(vec![('G', Item(ITEM_GOLD_INGOT)), ('S', Item(ITEM_STICK))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_BURGER, 1), pattern: &["B", "M", "B"], key: key(vec![('B', Item(ITEM_BREAD)), ('M', Item(FOOD_ITEM_BASE + 3))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_SALAD, 1), pattern: &["DM", " D"], key: key(vec![('D', Item(DANDELION as u16)), ('M', Item(MUSHROOM_CAP_BROWN as u16))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_SOUP, 1), pattern: &["R ", " B"], key: key(vec![('R', Item(MUSHROOM_CAP_RED as u16)), ('B', Item(ITEM_BREAD))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_TOWER_SHIELD, 1), pattern: &["OOO", "OSO", "OOO"], key: key(vec![('O', Item(OBSIDIAN as u16)), ('S', Item(ITEM_SHIELD))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_SPIKED_CLUB, 1), pattern: &[" I", " S", " S"], key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STICK))]) });
+        // steel armor (tier 3)
+        let steel = vec![('M', Item(ITEM_STEEL_INGOT))];
+        v.push(Recipe { result: ItemStack::new(armor_item(3, 0), 1), pattern: &["MMM", "M M"], key: key(steel.clone()) });
+        v.push(Recipe { result: ItemStack::new(armor_item(3, 1), 1), pattern: &["M M", "MMM", "MMM"], key: key(steel.clone()) });
+        v.push(Recipe { result: ItemStack::new(armor_item(3, 2), 1), pattern: &["MMM", "M M", "M M"], key: key(steel.clone()) });
+        v.push(Recipe { result: ItemStack::new(armor_item(3, 3), 1), pattern: &["M M", "M M"], key: key(steel) });
         crate::mods::append_recipes(&mut v);
         v
     })

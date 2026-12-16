@@ -160,7 +160,8 @@ impl Player {
         }
         // a carried shield soaks half the damage and wears out instead
         if let Some(si) = self.inv.shield_slot() {
-            amount *= 0.5;
+            let tower = self.inv.slots[si].map_or(false, |s| s.id == crate::items::ITEM_TOWER_SHIELD);
+            amount *= if tower { 0.25 } else { 0.5 };
             let mut broke = false;
             if let Some(st) = self.inv.slots[si].as_mut() {
                 st.dur = st.dur.saturating_sub(1);

@@ -289,6 +289,21 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
+## Ещё 20+ предметов и крафтов (партия 2)
+
+- **Материалы**: Steel Ingot (железо + уголь), Ruby (редстоун + алмаз), Sapphire (кварц + алмаз),
+  Wheat (падает с высокой/сухой травы с шансом 35%).
+- **Еда**: Bread (+6, 3 пшеницы), Cookie (+4, 2 пшеницы → 4), Cake (+12, 9 пшеницы),
+  Burger (+10, хлеб + стейк + хлеб), Salad (+6, одуванчик + коричневый гриб), Soup (+8,
+  красный гриб + хлеб).
+- **Оружие**: Steel Sword (урон 8.0, замах 0.5, прочн. 500), Gem Sword (9.5 / 0.45 / 750,
+  рубин + сапфир), Halberd (9.0, замах 0.95, дальность +2.0, 450), Rapier (7.0, замах 0.26,
+  дальность +0.5, 300), Staff (5.5, замах 0.7, дальность +1.5, 220), Spiked Club (7.0 / 0.65 / 260).
+- **Броня**: **Steel Armor** (tier 3: шлем/нагрудник/поножи/ботинки; 4/10/8/4 очка брони,
+  прочность 420–640; рецепты из Steel Ingot как у обычной брони).
+- **Утилиты**: Spyglass (медь + стекло; удерживать ПКМ — приближение 28°), Tower Shield
+  (8 обсидиана вокруг щита; режет урон на 75%, прочность 900).
+
 ## Новые мобы и боссы
 
 - **Raider** (18 HP, скорость 2.8, ближний бой 3 урона): ночные **рейды на деревню** — до 3 волн
@@ -1037,8 +1052,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2)
 ```
 
 ## Чего пока нет

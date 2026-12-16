@@ -4465,6 +4465,9 @@ impl Renderer {
         if id == STONE { self.ach("stone_age"); }
         if id == DIAMOND_ORE { self.ach("diamonds"); }
         if id == AMETHYST_BLOCK { self.ach("amethyst"); }
+        if matches!(id, TALL_GRASS | DRY_GRASS) && !creative && self.mob_rng.f32() < 0.35 {
+            self.scatter_item(Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.4, pos.z as f32 + 0.5), ItemStack::new(items::ITEM_WHEAT, 1));
+        }
         self.audio.play(Sfx::BlockBreak(id), Some(Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.5, pos.z as f32 + 0.5)));
         let above = self.world.get_block(pos.x, pos.y + 1, pos.z);
         if id == FURNACE {
@@ -4789,7 +4792,8 @@ impl Renderer {
             let bob_x = (self.player.walk_phase).sin() * 0.03 * self.player.view_bob;
             let bob_y = (self.player.walk_phase * 2.0).sin().abs() * 0.035 * self.player.view_bob;
             let eye = self.player.eye() + right * bob_x + Vec3::new(0.0, bob_y, 0.0);
-            (eye, self.player.forward(), 72.0f32.to_radians())
+            let zoomed = self.player.held().map_or(false, |s| s.id == items::ITEM_SPYGLASS) && self.mouse_right;
+            (eye, self.player.forward(), if zoomed { 28.0f32.to_radians() } else { 72.0f32.to_radians() })
         };
         let proj = Mat4::perspective_rh(fov, self.aspect, 0.06, 800.0);
         let view_m = Mat4::look_to_rh(eye, forward, Vec3::Y);
@@ -5749,6 +5753,13 @@ impl Renderer {
                 items::SHIELD_DURABILITY as f32
             } else if st.id == items::ITEM_GOLEM_HAMMER {
                 items::GOLEM_HAMMER_DURABILITY as f32
+            } else if st.id == items::ITEM_STEEL_SWORD { items::STEEL_SWORD_DUR as f32
+            } else if st.id == items::ITEM_GEM_SWORD { items::GEM_SWORD_DUR as f32
+            } else if st.id == items::ITEM_HALBERD { items::HALBERD_DUR as f32
+            } else if st.id == items::ITEM_RAPIER { items::RAPIER_DUR as f32
+            } else if st.id == items::ITEM_STAFF { items::STAFF_DUR as f32
+            } else if st.id == items::ITEM_TOWER_SHIELD { items::TOWER_SHIELD_DUR as f32
+            } else if st.id == items::ITEM_SPIKED_CLUB { items::SPIKED_CLUB_DUR as f32
             } else {
                 0.0
             };
