@@ -1060,6 +1060,38 @@ pub fn spawn_zombie_near(world: &World, mobs: &mut Vec<Mob>, rng: &mut Rng, cx: 
 
 /// Spawn a cave dweller (a bat, or a hostile mob by the usual night weights) in a dark
 /// underground pocket near the player. Returns true if something spawned.
+/// Spawn a nether mob (zombie piglin or wither skeleton) on solid nether ground near the player.
+pub fn try_spawn_nether(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut Rng) -> bool {
+    for _ in 0..12 {
+        let a = rng.f32() * std::f32::consts::TAU;
+        let dist = 8.0 + rng.f32() * 16.0;
+        let x = (player_pos.x + a.cos() * dist).floor() as i32;
+        let z = (player_pos.z + a.sin() * dist).floor() as i32;
+        if !world.is_loaded(x, z) {
+            continue;
+        }
+        let py = player_pos.y.floor() as i32;
+        for dy in -6..=6 {
+            let y = py + dy;
+            if !(4..122).contains(&y) {
+                continue;
+            }
+            let ground = world.get_block(x, y - 1, z);
+            if world.get_block(x, y, z) == crate::block::AIR
+                && world.get_block(x, y + 1, z) == crate::block::AIR
+                && matches!(ground, crate::block::NETHERRACK | crate::block::SOUL_SAND | crate::block::NETHER_BRICK)
+            {
+                let kind = if rng.f32() < 0.6 { MobKind::Piglin } else { MobKind::WitherSkeleton };
+                let mut m = Mob::new(kind, Vec3::new(x as f32 + 0.5, y as f32 + 0.02, z as f32 + 0.5));
+                m.yaw = rng.f32() * std::f32::consts::TAU;
+                mobs.push(m);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn try_spawn_cave(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut Rng) -> bool {
     let hostile = mobs.iter().filter(|m| m.kind.hostile()).count();
     let bats = mobs.iter().filter(|m| m.kind == MobKind::Bat).count();
@@ -1481,5 +1513,48 @@ mod tests {
         assert!(mobs.iter().all(|m| m.pos.y > 30.0));
         let _ = GRASS;
     }
+
+    #[test]
+    fn nether_mobs_roundtrip_and_spawn_in_the_nether() {
+        use crate::world::{Dimension, World};
+        for kind in [MobKind::Piglin, MobKind::WitherSkeleton] {
+            assert!(kind.hostile());
+            assert!(kind.max_health() >= 12.0);
+            let m = Mob::new(kind, Vec3::new(1.0, 70.0, 2.0));
+            let mut v = Vec::new();
+            let mut i = Vec::new();
+            build_mob_mesh(&[m], &mut v, &mut i);
+            assert!(!v.is_empty() && !i.is_empty());
+            // save roundtrip keeps the new kinds
+            let mut out = Vec::new();
+            MobSave { kind, pos: Vec3::new(2.0, 50.0, 3.0), yaw: 0.4, health: 9.0 }.write(&mut out);
+            let mut c = crate::world::Cursor { data: &out, pos: 0 };
+            let back = MobSave::read(&mut c).expect("roundtrip");
+            assert_eq!(back.kind, kind);
+            assert!((back.health - 9.0).abs() < 1e-5);
+            // both have loot
+            let mut rng = Rng::new(5);
+            assert!(!crate::items::mob_loot(kind, &mut rng).is_empty());
+        }
+        // spawning finds solid nether ground near the arrival portal pocket
+        let mut w = World::new_with_dimension(42, Dimension::Nether);
+        let arrival = w.find_or_create_portal(2, 2);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((arrival.x.floor() as i32 >> 4) + dx, (arrival.z.floor() as i32 >> 4) + dz);
+            }
+        }
+        let mut mobs: Vec<Mob> = Vec::new();
+        let mut rng = Rng::new(99);
+        let mut spawned = 0;
+        for _ in 0..40 {
+            if try_spawn_nether(&w, &mut mobs, arrival, &mut rng) {
+                spawned += 1;
+            }
+        }
+        assert!(spawned > 0, "expected nether mobs to spawn near the portal pocket");
+        assert!(mobs.iter().all(|m| matches!(m.kind, MobKind::Piglin | MobKind::WitherSkeleton)));
+    }
+
 }
 

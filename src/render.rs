@@ -22,7 +22,7 @@ use crate::stream::{self, WorkerPool};
 use crate::shaders;
 use crate::sound::{Sfx, VolumeChannel};
 use crate::villagers::{self, Villager};
-use crate::world::{World, CHUNK_SIZE, DAY_LENGTH, SAVE_FILE};
+use crate::world::{Dimension, World, CHUNK_SIZE, DAY_LENGTH, SAVE_FILE};
 
 pub const RENDER_DISTANCE: i32 = 7;
 const MSAA: u32 = 2;
@@ -43,6 +43,7 @@ struct Globals {
     screen: [f32; 4],
     fx: [f32; 4],
     shadow_vp: [[f32; 4]; 4],
+    dim: [f32; 4],
 }
 
 #[repr(C)]
@@ -301,6 +302,10 @@ pub struct Renderer {
     player_burn: f32,
     player_burn_tick: f32,
     player_lava_hit: f32,
+    /// the other dimension (lazily created when first teleporting)
+    other_world: Option<World>,
+    portal_timer: f32,
+    portal_cooldown: f32,
     render_dist: i32,
     prof_tex: f32,
     prof_enc: f32,
@@ -796,18 +801,18 @@ impl Renderer {
         }
 
         // ---- world & player ----
-        let loaded = World::load(SAVE_FILE);
-        let (world, player, loaded_from_save, saved_mobs) = match loaded {
-            Some((world, save, mobs)) => {
+        let loaded = World::load_full(SAVE_FILE);
+        let (world, player, loaded_from_save, saved_mobs, other_world) = match loaded {
+            Some((world, save, mobs, other)) => {
                 let mut p = Player::new(save.spawn);
                 save.apply(&mut p);
-                (world, p, true, mobs)
+                (world, p, true, mobs, other)
             }
             None => {
                 let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(12345);
                 let mut world = World::new(seed);
                 let p = Self::fresh_player(&mut world);
-                (world, p, false, Vec::new())
+                (world, p, false, Vec::new(), None)
             }
         };
         let pool = WorkerPool::new();
@@ -955,6 +960,9 @@ impl Renderer {
             player_burn: 0.0,
             player_burn_tick: 0.0,
             player_lava_hit: 0.0,
+            other_world,
+            portal_timer: 0.0,
+            portal_cooldown: 1.5,
             render_dist: std::env::var("MCR_RD").ok().and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(2, 12)).unwrap_or(RENDER_DISTANCE),
             prof_tex: 0.0,
             prof_enc: 0.0,
@@ -1260,6 +1268,9 @@ impl Renderer {
         self.villagers.clear();
         self.villager_villages.clear();
         self.villager_timer = 0.0;
+        self.other_world = None;
+        self.portal_timer = 0.0;
+        self.portal_cooldown = 1.5;
         self.breaking = None;
         self.break_progress = 0.0;
         self.inventory_open = false;
@@ -1863,7 +1874,7 @@ impl Renderer {
             let p = self.player.pos;
             let (bx, by, bz) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
             let roofed = !self.world.exposed_to_sky(bx, by + 2, bz);
-            self.underground = roofed && by < 56;
+            self.underground = self.world.dimension == Dimension::Nether || (roofed && by < 56);
             let mut water = false;
             'scan: for dy in -1..=2 {
                 for dz in -4..=4 {
@@ -2294,7 +2305,7 @@ impl Renderer {
     fn save_game_impl(&mut self, sync: bool) {
         let save = PlayerSave::from_player(&self.player);
         let mob_saves: Vec<MobSave> = self.mobs.iter().filter(|m| m.health > 0.0).take(64).map(MobSave::from_mob).collect();
-        let data = self.world.encode_save(&save, &mob_saves);
+        let data = self.world.encode_save6(&save, &mob_saves, self.other_world.as_ref());
         log::info!(
             "world saved: chunks={} meshed={} mobs={} bytes={} sync={}",
             self.world.chunks.len(),
@@ -2681,6 +2692,7 @@ impl Renderer {
                 death_cued = true;
                 self.drop_inventory_on_death();
                 self.player.respawn();
+                self.return_to_overworld_spawn();
                 self.toast = Some(("YOU DIED - ITEMS DROPPED".into(), 3.0));
             }
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
@@ -2708,6 +2720,20 @@ impl Renderer {
                 }
             } else {
                 self.player_burn_tick = 0.0;
+            }
+            // ---- portal travel: standing in the portal field for 3 s ----
+            self.portal_cooldown = (self.portal_cooldown - dt).max(0.0);
+            let feet_q = self.player.pos;
+            let eye_q = self.player.eye();
+            let in_portal = self.world.get_block(feet_q.x.floor() as i32, feet_q.y.floor() as i32, feet_q.z.floor() as i32) == NETHER_PORTAL
+                || self.world.get_block(eye_q.x.floor() as i32, eye_q.y.floor() as i32, eye_q.z.floor() as i32) == NETHER_PORTAL;
+            if in_portal && self.portal_cooldown <= 0.0 {
+                self.portal_timer += dt;
+                if self.portal_timer >= 3.0 {
+                    self.teleport_dimension();
+                }
+            } else if !in_portal {
+                self.portal_timer = (self.portal_timer - dt * 2.0).max(0.0);
             }
             // ---- movement, landing, water cues ----
             let dx = self.player.pos.x - prev_pos.x;
@@ -2857,27 +2883,37 @@ impl Renderer {
             if !death_cued && self.player.health < prev_health - 0.001 {
                 self.audio.play(Sfx::PlayerHurt, None);
             }
-            self.villager_timer -= dt;
-            if self.villager_timer <= 0.0 {
-                self.villager_timer = 0.5;
-                self.update_villagers_spawn();
-            }
-            self.spawn_timer += dt;
-            if self.spawn_timer > 2.5 && self.mobs.len() < 14 {
-                self.spawn_timer = 0.0;
-                let Renderer { world, mobs, mob_rng, player, .. } = self;
-                mobs::try_spawn(world, mobs, player.pos, mob_rng, false);
-            }
-            self.spawner_timer += dt;
-            if self.spawner_timer > 3.2 {
-                self.spawner_timer = 0.0;
-                self.tick_spawners();
-            }
-            self.cave_spawn_timer += dt;
-            if self.cave_spawn_timer > 2.2 {
-                self.cave_spawn_timer = 0.0;
-                let Renderer { world, mobs, mob_rng, player, .. } = self;
-                mobs::try_spawn_cave(world, mobs, player.pos, mob_rng);
+            if self.world.dimension == Dimension::Overworld {
+                self.villager_timer -= dt;
+                if self.villager_timer <= 0.0 {
+                    self.villager_timer = 0.5;
+                    self.update_villagers_spawn();
+                }
+                self.spawn_timer += dt;
+                if self.spawn_timer > 2.5 && self.mobs.len() < 14 {
+                    self.spawn_timer = 0.0;
+                    let Renderer { world, mobs, mob_rng, player, .. } = self;
+                    mobs::try_spawn(world, mobs, player.pos, mob_rng, false);
+                }
+                self.spawner_timer += dt;
+                if self.spawner_timer > 3.2 {
+                    self.spawner_timer = 0.0;
+                    self.tick_spawners();
+                }
+                self.cave_spawn_timer += dt;
+                if self.cave_spawn_timer > 2.2 {
+                    self.cave_spawn_timer = 0.0;
+                    let Renderer { world, mobs, mob_rng, player, .. } = self;
+                    mobs::try_spawn_cave(world, mobs, player.pos, mob_rng);
+                }
+            } else {
+                // nether: zombie piglins and wither skeletons on nether ground
+                self.spawn_timer += dt;
+                if self.spawn_timer > 2.8 && self.mobs.len() < 12 {
+                    self.spawn_timer = 0.0;
+                    let Renderer { world, mobs, mob_rng, player, .. } = self;
+                    mobs::try_spawn_nether(world, mobs, player.pos, mob_rng);
+                }
             }
             self.world.resolve_redstone_if_dirty();
             self.world.tick_water(dt);
@@ -3039,6 +3075,15 @@ impl Renderer {
                     self.world.toggle_lever(h.block.x, h.block.y, h.block.z);
                     self.world.resolve_redstone();
                     self.audio.play(Sfx::UiClick, Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
+                    rclick_used = true;
+                } else if h.id == OBSIDIAN && held.map(|s| s.id) == Some(items::ITEM_IGNITER) {
+                    let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5);
+                    if self.world.try_ignite_portal(h.block.x, h.block.y, h.block.z) {
+                        self.audio.play(Sfx::Craft, Some(c));
+                    } else {
+                        self.audio.play(Sfx::CraftFail, None);
+                        self.toast = Some(("NEED A 4X5 OBSIDIAN FRAME".into(), 1.4));
+                    }
                     rclick_used = true;
                 } else if h.id == CRAFTING_TABLE {
                     self.open_inventory(InvUi::Survival { table: true });
@@ -3252,6 +3297,9 @@ impl Renderer {
         }
         self.world.set_block(pos.x, pos.y, pos.z, AIR);
         self.world.notify_fluid(pos.x, pos.y, pos.z);
+        if id == OBSIDIAN {
+            self.world.clear_portal_near(pos.x, pos.y, pos.z);
+        }
         self.spawn_break_particles(pos, id);
         if is_plant(above) && above != DOOR_OPEN {
             self.world.set_block(pos.x, pos.y + 1, pos.z, AIR);
@@ -3553,11 +3601,12 @@ impl Renderer {
         let view_proj = proj * view_m;
         let inv_view_proj = view_proj.inverse();
 
-        let sun_dir = self.world.sun_dir();
-        let daylight = self.world.daylight();
+        let nether = self.world.dimension == Dimension::Nether;
+        let sun_dir = if nether { Vec3::new(-0.35, 0.80, 0.45).normalize() } else { self.world.sun_dir() };
+        let daylight = if nether { 0.72 } else { self.world.daylight() };
         let shadow_vp = {
             let ldir = sun_dir.normalize_or_zero();
-            if ldir.y > 0.03 {
+            if !nether && ldir.y > 0.03 {
                 let c = Vec3::new(self.player.pos.x.floor(), self.player.pos.y.floor(), self.player.pos.z.floor());
                 let up = if ldir.y.abs() > 0.98 { Vec3::Z } else { Vec3::Y };
                 let eye_l = c + ldir * 100.0;
@@ -3568,9 +3617,9 @@ impl Renderer {
                 Mat4::IDENTITY
             }
         };
-        let mut fog_color = fog_color_for(&sun_dir, daylight);
-        let mut fog_start = (self.render_dist as f32 * 16.0) * 0.62;
-        let mut fog_end = (self.render_dist as f32 * 16.0) as f32 - 2.0;
+        let mut fog_color = if nether { [0.30, 0.07, 0.04] } else { fog_color_for(&sun_dir, daylight) };
+        let mut fog_start = if nether { (self.render_dist as f32 * 16.0) * 0.16 } else { (self.render_dist as f32 * 16.0) * 0.62 };
+        let mut fog_end = if nether { (self.render_dist as f32 * 16.0) * 0.78 } else { (self.render_dist as f32 * 16.0) as f32 - 2.0 };
         let underwater = !cinematic && self.player.head_in_water;
         if underwater {
             fog_color = [0.06, 0.20, 0.42];
@@ -3590,9 +3639,10 @@ impl Renderer {
                 if underwater { 1.0 } else { 0.0 },
                 if cinematic { 0.0 } else { (self.player.damage_flash / 0.5).clamp(0.0, 1.0) },
                 self.fade,
-                1.0, // shadow map enabled
+                if nether { 0.0 } else { 1.0 }, // shadow map enabled
             ],
             shadow_vp: shadow_vp.to_cols_array_2d(),
+            dim: [if nether { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
         // sun shadow camera: orthographic box around the player, snapped to whole blocks to avoid shimmer
@@ -3606,6 +3656,7 @@ impl Renderer {
             screen: [w, h, 0.0, 0.0],
             fx: [0.0; 4],
             shadow_vp: shadow_vp.to_cols_array_2d(),
+            dim: [0.0; 4],
         };
         self.queue.write_buffer(&self.shadow_globals_buf, 0, bytemuck::bytes_of(&sg));
 
@@ -3690,7 +3741,7 @@ impl Renderer {
 
         // ---- frustum planes for chunk culling (main camera and sun shadow ortho box) ----
         let main_planes = frustum_planes(view_proj);
-        let sun_up = sun_dir.y > 0.03;
+        let sun_up = !nether && sun_dir.y > 0.03;
         let shadow_planes = frustum_planes(shadow_vp);
         let visible = |bounds: Option<([f32; 3], [f32; 3])>, planes: &[[f32; 4]; 6]| -> bool {
             match bounds {
@@ -3840,6 +3891,7 @@ impl Renderer {
                         screen: [w, h, 0.0, 0.0],
                         fx: [0.0; 4],
                         shadow_vp: [[0.0; 4]; 4],
+                        dim: [0.0; 4],
                     };
                     self.queue.write_buffer(&self.model_globals_buf, 0, bytemuck::bytes_of(&mg));
                     {
@@ -4519,6 +4571,88 @@ impl Renderer {
         }
         let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   E / ESC: CLOSE";
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
+    /// Reset transient render state when swapping dimensions (keeps player, settings, audio).
+    fn reset_dimension_render_state(&mut self) {
+        self.world_id += 1;
+        self.gpu_chunks.clear();
+        self.gen_inflight.clear();
+        self.mesh_inflight.clear();
+        self.particles.clear();
+        self.item_entities.clear();
+        self.arrows.clear();
+        self.mobs.clear();
+        self.villagers.clear();
+        self.villager_villages.clear();
+        self.breaking = None;
+        self.break_progress = 0.0;
+        self.inventory_open = false;
+        self.inv_ui = InvUi::None;
+        self.held_stack = None;
+        self.preview_rect = None;
+        self.foot_accum = 0.0;
+        self.swim_accum = 0.0;
+        self.player_burn = 0.0;
+        self.player_burn_tick = 0.0;
+        self.player_lava_hit = 0.0;
+        self.portal_timer = 0.0;
+    }
+
+    /// Teleport through a portal: coordinates scale 1:8, the target world finds or builds a portal.
+    fn teleport_dimension(&mut self) {
+        let target_dim = if self.world.dimension == Dimension::Nether { Dimension::Overworld } else { Dimension::Nether };
+        let scale = if target_dim == Dimension::Nether { 1.0 / 8.0 } else { 8.0 };
+        let tx = (self.player.pos.x * scale).round() as i32;
+        let tz = (self.player.pos.z * scale).round() as i32;
+        let mut target = match self.other_world.take() {
+            Some(w) if w.dimension == target_dim => w,
+            Some(w) => {
+                self.other_world = Some(w);
+                World::new_with_dimension(self.world.seed, target_dim)
+            }
+            None => World::new_with_dimension(self.world.seed, target_dim),
+        };
+        let arrival = target.find_or_create_portal(tx, tz);
+        let old = std::mem::replace(&mut self.world, target);
+        self.other_world = Some(old);
+        self.player.pos = arrival;
+        self.player.vel = Vec3::ZERO;
+        self.player.fall_distance = 0.0;
+        self.reset_dimension_render_state();
+        self.portal_cooldown = 3.0;
+        self.fade = 1.0;
+        self.audio.play(Sfx::UiOpen, None);
+        log::info!("teleported to {:?} at {:?}", self.world.dimension, arrival);
+    }
+
+    /// Death in the Nether brings the player back to the overworld spawn.
+    fn return_to_overworld_spawn(&mut self) {
+        if self.world.dimension != Dimension::Nether {
+            return;
+        }
+        let got = match self.other_world.take() {
+            Some(w) if w.dimension == Dimension::Overworld => {
+                let dead = std::mem::replace(&mut self.world, w);
+                self.other_world = Some(dead);
+                true
+            }
+            Some(w) => {
+                self.other_world = Some(w);
+                false
+            }
+            None => false,
+        };
+        if !got {
+            let ow = World::new_with_dimension(self.world.seed, Dimension::Overworld);
+            let dead = std::mem::replace(&mut self.world, ow);
+            self.other_world = Some(dead);
+        }
+        self.reset_dimension_render_state();
+        self.player.pos = self.player.spawn;
+        self.player.vel = Vec3::ZERO;
+        self.portal_cooldown = 2.0;
+        self.fade = 1.0;
     }
 
     fn click_trade_offer(&mut self, offer_idx: usize) {

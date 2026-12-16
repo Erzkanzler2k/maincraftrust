@@ -1228,4 +1228,32 @@ mod tests {
         assert_eq!(item_props(ITEM_REDSTONE_DUST).max_stack, 64);
     }
 
+
+    #[test]
+    fn nether_items_recipes_and_rules() {
+        use crate::block::{GLOWSTONE, NETHERRACK, NETHER_BRICK, NETHER_PORTAL, NETHER_QUARTZ_ORE, SOUL_SAND};
+        // igniter recipe: iron ingot over redstone dust (2x2)
+        let mut grid: [Option<ItemStack>; 9] = [None; 9];
+        grid[0] = Some(ItemStack::new(ITEM_IRON_INGOT, 1));
+        grid[2] = Some(ItemStack::new(ITEM_REDSTONE_DUST, 1));
+        let i = match_recipe(&grid, 2).expect("portal igniter recipe");
+        assert_eq!(recipes()[i].result.id, ITEM_IGNITER);
+        assert_eq!(item_props(ITEM_IGNITER).max_stack, 1);
+        assert_eq!(item_props(ITEM_QUARTZ).name, "NETHER QUARTZ");
+        assert_eq!(item_props(ITEM_QUARTZ).max_stack, 64);
+        // quartz ore drops quartz and needs at least a wooden pickaxe
+        assert_eq!(block_drop(NETHER_QUARTZ_ORE).map(|s| s.id), Some(ITEM_QUARTZ));
+        assert!(break_time(NETHER_QUARTZ_ORE, None).is_none());
+        assert!(break_time(NETHER_QUARTZ_ORE, Some(ItemStack::new(tool_item(0, ToolKind::Pickaxe), 1))).is_some());
+        assert!(break_time(NETHER_BRICK, Some(ItemStack::new(tool_item(0, ToolKind::Pickaxe), 1))).is_some());
+        // nether building blocks drop themselves, the portal drops nothing and is not placeable
+        for b in [NETHERRACK, SOUL_SAND, GLOWSTONE, NETHER_BRICK] {
+            assert_eq!(block_drop(b).map(|s| s.id), Some(b as u16), "block {} should drop itself", b);
+            assert!(placeable().contains(&b));
+        }
+        assert!(block_drop(NETHER_PORTAL).is_none());
+        assert!(!placeable().contains(&NETHER_PORTAL));
+        assert!(break_time(NETHER_PORTAL, None).is_none(), "portal field is unbreakable");
+    }
+
 }

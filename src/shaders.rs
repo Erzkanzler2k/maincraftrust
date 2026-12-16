@@ -11,6 +11,7 @@ struct Globals {
     screen: vec4<f32>,
     fx: vec4<f32>,     // underwater, damage flash, fade, shadow enabled
     shadow_vp: mat4x4<f32>,
+    dim: vec4<f32>,    // x = 1 in the Nether
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -126,7 +127,7 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     }
     let daylight = g.params.w;
     let t = g.params.x;
-    let sky = clamp(i.sky, 0.0, 1.0);
+    let sky = select(clamp(i.sky, 0.0, 1.0), 0.72, g.dim.x > 0.5);
     let blk = clamp(i.blk, 0.0, 1.0);
     let sun_y = g.sun_dir.y;
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
@@ -142,7 +143,7 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     sky_rgb *= mix(vec3<f32>(1.0), warm, sunset * 0.6 * clamp(i.light, 0.0, 1.0));
     // drifting cloud shadows that follow the sky clouds
     let cloud_w = daylight * sh * max(sky, 0.15);
-    if (cloud_w > 0.02) {
+    if (cloud_w > 0.02 && g.dim.x < 0.5) {
         let n = cloud_fbm((i.world.xz + vec2<f32>(t * 1.4, t * 0.5)) * 0.006);
         let cloud_shadow = smoothstep(0.48, 0.68, n);
         sky_rgb *= mix(1.0, mix(1.0, 0.66, cloud_shadow), cloud_w);
@@ -316,6 +317,16 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     let time = g.params.x;
     let sun_y = sun.y;
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
+    if (g.dim.x > 0.5) {
+        // the Nether: dark crimson haze, no sun, moon, stars or clouds
+        let h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+        let low = vec3<f32>(0.34, 0.08, 0.04);
+        let high = vec3<f32>(0.10, 0.02, 0.02);
+        let waves = 0.5 + 0.5 * sin(dir.x * 9.0 + time * 0.4 + dir.z * 7.0);
+        var haze = mix(low, high, smoothstep(0.15, 0.85, h));
+        haze += vec3<f32>(0.07, 0.02, 0.01) * waves;
+        return vec4<f32>(haze, 1.0);
+    }
 
     var col = sky_tint(sun_y, day, dir.y);
     if (dir.y < 0.0) {

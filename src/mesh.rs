@@ -750,6 +750,8 @@ mod tests {
         assert_eq!(light_emission(REDSTONE_LAMP_ON), 15);
         assert_eq!(light_emission(REDSTONE_LAMP_OFF), 0);
         assert_eq!(light_emission(REDSTONE_ORE), 0);
+        assert_eq!(light_emission(GLOWSTONE), 15);
+        assert_eq!(light_emission(NETHER_PORTAL), 11);
     }
 
 }

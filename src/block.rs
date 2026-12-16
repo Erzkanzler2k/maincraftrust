@@ -261,10 +261,10 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: REDSTONE_LAMP_OFF, ..cube("Redstone Lamp", t::REDSTONE_LAMP_ON, t::REDSTONE_LAMP_ON, t::REDSTONE_LAMP_ON, true, 0.3) },   // 86
     BlockDef { drop: DOOR_CLOSED, ..cube("Door", t::DOOR_CLOSED, t::DOOR_CLOSED, t::DOOR_CLOSED, true, 1.2) }, // 87
     BlockDef { drop: DOOR_CLOSED, ..plant("Open Door", t::DOOR_OPEN, DOOR_CLOSED) },      // 88
-    cube("Netherrack", t::NETHERRACK, t::NETHERRACK, t::NETHERRACK, true, 0.6),          // 89
-    cube("Soul Sand", t::SOUL_SAND, t::SOUL_SAND, t::SOUL_SAND, true, 0.6),              // 90
-    cube("Glowstone", t::GLOWSTONE, t::GLOWSTONE, t::GLOWSTONE, true, 0.4),              // 91
-    cube("Nether Brick", t::NETHER_BRICK, t::NETHER_BRICK, t::NETHER_BRICK, true, 1.5),  // 92
+    BlockDef { drop: NETHERRACK, ..cube("Netherrack", t::NETHERRACK, t::NETHERRACK, t::NETHERRACK, true, 0.6) }, // 89
+    BlockDef { drop: SOUL_SAND, ..cube("Soul Sand", t::SOUL_SAND, t::SOUL_SAND, t::SOUL_SAND, true, 0.6) },       // 90
+    BlockDef { drop: GLOWSTONE, ..cube("Glowstone", t::GLOWSTONE, t::GLOWSTONE, t::GLOWSTONE, true, 0.4) },       // 91
+    BlockDef { drop: NETHER_BRICK, ..cube("Nether Brick", t::NETHER_BRICK, t::NETHER_BRICK, t::NETHER_BRICK, true, 1.5) }, // 92
     BlockDef { drop: NETHER_QUARTZ_ORE, ..cube("Nether Quartz Ore", t::NETHER_QUARTZ_ORE, t::NETHER_QUARTZ_ORE, t::NETHER_QUARTZ_ORE, true, 1.2) }, // 93
     BlockDef {
         name: "Nether Portal",
