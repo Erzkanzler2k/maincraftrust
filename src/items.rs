@@ -96,6 +96,20 @@ pub const ITEM_SPIKED_CLUB: u16 = 327;
 pub const ITEM_METEOR_SHARD: u16 = 328;
 pub const ITEM_METEOR_BLADE: u16 = 329;
 pub const METEOR_BLADE_DUR: u16 = 800;
+// mobs & bosses batch
+pub const ITEM_VENOM_GLAND: u16 = 336;
+pub const ITEM_FROZEN_CORE: u16 = 337;
+pub const ITEM_CRYSTAL_SHARD: u16 = 338;
+pub const ITEM_CRYSTAL_HEART: u16 = 339;
+pub const ITEM_TITAN_HEART: u16 = 340;
+pub const ITEM_CRYSTAL_IDOL: u16 = 341;
+pub const ITEM_FROZEN_IDOL: u16 = 342;
+pub const ITEM_CRYSTAL_BLADE: u16 = 343;
+pub const ITEM_FROST_CLEAVER: u16 = 344;
+pub const ITEM_VENOM_BLADE: u16 = 345;
+pub const CRYSTAL_BLADE_DUR: u16 = 900;
+pub const FROST_CLEAVER_DUR: u16 = 950;
+pub const VENOM_BLADE_DUR: u16 = 420;
 pub const STEEL_SWORD_DUR: u16 = 500;
 pub const GEM_SWORD_DUR: u16 = 750;
 pub const HALBERD_DUR: u16 = 450;
@@ -263,6 +277,9 @@ impl ItemStack {
         } else if id == ITEM_TOWER_SHIELD { TOWER_SHIELD_DUR
         } else if id == ITEM_SPIKED_CLUB { SPIKED_CLUB_DUR
         } else if id == ITEM_METEOR_BLADE { METEOR_BLADE_DUR
+        } else if id == ITEM_CRYSTAL_BLADE { CRYSTAL_BLADE_DUR
+        } else if id == ITEM_FROST_CLEAVER { FROST_CLEAVER_DUR
+        } else if id == ITEM_VENOM_BLADE { VENOM_BLADE_DUR
         } else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
@@ -436,6 +453,16 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_SPIKED_CLUB => ItemProps { name: "SPIKED CLUB", tile: t::OBSIDIAN_TOOL_BASE + 1, max_stack: 1, tool: None, food: None },
         ITEM_METEOR_SHARD => ItemProps { name: "METEOR SHARD", tile: t::AMETHYST_BLOCK, max_stack: 64, tool: None, food: None },
         ITEM_METEOR_BLADE => ItemProps { name: "METEOR BLADE", tile: t::OBSIDIAN_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_VENOM_GLAND => ItemProps { name: "VENOM GLAND", tile: t::WOOL_WHITE + 4, max_stack: 64, tool: None, food: None },
+        ITEM_FROZEN_CORE => ItemProps { name: "FROZEN CORE", tile: t::ICE, max_stack: 64, tool: None, food: None },
+        ITEM_CRYSTAL_SHARD => ItemProps { name: "CRYSTAL SHARD", tile: t::AMETHYST_BLOCK, max_stack: 64, tool: None, food: None },
+        ITEM_CRYSTAL_HEART => ItemProps { name: "CRYSTAL HEART", tile: t::GEODE_SHELL, max_stack: 64, tool: None, food: None },
+        ITEM_TITAN_HEART => ItemProps { name: "TITAN HEART", tile: t::SEA_LANTERN, max_stack: 64, tool: None, food: None },
+        ITEM_CRYSTAL_IDOL => ItemProps { name: "CRYSTAL IDOL", tile: t::DIAMOND, max_stack: 1, tool: None, food: None },
+        ITEM_FROZEN_IDOL => ItemProps { name: "FROZEN IDOL", tile: t::PRISMARINE, max_stack: 1, tool: None, food: None },
+        ITEM_CRYSTAL_BLADE => ItemProps { name: "CRYSTAL BLADE", tile: t::OBSIDIAN_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_FROST_CLEAVER => ItemProps { name: "FROST CLEAVER", tile: t::HAMMER, max_stack: 1, tool: None, food: None },
+        ITEM_VENOM_BLADE => ItemProps { name: "VENOM BLADE", tile: t::COPPER_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -530,6 +557,9 @@ pub fn attack_damage(held: Option<ItemStack>) -> f32 {
         Some(ITEM_STAFF) => 5.5,
         Some(ITEM_SPIKED_CLUB) => 7.0,
         Some(ITEM_METEOR_BLADE) => 10.5,
+        Some(ITEM_CRYSTAL_BLADE) => 11.5,
+        Some(ITEM_FROST_CLEAVER) => 12.5,
+        Some(ITEM_VENOM_BLADE) => 8.5,
         _ => match held.and_then(|s| tool_info(s.id)) {
             Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
             Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
@@ -556,6 +586,9 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
         Some(ITEM_STAFF) => 0.7,
         Some(ITEM_SPIKED_CLUB) => 0.65,
         Some(ITEM_METEOR_BLADE) => 0.38,
+        Some(ITEM_CRYSTAL_BLADE) => 0.40,
+        Some(ITEM_FROST_CLEAVER) => 0.85,
+        Some(ITEM_VENOM_BLADE) => 0.32,
         _ => 0.42,
     }
 }
@@ -571,6 +604,9 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
         Some(ITEM_HALBERD) => 2.0,
         Some(ITEM_RAPIER) => 0.5,
         Some(ITEM_STAFF) => 1.5,
+        Some(ITEM_CRYSTAL_BLADE) => 0.5,
+        Some(ITEM_FROST_CLEAVER) => 0.5,
+        Some(ITEM_VENOM_BLADE) => 0.3,
         _ => 0.0,
     }
 }
@@ -578,7 +614,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -689,6 +725,11 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::EnderDragon => vec![ItemStack::new(ITEM_DRAGON_EGG, 1)],
         MobKind::Raider => vec![ItemStack::new(ITEM_RAID_TOKEN, 1 + rng.int(2) as u8)],
         MobKind::AncientGolem => vec![ItemStack::new(ITEM_GOLEM_HEART, 3)],
+        MobKind::Scorpion => vec![ItemStack::new(ITEM_VENOM_GLAND, n)],
+        MobKind::CrystalCrawler => vec![ItemStack::new(ITEM_CRYSTAL_SHARD, 2 + rng.int(2) as u8)],
+        MobKind::IceWraith => vec![ItemStack::new(ITEM_FROZEN_CORE, 1 + (rng.int(2) as u8).min(1))],
+        MobKind::CrystalWarden => vec![ItemStack::new(ITEM_CRYSTAL_HEART, 2 + rng.int(2) as u8)],
+        MobKind::FrostTitan => vec![ItemStack::new(ITEM_TITAN_HEART, 2 + rng.int(2) as u8)],
         MobKind::Creeper | MobKind::Bat | MobKind::Wolf | MobKind::Horse => vec![],
     };
     let target = kind.name().to_ascii_lowercase().replace(' ', "_");
@@ -1241,6 +1282,44 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(ITEM_METEOR_BLADE, 1),
             pattern: &["SS", "ST"],
             key: key(vec![('S', Item(ITEM_METEOR_SHARD)), ('T', Item(ITEM_STICK))]),
+        });
+        // boss & mob batch recipes
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_VENOM_BLADE, 1),
+            pattern: &["G", "G", "T"],
+            key: key(vec![('G', Item(ITEM_VENOM_GLAND)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_CRYSTAL_IDOL, 1),
+            pattern: &["SSS", "SDS", "SGS"],
+            key: key(vec![
+                ('S', Item(ITEM_CRYSTAL_SHARD)),
+                ('D', Item(ITEM_DIAMOND)),
+                ('G', Item(ITEM_GOLD_INGOT)),
+            ]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FROZEN_IDOL, 1),
+            pattern: &["FFF", "FQF", "FGF"],
+            key: key(vec![
+                ('F', Item(ITEM_FROZEN_CORE)),
+                ('Q', Item(ITEM_SAPPHIRE)),
+                ('G', Item(ITEM_GOLD_INGOT)),
+            ]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_CRYSTAL_BLADE, 1),
+            pattern: &["H", "T"],
+            key: key(vec![('H', Item(ITEM_CRYSTAL_HEART)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FROST_CLEAVER, 1),
+            pattern: &["H", "I", "T"],
+            key: key(vec![
+                ('H', Item(ITEM_TITAN_HEART)),
+                ('I', Item(ITEM_STEEL_INGOT)),
+                ('T', Item(ITEM_STICK)),
+            ]),
         });
         crate::mods::append_recipes(&mut v);
         v

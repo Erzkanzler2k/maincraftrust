@@ -281,11 +281,12 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 
 ## Достижения
 
-- **22 достижения** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
+- **24 достижения** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
   первое бревно, верстак, камень, печь, первый инструмент, медный инструмент, железный слиток,
   алмаз, обсидиановый инструмент, убийство враждебного моба, вход в Незер, вход в Энд,
   победа над драконом, торговля с жителем, варка зелья, выпитое зелье, еда, поджог TNT,
-  аметист, открытие рюкзака, торговля с караваном, добыча метеоритного осколка.
+  аметист, открытие рюкзака, торговля с караваном, добыча метеоритного осколка,
+  победа над Crystal Warden и над Frost Titan.
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
@@ -315,6 +316,33 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - **Golem Hammer** — оружие из Golem Heart + 3 железных слитков + палки: урон 11, замах 0.9 с,
   дальность +0.5, прочность 600.
 - У Ancient Golem, Raider и Golem Hammer свои звуки/анимации/полоска прочности.
+
+## Новые мобы и боссы (партия 2)
+
+**Мобы**
+- **Scorpion** (Desert / Badlands, ночью): 12 HP, быстрый (3.4), укус 2.5 урона с коротким
+  замахом 0.65 с; модель с клешнями, лапами и жалом. Дроп — **Venom Gland** (1–2).
+- **Crystal Crawler** (Crystal Fields, ночью): 18 HP, скорость 2.7, урон 3.5; аметистовый
+  жук со светящейся головой. Дроп — **Crystal Shard** (2–3).
+- **Ice Wraith** (Glacier / Snowy Plains, ночью): 16 HP, держит дистанцию 6–11 блоков и
+  стреляет ледяными болтами (3.5 урона, 19 б/с, пауза 2.4 с). Дроп — **Frozen Core** (1–2).
+
+**Боссы (вызываются идолами, одновременно только один)**
+- **Crystal Warden** — 260 HP, 3.5 блока ростом: ближний удар 8 урона (дальность 2.6,
+  замах 1.3 с) и залп из **3 кристальных болтов** веером каждые 3.6 с (3 урона каждый).
+  Вызывается ПКМ **Crystal Idol** (5 Crystal Shard + Diamond + Gold Ingot). Дроп — 2–3
+  **Crystal Heart**; ачивка «Gem Breaker».
+- **Frost Titan** — 340 HP, 4 блока ростом: удар 9 урона с тяжёлым отбрасыванием (замах 1.6 с)
+  и **ледяная ударная волна** каждые 4 с (5 урона + сильный отброс в радиусе 6.5).
+  Вызывается ПКМ **Frozen Idol** (5 Frozen Core + Sapphire + Gold Ingot). Дроп — 2–3
+  **Titan Heart**; ачивка «Thawed».
+- У всех новых мобов свои модели, звуки (голоса/боль/смерть) и способности.
+
+**Новые предметы и крафты**
+- **Venom Blade** — 2 Venom Gland + палка: урон 8.5, замах 0.32 с, дальность +0.3, прочн. 420.
+- **Crystal Blade** — Crystal Heart + палка: урон 11.5, замах 0.40 с, дальность +0.5, прочн. 900.
+- **Frost Cleaver** — Titan Heart + Steel Ingot + палка: урон 12.5, замах 0.85 с, дальность +0.5,
+  прочн. 950.
 
 ## Новые биомы и структуры (Glacier, Crystal Fields, Moor, Birch Grove)
 
@@ -1122,8 +1150,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2)
 ```
 
 ## Чего пока нет

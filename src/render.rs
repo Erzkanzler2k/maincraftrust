@@ -3693,6 +3693,13 @@ impl Renderer {
                     self.toast = Some(("ENDER DRAGON DEFEATED!".into(), 3.0));
                 } else if kind.hostile() {
                     self.ach("monster_hunter");
+                    if kind == mobs::MobKind::CrystalWarden {
+                        self.ach("crystal_warden");
+                        self.toast = Some(("CRYSTAL WARDEN DEFEATED!".into(), 2.8));
+                    } else if kind == mobs::MobKind::FrostTitan {
+                        self.ach("frost_titan");
+                        self.toast = Some(("FROST TITAN DEFEATED!".into(), 2.8));
+                    }
                 }
                 if kind == mobs::MobKind::Creeper {
                     // the creeper died in its own blast: a burst of dust instead of loot
@@ -4456,6 +4463,53 @@ impl Renderer {
                         self.audio.play(Sfx::MobAmbient(mobs::MobKind::AncientGolem), Some(pos));
                         self.toast = Some(("ANCIENT GOLEM AWAKENED!".into(), 2.5));
                         rclick_used = true;
+                    }
+                }
+            }
+        }
+        // Crystal Idol / Frozen Idol summon their bosses
+        if rclick && !rclick_used {
+            if let Some(st) = held {
+                let boss = match st.id {
+                    items::ITEM_CRYSTAL_IDOL => Some((
+                        mobs::MobKind::CrystalWarden,
+                        "A CRYSTAL WARDEN ALREADY ROAMS",
+                        "CRYSTAL WARDEN AWAKENED!",
+                        atlas::t::AMETHYST_BLOCK,
+                    )),
+                    items::ITEM_FROZEN_IDOL => Some((
+                        mobs::MobKind::FrostTitan,
+                        "A FROST TITAN ALREADY ROAMS",
+                        "FROST TITAN AWAKENED!",
+                        atlas::t::ICE,
+                    )),
+                    _ => None,
+                };
+                if let Some((kind, already_msg, wake_msg, tile)) = boss {
+                    if self.mobs.iter().any(|m| m.kind == kind && m.health > 0.0) {
+                        self.toast = Some((already_msg.into(), 1.8));
+                        self.audio.play(Sfx::CraftFail, None);
+                        rclick_used = true;
+                    } else {
+                        let f = self.player.forward();
+                        let fh = Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
+                        let sx = (self.player.pos.x + fh.x * 4.0).floor() as i32;
+                        let sz = (self.player.pos.z + fh.z * 4.0).floor() as i32;
+                        if self.world.is_loaded(sx, sz) {
+                            if let Some(top) = self.world.highest_solid(sx, sz) {
+                                let pos = Vec3::new(sx as f32 + 0.5, top as f32 + 1.02, sz as f32 + 0.5);
+                                let mut g = mobs::Mob::new(kind, pos);
+                                g.yaw = self.player.yaw + std::f32::consts::PI;
+                                self.mobs.push(g);
+                                if !creative {
+                                    self.consume_held(1);
+                                }
+                                self.spawn_particles_at(pos + Vec3::new(0.0, 1.4, 0.0), tile, 28);
+                                self.audio.play(Sfx::MobAmbient(kind), Some(pos));
+                                self.toast = Some((wake_msg.into(), 2.5));
+                                rclick_used = true;
+                            }
+                        }
                     }
                 }
             }
@@ -6193,6 +6247,9 @@ impl Renderer {
             } else if st.id == items::ITEM_TOWER_SHIELD { items::TOWER_SHIELD_DUR as f32
             } else if st.id == items::ITEM_SPIKED_CLUB { items::SPIKED_CLUB_DUR as f32
             } else if st.id == items::ITEM_METEOR_BLADE { items::METEOR_BLADE_DUR as f32
+            } else if st.id == items::ITEM_CRYSTAL_BLADE { items::CRYSTAL_BLADE_DUR as f32
+            } else if st.id == items::ITEM_FROST_CLEAVER { items::FROST_CLEAVER_DUR as f32
+            } else if st.id == items::ITEM_VENOM_BLADE { items::VENOM_BLADE_DUR as f32
             } else {
                 0.0
             };

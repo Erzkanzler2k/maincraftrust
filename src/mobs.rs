@@ -28,6 +28,11 @@ pub enum MobKind {
     EnderDragon,
     Raider,
     AncientGolem,
+    Scorpion,
+    CrystalCrawler,
+    IceWraith,
+    CrystalWarden,
+    FrostTitan,
 }
 
 impl MobKind {
@@ -50,6 +55,11 @@ impl MobKind {
             MobKind::EnderDragon => 14,
             MobKind::Raider => 15,
             MobKind::AncientGolem => 16,
+            MobKind::Scorpion => 17,
+            MobKind::CrystalCrawler => 18,
+            MobKind::IceWraith => 19,
+            MobKind::CrystalWarden => 20,
+            MobKind::FrostTitan => 21,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -71,11 +81,32 @@ impl MobKind {
             14 => Some(MobKind::EnderDragon),
             15 => Some(MobKind::Raider),
             16 => Some(MobKind::AncientGolem),
+            17 => Some(MobKind::Scorpion),
+            18 => Some(MobKind::CrystalCrawler),
+            19 => Some(MobKind::IceWraith),
+            20 => Some(MobKind::CrystalWarden),
+            21 => Some(MobKind::FrostTitan),
             _ => None,
         }
     }
     pub fn hostile(self) -> bool {
-        matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Piglin | MobKind::WitherSkeleton | MobKind::EnderDragon | MobKind::Raider | MobKind::AncientGolem)
+        matches!(
+            self,
+            MobKind::Zombie
+                | MobKind::Skeleton
+                | MobKind::Spider
+                | MobKind::Creeper
+                | MobKind::Piglin
+                | MobKind::WitherSkeleton
+                | MobKind::EnderDragon
+                | MobKind::Raider
+                | MobKind::AncientGolem
+                | MobKind::Scorpion
+                | MobKind::CrystalCrawler
+                | MobKind::IceWraith
+                | MobKind::CrystalWarden
+                | MobKind::FrostTitan
+        )
     }
     pub fn max_health(self) -> f32 {
         match self {
@@ -96,6 +127,11 @@ impl MobKind {
             MobKind::EnderDragon => 200.0,
             MobKind::Raider => 18.0,
             MobKind::AncientGolem => 300.0,
+            MobKind::Scorpion => 12.0,
+            MobKind::CrystalCrawler => 18.0,
+            MobKind::IceWraith => 16.0,
+            MobKind::CrystalWarden => 260.0,
+            MobKind::FrostTitan => 340.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -117,6 +153,11 @@ impl MobKind {
             MobKind::EnderDragon => 2.2,
             MobKind::Raider => 0.33,
             MobKind::AncientGolem => 0.75,
+            MobKind::Scorpion => 0.55,
+            MobKind::CrystalCrawler => 0.5,
+            MobKind::IceWraith => 0.38,
+            MobKind::CrystalWarden => 0.8,
+            MobKind::FrostTitan => 0.95,
         }
     }
     pub fn height(self) -> f32 {
@@ -138,6 +179,11 @@ impl MobKind {
             MobKind::EnderDragon => 2.6,
             MobKind::Raider => 1.85,
             MobKind::AncientGolem => 3.1,
+            MobKind::Scorpion => 0.55,
+            MobKind::CrystalCrawler => 0.6,
+            MobKind::IceWraith => 2.0,
+            MobKind::CrystalWarden => 3.5,
+            MobKind::FrostTitan => 4.0,
         }
     }
     pub fn speed(self) -> f32 {
@@ -159,6 +205,11 @@ impl MobKind {
             MobKind::EnderDragon => 8.0,
             MobKind::Raider => 2.8,
             MobKind::AncientGolem => 1.7,
+            MobKind::Scorpion => 3.4,
+            MobKind::CrystalCrawler => 2.7,
+            MobKind::IceWraith => 2.2,
+            MobKind::CrystalWarden => 1.5,
+            MobKind::FrostTitan => 1.4,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -180,6 +231,11 @@ impl MobKind {
             MobKind::EnderDragon => t::OBSIDIAN,
             MobKind::Raider => t::WITHER_SKIN,
             MobKind::AncientGolem => t::GOLEM_SKIN,
+            MobKind::Scorpion => t::WITHER_SKIN,
+            MobKind::CrystalCrawler => t::AMETHYST_BLOCK,
+            MobKind::IceWraith => t::ICE,
+            MobKind::CrystalWarden => t::AMETHYST_BLOCK,
+            MobKind::FrostTitan => t::ICE,
         }
     }
     pub fn name(self) -> &'static str {
@@ -201,6 +257,11 @@ impl MobKind {
             MobKind::EnderDragon => "Ender Dragon",
             MobKind::Raider => "Raider",
             MobKind::AncientGolem => "Ancient Golem",
+            MobKind::Scorpion => "Scorpion",
+            MobKind::CrystalCrawler => "Crystal Crawler",
+            MobKind::IceWraith => "Ice Wraith",
+            MobKind::CrystalWarden => "Crystal Warden",
+            MobKind::FrostTitan => "Frost Titan",
         }
     }
 }
@@ -351,6 +412,65 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
             }
             v
         }
+        MobKind::Scorpion => {
+            let mut v = vec![
+                bx(0.0, 0.28, 0.0, 0.62, 0.28, 1.05, t::WITHER_SKIN, None, 0, 0.0),
+                bx(0.0, 0.32, 0.62, 0.42, 0.26, 0.4, t::WITHER_SKIN, Some(t::PIGLIN_FACE), 0, 0.0),
+                bx(0.0, 0.45, -0.68, 0.22, 0.22, 0.42, t::WITHER_SKIN, None, 0, 0.0),
+                bx(0.0, 0.72, -0.86, 0.18, 0.28, 0.2, t::WITHER_SKIN, None, 0, 0.0),
+                bx(0.0, 1.0, -0.72, 0.14, 0.3, 0.14, t::REDSTONE_DUST, None, 0, 0.0),
+                bx(-0.42, 0.3, 0.82, 0.2, 0.16, 0.45, t::WITHER_SKIN, None, 1, 0.3),
+                bx(0.42, 0.3, 0.82, 0.2, 0.16, 0.45, t::WITHER_SKIN, None, 2, 0.3),
+            ];
+            for (sx, sz, sw) in [(-0.42f32, 0.3f32, 1), (0.42, 0.3, 2), (-0.42, -0.1, 2), (0.42, -0.1, 1), (-0.4, -0.45, 1), (0.4, -0.45, 2)] {
+                v.push(bx(sx, 0.15, sz, 0.34, 0.08, 0.08, t::WITHER_SKIN, None, sw, 0.2));
+            }
+            v
+        }
+        MobKind::CrystalCrawler => {
+            let mut v = vec![
+                bx(0.0, 0.36, 0.0, 0.7, 0.34, 0.95, t::AMETHYST_BLOCK, None, 0, 0.0),
+                bx(0.0, 0.42, 0.56, 0.42, 0.32, 0.38, t::GEODE_SHELL, Some(t::SEA_LANTERN), 0, 0.0),
+                bx(0.0, 0.66, -0.1, 0.32, 0.3, 0.5, t::GEODE_SHELL, None, 0, 0.0),
+            ];
+            for (sx, sz, sw) in [(-0.42f32, 0.3f32, 1), (0.42, 0.3, 2), (-0.42, -0.25, 2), (0.42, -0.25, 1)] {
+                v.push(bx(sx, 0.18, sz, 0.14, 0.36, 0.14, t::GEODE_SHELL, None, sw, 0.36));
+            }
+            v
+        }
+        MobKind::IceWraith => vec![
+            bx(0.0, 1.05, 0.0, 0.56, 1.1, 0.44, t::WOOL_WHITE, None, 0, 0.0),
+            bx(0.0, 1.85, 0.02, 0.5, 0.5, 0.5, t::ICE, Some(t::SKELETON_FACE), 0, 0.0),
+            bx(-0.36, 1.45, 0.12, 0.16, 0.8, 0.2, t::WOOL_WHITE, None, 1, 1.0),
+            bx(0.36, 1.45, 0.12, 0.16, 0.8, 0.2, t::WOOL_WHITE, None, 2, 1.0),
+            bx(0.0, 0.42, 0.0, 0.44, 0.35, 0.36, t::ICE, None, 0, 0.0),
+        ],
+        MobKind::CrystalWarden => vec![
+            bx(-0.36, 0.72, 0.0, 0.42, 1.44, 0.44, t::GEODE_SHELL, None, 1, 1.44),
+            bx(0.36, 0.72, 0.0, 0.42, 1.44, 0.44, t::GEODE_SHELL, None, 2, 1.44),
+            bx(0.0, 2.0, 0.0, 1.15, 1.15, 0.68, t::AMETHYST_BLOCK, None, 0, 0.0),
+            bx(0.0, 2.05, 0.38, 0.34, 0.34, 0.12, t::SEA_LANTERN, None, 0, 0.0),
+            bx(-0.86, 1.9, 0.15, 0.38, 1.4, 0.4, t::AMETHYST_BLOCK, None, 0, 0.0),
+            bx(0.86, 1.9, 0.15, 0.38, 1.4, 0.4, t::AMETHYST_BLOCK, None, 0, 0.0),
+            bx(-0.86, 2.66, 0.15, 0.5, 0.3, 0.5, t::GEODE_SHELL, None, 0, 0.0),
+            bx(0.86, 2.66, 0.15, 0.5, 0.3, 0.5, t::GEODE_SHELL, None, 0, 0.0),
+            bx(0.0, 2.86, 0.05, 0.64, 0.64, 0.6, t::AMETHYST_BLOCK, Some(t::SEA_LANTERN), 0, 0.0),
+            bx(0.0, 3.3, 0.05, 0.28, 0.42, 0.28, t::GEODE_SHELL, None, 0, 0.0),
+        ],
+        MobKind::FrostTitan => vec![
+            bx(-0.42, 0.8, 0.0, 0.5, 1.6, 0.52, t::ICE, None, 1, 1.6),
+            bx(0.42, 0.8, 0.0, 0.5, 1.6, 0.52, t::ICE, None, 2, 1.6),
+            bx(0.0, 2.25, 0.0, 1.35, 1.35, 0.82, t::SNOW, None, 0, 0.0),
+            bx(0.0, 2.3, 0.44, 0.42, 0.42, 0.12, t::SEA_LANTERN, None, 0, 0.0),
+            bx(-1.0, 2.15, 0.2, 0.46, 1.7, 0.5, t::ICE, None, 0, 0.0),
+            bx(1.0, 2.15, 0.2, 0.46, 1.7, 0.5, t::ICE, None, 0, 0.0),
+            bx(-1.0, 3.05, 0.2, 0.56, 0.32, 0.58, t::SNOW, None, 0, 0.0),
+            bx(1.0, 3.05, 0.2, 0.56, 0.32, 0.58, t::SNOW, None, 0, 0.0),
+            bx(0.0, 3.35, 0.05, 0.76, 0.76, 0.72, t::ICE, Some(t::GOLEM_FACE), 0, 0.0),
+            bx(-0.25, 3.85, 0.05, 0.18, 0.4, 0.18, t::ICE, None, 0, 0.0),
+            bx(0.0, 3.95, 0.05, 0.18, 0.5, 0.18, t::SNOW, None, 0, 0.0),
+            bx(0.25, 3.85, 0.05, 0.18, 0.4, 0.18, t::ICE, None, 0, 0.0),
+        ],
         MobKind::Enderman => {
             let mut v = vec![
                 bx(0.0, 1.25, 0.0, 0.34, 1.0, 0.26, t::WOOL_WHITE + 7, None, 0, 0.0),
@@ -914,6 +1034,73 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                             }
                         }
                     }
+                    MobKind::IceWraith => {
+                        if horiz_dist < 6.0 {
+                            wish = -dir;
+                        } else if horiz_dist > 11.0 {
+                            wish = dir;
+                        }
+                        if m.shoot_timer <= 0.0 && horiz_dist < 18.0 {
+                            let eye = m.pos + Vec3::new(0.0, 1.7, 0.0);
+                            let t_flight = horiz_dist / 19.0;
+                            let body = player_feet + Vec3::new(0.0, PLAYER_HEIGHT * 0.5, 0.0);
+                            let aim = body + Vec3::new(0.0, 0.5 * 9.0 * t_flight * t_flight, 0.0) - eye;
+                            let target_dir = aim.normalize_or_zero();
+                            let clear = world
+                                .raycast(eye, target_dir, horiz_dist)
+                                .map_or(true, |hit| hit.dist >= horiz_dist - 0.8 || !crate::block::is_opaque(hit.id));
+                            if clear && target_dir != Vec3::ZERO {
+                                m.shoot_timer = 2.4;
+                                arrows.push(Arrow { pos: eye + target_dir * 0.5, vel: target_dir * 19.0, damage: 3.5, life: 6.0, friendly: false });
+                                arrow_shots.push(eye + target_dir * 0.5);
+                                m.attack_cooldown = 0.25;
+                            }
+                        }
+                    }
+                    MobKind::CrystalWarden => {
+                        if horiz_dist > 2.0 {
+                            wish = dir;
+                        }
+                        if m.shoot_timer <= 0.0 && horiz_dist < 22.0 {
+                            let eye = m.pos + Vec3::new(0.0, 2.3, 0.0);
+                            let t_flight = horiz_dist / 20.0;
+                            let body = player_feet + Vec3::new(0.0, PLAYER_HEIGHT * 0.5, 0.0);
+                            let base = (body + Vec3::new(0.0, 0.5 * 9.0 * t_flight * t_flight, 0.0) - eye).normalize_or_zero();
+                            if base != Vec3::ZERO {
+                                m.shoot_timer = 3.6;
+                                let side = Vec3::new(-base.z, 0.0, base.x).normalize_or_zero();
+                                for k in [-1.0f32, 0.0, 1.0] {
+                                    let vdir = (base + side * (0.16 * k) + Vec3::new(0.0, 0.04 * k.abs(), 0.0)).normalize_or_zero();
+                                    arrows.push(Arrow { pos: eye + vdir * 0.8, vel: vdir * 20.0, damage: 3.0, life: 5.5, friendly: false });
+                                }
+                                arrow_shots.push(eye + base * 0.8);
+                            }
+                        }
+                        if horiz_dist < 2.6 && to_player.y.abs() < 3.2 && m.attack_cooldown <= 0.0 {
+                            m.attack_cooldown = 1.3;
+                            player.damage(8.0);
+                            player.vel += dir * 8.0 + Vec3::new(0.0, 5.0, 0.0);
+                            m.hurt_timer = 0.15;
+                        }
+                    }
+                    MobKind::FrostTitan => {
+                        if horiz_dist > 2.2 {
+                            wish = dir;
+                        }
+                        if m.shoot_timer <= 0.0 && horiz_dist < 6.5 && to_player.y.abs() < 4.0 && player.health > 0.0 {
+                            m.shoot_timer = 4.0;
+                            player.damage(5.0);
+                            player.vel += dir * 11.0 + Vec3::new(0.0, 6.0, 0.0);
+                            blasts.push(m.pos + Vec3::new(0.0, 0.3, 0.0));
+                            m.hurt_timer = 0.2;
+                        }
+                        if horiz_dist < 2.9 && to_player.y.abs() < 3.6 && m.attack_cooldown <= 0.0 {
+                            m.attack_cooldown = 1.6;
+                            player.damage(9.0);
+                            player.vel += dir * 10.0 + Vec3::new(0.0, 6.0, 0.0);
+                            m.hurt_timer = 0.15;
+                        }
+                    }
                     MobKind::Creeper => {
                         if horiz_dist > 1.2 {
                             wish = dir;
@@ -952,6 +1139,8 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                             MobKind::Spider => 1.7,
                             MobKind::AncientGolem => 2.6,
                             MobKind::Raider => 1.8,
+                            MobKind::Scorpion => 1.5,
+                            MobKind::CrystalCrawler => 1.8,
                             _ => 1.5,
                         };
                         if horiz_dist < reach && to_player.y.abs() < 2.4 && m.attack_cooldown <= 0.0 {
@@ -959,11 +1148,30 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                                 MobKind::Spider => 0.8,
                                 MobKind::AncientGolem => 1.4,
                                 MobKind::Raider => 0.9,
+                                MobKind::Scorpion => 0.65,
+                                MobKind::CrystalCrawler => 0.9,
                                 _ => 1.0,
                             };
-                            player.damage(match m.kind { MobKind::AncientGolem => 7.0, MobKind::Raider => 3.0, _ => 2.0 });
-                            let kb = if m.kind == MobKind::AncientGolem { 9.0 } else { 4.5 };
-                            player.vel += dir * kb + Vec3::new(0.0, if m.kind == MobKind::AncientGolem { 5.5 } else { 3.2 }, 0.0);
+                            player.damage(match m.kind {
+                                MobKind::AncientGolem => 7.0,
+                                MobKind::Raider => 3.0,
+                                MobKind::Scorpion => 2.5,
+                                MobKind::CrystalCrawler => 3.5,
+                                _ => 2.0,
+                            });
+                            let kb = match m.kind {
+                                MobKind::AncientGolem => 9.0,
+                                MobKind::Scorpion => 3.5,
+                                MobKind::CrystalCrawler => 5.0,
+                                _ => 4.5,
+                            };
+                            let up = match m.kind {
+                                MobKind::AncientGolem => 5.5,
+                                MobKind::Scorpion => 2.6,
+                                MobKind::CrystalCrawler => 3.2,
+                                _ => 3.2,
+                            };
+                            player.vel += dir * kb + Vec3::new(0.0, up, 0.0);
                             m.hurt_timer = 0.15;
                         }
                     }
@@ -1280,12 +1488,24 @@ pub fn try_spawn(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut
         }
         let Some((gy, ground)) = found else { continue };
         let kind = if want_hostile {
-            // night spawn weights: zombies 4, skeletons 3, spiders 2, creepers 1
-            match rng.int(10) {
-                0..=3 => MobKind::Zombie,
-                4..=6 => MobKind::Skeleton,
-                7..=8 => MobKind::Spider,
-                _ => MobKind::Creeper,
+            // biome-flavoured hostiles plus the usual night mix
+            use crate::world::Biome;
+            let biome = world.column_info(x, z).biome;
+            let roll = rng.f32();
+            if matches!(biome, Biome::Desert | Biome::Badlands) && roll < 0.40 {
+                MobKind::Scorpion
+            } else if matches!(biome, Biome::Glacier | Biome::Snowy) && roll < 0.32 {
+                MobKind::IceWraith
+            } else if biome == Biome::CrystalFields && roll < 0.42 {
+                MobKind::CrystalCrawler
+            } else {
+                // night spawn weights: zombies 4, skeletons 3, spiders 2, creepers 1
+                match rng.int(10) {
+                    0..=3 => MobKind::Zombie,
+                    4..=6 => MobKind::Skeleton,
+                    7..=8 => MobKind::Spider,
+                    _ => MobKind::Creeper,
+                }
             }
         } else {
             use crate::world::Biome;

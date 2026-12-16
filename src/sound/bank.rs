@@ -817,6 +817,58 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
             synth::lowpass(&mut v, 480.0, SR);
             (v, dur)
         }
+        MobKind::Scorpion => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (300.0, 240.0, 0.18, 0.07),
+                "hurt" => (360.0, 260.0, 0.14, 0.05),
+                _ => (320.0, 180.0, 0.24, 0.08),
+            };
+            let (v, dur) = animal_call(f0, f1, dur, 0.008, decay, 0.0, 0.02, 1800.0, 0.35, rng);
+            let mut out = v;
+            let click = noise(dur, 1800.0, 500.0, 0.004, decay, 0.3, rng);
+            for (i, n) in click.iter().enumerate() { if i < out.len() { out[i] += n; } }
+            (out, dur)
+        }
+        MobKind::CrystalCrawler => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (420.0, 340.0, 0.2, 0.08),
+                "hurt" => (500.0, 380.0, 0.14, 0.05),
+                _ => (460.0, 260.0, 0.28, 0.1),
+            };
+            animal_call(f0, f1, dur, 0.01, decay, 0.0, 0.02, 1500.0, 0.3, rng)
+        }
+        MobKind::IceWraith => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (520.0, 380.0, 0.8, 0.32),
+                "hurt" => (620.0, 440.0, 0.35, 0.14),
+                _ => (480.0, 240.0, 0.9, 0.36),
+            };
+            animal_call(f0, f1, dur, 0.05, decay, 0.7, 0.03, 900.0, 0.5, rng)
+        }
+        MobKind::CrystalWarden => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (150.0, 110.0, 1.0, 0.42),
+                "hurt" => (190.0, 140.0, 0.45, 0.18),
+                _ => (160.0, 70.0, 1.2, 0.45),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.05, decay, 0.7, 3.2, 0.02);
+            let chime = sweep(f0 * 4.0, f0 * 5.0, dur * 0.7, Wave::Sine, 0.01, decay * 1.4, 0.35, 5.0, 0.01);
+            for (i, c) in chime.iter().enumerate() { if i < v.len() { v[i] += c; } }
+            synth::lowpass(&mut v, 2200.0, SR);
+            (v, dur)
+        }
+        MobKind::FrostTitan => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (62.0, 42.0, 1.1, 0.45),
+                "hurt" => (88.0, 62.0, 0.45, 0.18),
+                _ => (70.0, 32.0, 1.3, 0.48),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.05, decay, 0.85, 1.8, 0.02);
+            let nz = noise(dur, 900.0, 180.0, 0.05, decay, 0.45, rng);
+            for (i, n) in nz.iter().enumerate() { if i < v.len() { v[i] += n; } }
+            synth::lowpass(&mut v, 520.0, SR);
+            (v, dur)
+        }
     }
 }
 
