@@ -627,9 +627,10 @@ impl World {
 
         // terraced plateaus: flat mesa-like uplifts in dry/open biomes
         let pl_n = perlin2(fx * 0.0055, fz * 0.0055, s.wrapping_add(6200))
-            + perlin2(fx * 0.018, fz * 0.018, s.wrapping_add(6201)) * 0.22;
+            + perlin2(fx * 0.018, fz * 0.018, s.wrapping_add(6201)) * 0.22
+            + perlin2(fx * 0.047, fz * 0.047, s.wrapping_add(6202)) * 0.11;
         let plateau = if matches!(biome, Biome::Savanna | Biome::Desert | Biome::Badlands | Biome::Plains | Biome::Mountains) {
-            smoothstep(0.32, 0.44, pl_n)
+            smoothstep(0.28, 0.50, pl_n)
         } else {
             0.0
         };
@@ -637,11 +638,12 @@ impl World {
         // mesa terraces blend smoothly into the surrounding terrain (no cliff at the border)
         let mut hf = raw;
         if biome == Biome::Badlands {
-            let t = ((raw - 64.0) / 5.0).max(0.0);
+            let t = ((raw - 64.0) / 4.0).max(0.0);
             let q = t.floor();
             let f = t - q;
-            let terraced = 64.0 + (q + smoothstep(0.6, 0.95, f)) * 5.0;
-            hf = raw + (terraced - raw) * bad_w;
+            let terraced = 64.0 + (q + smoothstep(0.4, 0.95, f)) * 4.0;
+            let wobble = perlin2(fx * 0.07, fz * 0.07, s.wrapping_add(918)) * 1.1;
+            hf = raw + ((terraced + wobble) - raw) * bad_w * 0.9;
         } else if biome == Biome::Swamp {
             // low, wet basin with shallow pools dipping below sea level
             hf = 61.5 + (raw - 64.0) * 0.22 + perlin2(fx * 0.045, fz * 0.045, s.wrapping_add(1281)) * 1.6;
@@ -651,9 +653,11 @@ impl World {
             hf = raw + 0.5;
         }
         if plateau > 0.0 && raw > SEA_LEVEL as f32 + 4.0 && raw < 88.0 {
-            let t = ((raw - 60.0) / 4.0).max(0.0);
-            let stepped = 60.0 + (t.floor() + smoothstep(0.65, 0.95, t.fract())) * 4.0;
-            let lifted = stepped + 9.0;
+            let t = ((raw - 60.0) / 3.0).max(0.0);
+            let stepped = 60.0 + (t.floor() + smoothstep(0.35, 0.95, t.fract())) * 3.0;
+            // keep a bit of the natural slope so terraces read as soft benches, not rings
+            let softened = raw * 0.2 + stepped * 0.8;
+            let lifted = softened + 6.5;
             hf += (lifted - hf) * plateau;
         }
 
@@ -665,10 +669,11 @@ impl World {
                 canyon = cs;
                 let depth = 18.0 + (perlin2(fx * 0.0075, fz * 0.0075, s.wrapping_add(5103)) * 0.5 + 0.5) * 16.0;
                 let carved = (hf - depth * cs).max((SEA_LEVEL + 3) as f32);
-                let q = carved / 4.0;
-                let stepped = (q.floor() + smoothstep(0.55, 0.95, q.fract())) * 4.0;
-                let inner = stepped * (1.0 - cs) + carved * cs;
-                let edge = smoothstep(0.0, 0.3, cs);
+                let q = carved / 3.0;
+                let stepped = (q.floor() + smoothstep(0.4, 0.95, q.fract())) * 3.0;
+                let wobble = perlin2(fx * 0.06, fz * 0.06, s.wrapping_add(5104)) * 1.6;
+                let inner = carved + ((stepped + wobble) - carved) * 0.32;
+                let edge = smoothstep(0.0, 0.38, cs);
                 hf += (inner - hf) * edge;
             }
         }
@@ -684,10 +689,9 @@ impl World {
                 ravine = rs;
                 let depth = 26.0 + (perlin2(fx * 0.006, fz * 0.006, s.wrapping_add(5312)) * 0.5 + 0.5) * 20.0;
                 let carved = (hf - depth * rs).max(10.0);
-                let q = carved / 2.0;
-                let stepped = (q.floor() + smoothstep(0.45, 0.9, q.fract())) * 2.0;
-                let inner = stepped * (1.0 - rs) + carved * rs;
-                let edge = smoothstep(0.0, 0.25, rs);
+                let wobble = perlin2(fx * 0.075, fz * 0.075, s.wrapping_add(5314)) * 1.2;
+                let inner = carved + wobble;
+                let edge = smoothstep(0.0, 0.34, rs);
                 hf += (inner - hf) * edge;
             }
         }
