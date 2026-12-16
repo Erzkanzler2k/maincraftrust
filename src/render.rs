@@ -1845,7 +1845,14 @@ impl Renderer {
                 }
             }
         }
-        for plan in plans {
+        for mut plan in plans {
+            for v in plan.villagers.iter_mut() {
+                for (oi, st) in v.trades.iter_mut().enumerate() {
+                    let (uses, demand) = self.world.trade_state(plan.key, v.index, oi as u8);
+                    st.uses = uses.min(st.max_uses);
+                    st.demand = demand.min(villagers::MAX_DEMAND);
+                }
+            }
             self.villager_villages.insert(plan.key);
             self.villagers.extend(plan.villagers);
         }
@@ -3229,13 +3236,16 @@ impl Renderer {
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
                 let dmg = items::attack_damage(held) + self.mob_rng.f32() * 0.5;
+                let village;
                 {
                     let v = &mut self.villagers[idx];
+                    village = v.village;
                     v.hurt(dmg, self.player.pos);
                     v.vel.x += dirh.x * 4.0;
                     v.vel.z += dirh.z * 4.0;
                     v.vel.y = 3.5;
                 }
+                self.world.add_reputation(village, villagers::REP_HIT_LOSS);
                 self.spawn_particles_at(point, atlas::t::WOOL_WHITE + 1, 8);
                 self.audio.play(Sfx::VillagerHurt, Some(point));
                 if held.and_then(|s| items::tool_info(s.id)).is_some() && !creative {
@@ -4780,29 +4790,41 @@ impl Renderer {
 
     fn click_trade_offer(&mut self, offer_idx: usize) {
         let InvUi::Trade(key) = self.inv_ui else { return };
-        let Some(vi) = self.villagers.iter().position(|v| v.village == (key.0, key.1) && v.index == key.2) else {
+        let Some(vi) = self
+            .villagers
+            .iter()
+            .position(|v| v.village == (key.0, key.1) && v.index == key.2)
+        else {
             self.close_inventory();
             return;
         };
-        let Some(v) = self.villagers.get(vi) else {
-            self.close_inventory();
-            return;
-        };
-        let Some(offer) = v.trades.get(offer_idx).copied() else { return };
-        match villagers::try_trade(&mut self.player.inv, &offer) {
+        let village = (key.0, key.1);
+        let rep = self.world.reputation_of(village);
+        let result = self.villagers[vi].try_trade(offer_idx, rep, &mut self.player.inv);
+        match result {
             Ok(leftover) => {
                 if let Some(st) = leftover {
                     let pos = self.player.pos + Vec3::new(0.0, 1.2, 0.0);
                     self.scatter_item(pos, st);
                 }
+                let st = self.villagers[vi].trades[offer_idx];
+                let vidx = self.villagers[vi].index;
+                self.world.set_trade_state(village, vidx, offer_idx as u8, st.uses, st.demand);
+                self.world.add_reputation(village, villagers::REP_TRADE_GAIN);
                 self.audio.play(Sfx::Craft, None);
                 if let Some(v) = self.villagers.get(vi) {
                     let p = v.pos + Vec3::new(0.0, 1.5, 0.0);
                     self.audio.play(Sfx::VillagerAmbient, Some(p));
                 }
             }
-            Err(()) => {
-                self.toast = Some(("NOT ENOUGH ITEMS".into(), 1.4));
+            Err(e) => {
+                let msg = match e {
+                    villagers::TradeError::NotEnough => "NOT ENOUGH ITEMS",
+                    villagers::TradeError::OutOfStock => "OUT OF STOCK - RESTOCKING",
+                    villagers::TradeError::Refuses => "VILLAGER REFUSES TO TRADE",
+                    villagers::TradeError::NoOffer => return,
+                };
+                self.toast = Some((msg.into(), 1.4));
                 self.audio.play(Sfx::CraftFail, None);
             }
         }
@@ -4812,43 +4834,80 @@ impl Renderer {
         let Some(v) = self.villagers.iter().find(|v| v.village == (key.0, key.1) && v.index == key.2) else { return };
         let prof = v.profession;
         let trades = v.trades.clone();
-        let row_h = 56.0 * u;
+        let restock = v.restock_timer;
+        let rep = self.world.reputation_of((key.0, key.1));
+        let refuses = rep <= villagers::REP_REFUSE;
+        let discount = rep >= villagers::REP_DISCOUNT;
+        let row_h = 60.0 * u;
         let row_gap = 8.0 * u;
-        let pw = 560.0 * u;
+        let pw = 600.0 * u;
         let pad = 16.0 * u;
-        let title_h = 34.0 * u;
+        let title_h = 46.0 * u;
         let ph = pad + title_h + trades.len() as f32 * (row_h + row_gap) - row_gap + pad;
         let px0 = (w - pw) * 0.5;
         let py0 = (h - ph) * 0.5;
         self.mc_panel(px0, py0, pw, ph, u);
-        self.hud.text(px0 + pad, py0 + 11.0 * u, &format!("VILLAGER - {}", prof.name()), 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        self.hud.text(px0 + pad, py0 + 9.0 * u, &format!("VILLAGER - {}", prof.name()), 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        let rep_note = if refuses {
+            "REFUSES TO TRADE".to_string()
+        } else if discount {
+            format!("REPUTATION {} - DISCOUNT", rep)
+        } else {
+            format!("REPUTATION {}", rep)
+        };
+        let rep_col = if refuses {
+            rgba(0.62, 0.12, 0.10, 1.0)
+        } else if discount {
+            rgba(0.14, 0.40, 0.12, 1.0)
+        } else {
+            rgba(0.30, 0.30, 0.34, 1.0)
+        };
+        self.hud.text(px0 + pad, py0 + 27.0 * u, &rep_note, 1.15 * u, rep_col);
         let mut y = py0 + pad + title_h;
         let (mx, my) = self.cursor_pos;
         let slot = 40.0 * u;
-        for (i, o) in trades.iter().enumerate() {
+        for (i, st) in trades.iter().enumerate() {
+            let eff = st.effective_offer(rep);
+            let eff_give = villagers::TradeOffer { give_id: st.offer.give_id, give_count: eff.give_count, receive_id: st.offer.receive_id, receive_count: eff.receive_count };
+            let exhausted = st.exhausted();
+            let have = self.player.inv.count(eff_give.give_id) >= eff_give.give_count as u32;
+            let clickable = !exhausted && !refuses && have;
             let x = px0 + pad;
             let rw = pw - pad * 2.0;
             let hovered = mx >= x && mx <= x + rw && my >= y && my <= y + row_h;
-            let fill = if hovered { rgba(0.30, 0.50, 0.24, 0.30) } else { rgba(0.0, 0.0, 0.0, 0.16) };
+            let fill = if hovered && clickable {
+                rgba(0.30, 0.50, 0.24, 0.30)
+            } else if exhausted || refuses {
+                rgba(0.25, 0.25, 0.25, 0.18)
+            } else {
+                rgba(0.0, 0.0, 0.0, 0.16)
+            };
             self.hud.rect(x, y, rw, row_h, fill);
-            self.hud.frame(x, y, rw, row_h, 1.0 * u, if hovered { rgba(0.2, 0.4, 0.15, 0.9) } else { rgba(0.0, 0.0, 0.0, 0.35) });
-            // what the player gives
-            self.draw_stack_icon(x + 8.0 * u, y + (row_h - slot) * 0.5, slot, u, o.give_stack(), true);
-            let have = self.player.inv.count(o.give_id) >= o.give_count as u32;
-            self.hud.text(x + 56.0 * u, y + 10.0 * u, &o.give_label(), 1.25 * u, rgba(0.10, 0.10, 0.10, 1.0));
-            self.hud.text(
-                x + 56.0 * u,
-                y + 30.0 * u,
-                if have { "YOU GIVE - READY" } else { "YOU GIVE - NOT ENOUGH" },
-                1.0 * u,
-                if have { rgba(0.14, 0.40, 0.12, 1.0) } else { rgba(0.62, 0.12, 0.10, 1.0) },
-            );
+            self.hud.frame(x, y, rw, row_h, 1.0 * u, if hovered && clickable { rgba(0.2, 0.4, 0.15, 0.9) } else { rgba(0.0, 0.0, 0.0, 0.35) });
+            // what the player gives (effective price)
+            self.draw_stack_icon(x + 8.0 * u, y + (row_h - slot) * 0.5, slot, u, eff_give.give_stack(), true);
+            self.hud.text(x + 56.0 * u, y + 8.0 * u, &eff_give.give_label(), 1.25 * u, rgba(0.10, 0.10, 0.10, 1.0));
+            let (status, col) = if refuses {
+                ("REFUSES TO TRADE".to_string(), rgba(0.62, 0.12, 0.10, 1.0))
+            } else if exhausted {
+                (format!("OUT OF STOCK - RESTOCKING {}S", restock.max(0.0).ceil() as i32), rgba(0.55, 0.20, 0.08, 1.0))
+            } else if have {
+                ("READY".to_string(), rgba(0.14, 0.40, 0.12, 1.0))
+            } else {
+                ("NOT ENOUGH".to_string(), rgba(0.62, 0.12, 0.10, 1.0))
+            };
+            self.hud.text(x + 56.0 * u, y + 27.0 * u, &status, 1.0 * u, col);
+            let mut meta = format!("USES {}/{}", st.uses_left(), st.max_uses);
+            if st.demand > 0 {
+                meta.push_str(&format!("  DEMAND +{}", st.demand));
+            }
+            self.hud.text(x + 56.0 * u, y + 41.0 * u, &meta, 0.95 * u, rgba(0.28, 0.28, 0.32, 1.0));
             // arrow
             self.hud.text(x + rw * 0.52, y + row_h * 0.5 - 6.0 * u, ">>", 1.8 * u, rgba(0.12, 0.12, 0.12, 0.9));
             // what the player receives
             let rx = x + rw - 60.0 * u - 160.0 * u;
-            self.draw_stack_icon(rx, y + (row_h - slot) * 0.5, slot, u, o.receive_stack(), true);
-            self.hud.text(rx + 50.0 * u, y + 14.0 * u, &o.receive_label(), 1.25 * u, rgba(0.10, 0.10, 0.10, 1.0));
+            self.draw_stack_icon(rx, y + (row_h - slot) * 0.5, slot, u, st.offer.receive_stack(), true);
+            self.hud.text(rx + 50.0 * u, y + 14.0 * u, &st.offer.receive_label(), 1.25 * u, rgba(0.10, 0.10, 0.10, 1.0));
             self.hud.text(rx + 50.0 * u, y + 32.0 * u, "YOU GET", 1.0 * u, rgba(0.25, 0.25, 0.25, 1.0));
             self.ui_slots.push((x, y, rw, row_h, UiSlot::TradeOffer(i)));
             y += row_h + row_gap;

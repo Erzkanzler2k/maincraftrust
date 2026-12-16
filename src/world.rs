@@ -192,6 +192,10 @@ pub struct World {
     pub fire_life: HashMap<(i32, i32, i32), f32>,
     pub fire_timer: f32,
     fire_tick_count: u64,
+    /// village reputation keyed by region cell (rx, rz); higher = discounts, low = refusal
+    pub reputation: HashMap<(i32, i32), i32>,
+    /// persisted villager trade states: (rx, rz, villager index, offer index) -> (uses, demand)
+    pub trade_states: HashMap<(i32, i32, u8, u8), (u8, u8)>,
     /// piston facing + extended state, keyed by base position
     pub pistons: HashMap<(i32, i32, i32), PistonState>,
     /// repeaters: facing, delay, output and pending delay timer
@@ -230,6 +234,8 @@ impl World {
             fire_life: HashMap::new(),
             fire_timer: 0.0,
             fire_tick_count: 0,
+            reputation: HashMap::new(),
+            trade_states: HashMap::new(),
             pistons: HashMap::new(),
             repeaters: HashMap::new(),
             furnaces: HashMap::new(),
@@ -3309,6 +3315,56 @@ impl World {
     }
 
     /// Serialize the whole save file (MCR6) including the other dimension when present.
+    pub fn reputation_of(&self, village: (i32, i32)) -> i32 {
+        self.reputation.get(&village).copied().unwrap_or(0)
+    }
+
+    pub fn add_reputation(&mut self, village: (i32, i32), delta: i32) {
+        let e = self.reputation.entry(village).or_insert(0);
+        *e = (*e + delta).clamp(-crate::villagers::REP_CAP, crate::villagers::REP_CAP);
+    }
+
+    pub fn trade_state(&self, village: (i32, i32), villager: u8, offer: u8) -> (u8, u8) {
+        self.trade_states.get(&(village.0, village.1, villager, offer)).copied().unwrap_or((0, 0))
+    }
+
+    pub fn set_trade_state(&mut self, village: (i32, i32), villager: u8, offer: u8, uses: u8, demand: u8) {
+        let key = (village.0, village.1, villager, offer);
+        if uses == 0 && demand == 0 {
+            self.trade_states.remove(&key);
+        } else {
+            self.trade_states.insert(key, (uses, demand));
+        }
+    }
+
+    pub fn clear_trade_state_for(&mut self, village: (i32, i32), villager: u8) {
+        self.trade_states
+            .retain(|&(rx, rz, vi, _), _| !(rx == village.0 && rz == village.1 && vi == villager));
+    }
+
+    /// Write village reputation + villager trade states for one world (MCR8 section).
+    fn encode_trading(w: &World, out: &mut Vec<u8>) {
+        let mut reps: Vec<(&(i32, i32), &i32)> = w.reputation.iter().collect();
+        reps.sort_by_key(|(k, _)| **k);
+        out.extend_from_slice(&(reps.len() as u32).to_le_bytes());
+        for (&(rx, rz), &val) in reps {
+            out.extend_from_slice(&rx.to_le_bytes());
+            out.extend_from_slice(&rz.to_le_bytes());
+            out.extend_from_slice(&val.to_le_bytes());
+        }
+        let mut trades: Vec<(&(i32, i32, u8, u8), &(u8, u8))> = w.trade_states.iter().collect();
+        trades.sort_by_key(|(k, _)| **k);
+        out.extend_from_slice(&(trades.len() as u32).to_le_bytes());
+        for (&(rx, rz, vi, oi), &(uses, demand)) in trades {
+            out.extend_from_slice(&rx.to_le_bytes());
+            out.extend_from_slice(&rz.to_le_bytes());
+            out.push(vi);
+            out.push(oi);
+            out.push(uses);
+            out.push(demand);
+        }
+    }
+
     /// Write piston/repeater state for one world into the save stream.
     fn encode_mechanics(w: &World, out: &mut Vec<u8>) {
         let mut pistons: Vec<(&(i32, i32, i32), &PistonState)> = w.pistons.iter().collect();
@@ -3336,7 +3392,7 @@ impl World {
 
     pub fn encode_save6(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave], other: Option<&World>) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"MCR7");
+        out.extend_from_slice(b"MCR8");
         out.push(self.dimension.index());
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.time.to_le_bytes());
@@ -3422,6 +3478,11 @@ impl World {
         if let Some(o) = other {
             Self::encode_mechanics(o, &mut out);
         }
+        // trading state (MCR8): village reputation + villager trade counters
+        Self::encode_trading(self, &mut out);
+        if let Some(o) = other {
+            Self::encode_trading(o, &mut out);
+        }
         out
     }
 
@@ -3450,7 +3511,8 @@ impl World {
         fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
         let mut r = Cursor { data: &data, pos: 0 };
         let magic = r.take(4)?;
-        let is_mcr7 = magic == b"MCR7";
+        let is_mcr8 = magic == b"MCR8";
+        let is_mcr7 = magic == b"MCR7" || is_mcr8;
         let is_mcr6 = magic == b"MCR6" || is_mcr7;
         let active_dim = if is_mcr6 { Dimension::from_index(r.u8()?) } else { Dimension::Overworld };
         let version = if is_mcr6 {
@@ -3614,6 +3676,32 @@ impl World {
             read_mechanics(&mut world, &mut r)?;
             if let Some(ow) = other.as_mut() {
                 read_mechanics(ow, &mut r)?;
+            }
+        }
+        if is_mcr8 {
+            let mut read_trading = |w: &mut World, r: &mut Cursor| -> Option<()> {
+                let rcount = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                for _ in 0..rcount.min(4096) {
+                    let rx = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let rz = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let val = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    w.reputation.insert((rx, rz), val.clamp(-crate::villagers::REP_CAP, crate::villagers::REP_CAP));
+                }
+                let tcount = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                for _ in 0..tcount.min(8192) {
+                    let rx = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let rz = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let vi = r.u8()?;
+                    let oi = r.u8()?;
+                    let uses = r.u8()?;
+                    let demand = r.u8()?;
+                    w.trade_states.insert((rx, rz, vi, oi), (uses, demand.min(crate::villagers::MAX_DEMAND)));
+                }
+                Some(())
+            };
+            read_trading(&mut world, &mut r)?;
+            if let Some(ow) = other.as_mut() {
+                read_trading(ow, &mut r)?;
             }
         }
         Some((world, player, mobs, other))
@@ -4626,7 +4714,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save(&path, &ps, &[]).expect("save MCR5");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR7", "save uses MCR7 magic");
+        assert_eq!(&bytes[0..4], b"MCR8", "save uses MCR8 magic");
         let (mut w2, _ps2, _mobs) = World::load(&path).expect("load MCR5");
         assert!(w2.levers_on.contains(&(1, y, 4)), "lever state restored");
         assert!(!w2.redstone_cells.is_empty(), "redstone cells rebuilt from edits");
@@ -4839,7 +4927,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         ow.save_with_nether(&path, &ps, &[], Some(&nether)).expect("save MCR6");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR7");
+        assert_eq!(&bytes[0..4], b"MCR8");
         assert_eq!(bytes[4], 0, "active dimension overworld");
         let (mut w, _p, _m, other) = World::load_full(&path).expect("load MCR6");
         assert_eq!(w.dimension, Dimension::Overworld);
@@ -5057,7 +5145,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save_with_nether(&path, &ps, &[], None).expect("save MCR7");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR7");
+        assert_eq!(&bytes[0..4], b"MCR8");
         let (mut w2, _p2, _m2, _other) = World::load_full(&path).expect("load MCR7");
         w2.ensure_chunk(0, 0);
         let pist = w2.pistons.get(&(2, y, 4)).copied().expect("piston state restored");
@@ -5176,6 +5264,40 @@ mod tests {
         assert!(w2.fire_cells.contains(&(4, y, 4)), "fire cells rebuilt from edits on load");
         w2.ensure_chunk(0, 0);
         assert_eq!(w2.get_block(4, y, 4), FIRE, "fire block restored");
+        let _ = std::fs::remove_file(&path);
+    }
+
+
+    #[test]
+    fn mcr8_persists_reputation_and_trade_states() {
+        use crate::player::{Player, PlayerSave};
+        let (mut w, py) = water_arena();
+        w.add_reputation((1, -2), 6);
+        w.add_reputation((1, -2), 100); // clamped at REP_CAP
+        assert_eq!(w.reputation_of((1, -2)), crate::villagers::REP_CAP);
+        w.add_reputation((3, 4), -100);
+        assert_eq!(w.reputation_of((3, 4)), -crate::villagers::REP_CAP);
+        w.set_trade_state((1, -2), 0, 1, 3, 2);
+        w.set_trade_state((1, -2), 4, 2, 7, 4);
+        w.set_trade_state((9, 9), 0, 0, 0, 0); // zero state is not stored
+        assert!(w.trade_states.get(&(9, 9, 0, 0)).is_none());
+        let p = Player::new(Vec3::new(4.5, py as f32 + 3.0, 4.5));
+        let ps = PlayerSave::from_player(&p);
+        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr8.mcr", std::process::id()));
+        let path = path_buf.to_str().unwrap().to_string();
+        w.save_with_nether(&path, &ps, &[], None).expect("save MCR8");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], b"MCR8");
+        let (mut w2, _p, _m, _o) = World::load_full(&path).expect("load MCR8");
+        assert_eq!(w2.reputation_of((1, -2)), crate::villagers::REP_CAP);
+        assert_eq!(w2.reputation_of((3, 4)), -crate::villagers::REP_CAP);
+        assert_eq!(w2.trade_state((1, -2), 0, 1), (3, 2));
+        assert_eq!(w2.trade_state((1, -2), 4, 2), (7, 4));
+        assert_eq!(w2.trade_state((5, 5), 0, 0), (0, 0), "missing entries default to unused");
+        // clear_trade_state_for wipes only the chosen villager's offers
+        w2.clear_trade_state_for((1, -2), 0);
+        assert_eq!(w2.trade_state((1, -2), 0, 1), (0, 0));
+        assert_eq!(w2.trade_state((1, -2), 4, 2), (7, 4));
         let _ = std::fs::remove_file(&path);
     }
 
