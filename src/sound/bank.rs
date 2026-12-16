@@ -220,14 +220,218 @@ fn render_block(id: u8, action: BlockAction) -> Vec<f32> {
         BlockAction::Footstep => (0.085 * v.decay_scale.sqrt(), 0.55),
         BlockAction::MiningHit => (0.06, 0.55),
     };
-    let n = ((dur * SR as f32).ceil() as usize).max(64);
-    let mut out = vec![0.0f32; n];
     let tag = match action {
         BlockAction::Break => 0x11u64,
         BlockAction::Place => 0x22u64,
         BlockAction::Footstep => 0x33u64,
         BlockAction::MiningHit => 0x44u64,
     };
+    match v.family {
+        Family::Leaves | Family::Plant => render_rustle(&v, action, dur, level, tag),
+        Family::Wood | Family::Bookshelf => render_wood(&v, action, dur, level, tag),
+        Family::Stone | Family::Brick | Family::Terracotta | Family::Obsidian => render_stone(&v, action, dur, level, tag),
+        Family::Metal => render_metal(&v, action, dur, level, tag),
+        _ => render_generic(&f, &v, action, dur, level, tag),
+    }
+}
+
+/// Soft airy foliage rustle: a few smooth filtered-noise swells, no tonal ping.
+fn render_rustle(v: &BlockVoice, action: BlockAction, dur: f32, level: f32, tag: u64) -> Vec<f32> {
+    let n = ((dur * SR as f32).ceil() as usize).max(64);
+    let mut out = vec![0.0f32; n];
+    let mut rng = Rng::new(v.seed ^ tag.wrapping_mul(0x9E3779B97F4A7C15));
+    let swells = match action {
+        BlockAction::Break => if v.grains >= 5 { 3 } else { 2 },
+        BlockAction::Footstep => 2,
+        _ => 1,
+    };
+    for s in 0..swells {
+        let t0 = if swells > 1 { rng.range(0.0, dur * 0.3) } else { 0.0 };
+        let len = ((dur - t0) * rng.range(0.6, 0.95)).max(0.04);
+        let bn = ((len * SR as f32) as usize).max(64);
+        let mut nz: Vec<f32> = (0..bn).map(|_| rng.range(-1.0, 1.0)).collect();
+        let lp = (1700.0 * v.pitch * v.bright * rng.range(0.85, 1.15)).clamp(1150.0, 2250.0);
+        synth::lowpass(&mut nz, lp, SR);
+        synth::lowpass(&mut nz, lp * 1.2, SR);
+        synth::lowpass(&mut nz, lp * 1.35, SR);
+        synth::lowpass(&mut nz, lp * 1.45, SR);
+        synth::lowpass(&mut nz, lp * 1.55, SR);
+        let hp = 230.0 + 150.0 * v.rough;
+        synth::highpass(&mut nz, hp, SR);
+        synth::highpass(&mut nz, hp * 0.8, SR);
+        let attack = 0.012 + 0.01 * rng.f32();
+        let decay = len * (0.4 + 0.14 * v.rough);
+        let flutter_hz = 15.0 + 12.0 * rng.f32();
+        let phase = rng.f32() * TAU;
+        let g = (1.0 - 0.28 * s as f32 / swells as f32) * level;
+        for (i, x) in nz.iter_mut().enumerate() {
+            let t = i as f32 / SR as f32;
+            let flutter = 0.82 + 0.18 * (TAU * flutter_hz * t + phase).sin();
+            *x *= synth::env_ad(t, attack, decay) * flutter * g * 0.85;
+        }
+        fade_out(&mut nz, 0.012);
+        let start = (t0 * SR as f32) as usize;
+        add_at(&mut out, start, &nz, 1.0);
+    }
+    fade_out(&mut out, 0.01);
+    synth::soft_limit(&mut out, 0.55);
+    out
+}
+
+/// Woody knock: short damped inharmonic wood modes plus a muted crackle of noise.
+fn render_wood(v: &BlockVoice, action: BlockAction, dur: f32, level: f32, tag: u64) -> Vec<f32> {
+    let n = ((dur * SR as f32).ceil() as usize).max(64);
+    let mut out = vec![0.0f32; n];
+    let mut rng = Rng::new(v.seed ^ tag.wrapping_mul(0x9E3779B97F4A7C15));
+    let bursts = match action {
+        BlockAction::Break => 2 + (v.grains % 2),
+        _ => 1,
+    };
+    let ratios = [1.0f32, 2.36, 3.91];
+    let amps = [1.0f32, 0.3, 0.09];
+    let decs = [0.068f32, 0.042, 0.024];
+    for b in 0..bursts {
+        let t0 = if bursts > 1 { rng.range(0.0, dur * 0.36) } else { 0.0 };
+        let blen = (dur - t0).max(0.04);
+        let bn = ((blen * SR as f32) as usize).max(64);
+        let mut buf = vec![0.0f32; bn];
+        let freq = 142.0 * v.pitch * rng.range(0.93, 1.07);
+        let dscale = v.decay_scale * (0.7 + 0.3 * (b + 1) as f32 / bursts as f32);
+        for m in 0..3 {
+            let f0 = freq * ratios[m] * rng.range(0.99, 1.01);
+            let ph = rng.f32() * TAU;
+            let dec = (decs[m] * dscale).max(0.01);
+            for (i, x) in buf.iter_mut().enumerate() {
+                let t = i as f32 / SR as f32;
+                *x += synth::sine(f0 * t + ph) * synth::env_ad(t, 0.0022, dec) * amps[m];
+            }
+        }
+        // muted noise crackle (low-passed so it reads as fibrous wood, not static)
+        let mut nz: Vec<f32> = (0..bn).map(|_| rng.range(-1.0, 1.0)).collect();
+        let lp = (760.0 * v.pitch * v.bright * rng.range(0.88, 1.12)).clamp(380.0, 1500.0);
+        synth::lowpass(&mut nz, lp, SR);
+        synth::lowpass(&mut nz, lp * 1.3, SR);
+        synth::highpass(&mut nz, 95.0, SR);
+        let g_amp = (1.0 - 0.35 * b as f32 / bursts as f32) * level;
+        for (i, x) in buf.iter_mut().enumerate() {
+            let t = i as f32 / SR as f32;
+            *x = *x * g_amp * 0.55 + nz[i] * synth::env_ad(t, 0.0028, 0.032 + 0.02 * v.rough) * g_amp * 0.55;
+        }
+        fade_out(&mut buf, 0.006);
+        add_at(&mut out, (t0 * SR as f32) as usize, &buf, 1.0);
+    }
+    fade_out(&mut out, 0.006);
+    synth::soft_limit(&mut out, 0.72);
+    out
+}
+
+/// Rocky thud/tock: several short grains of low inharmonic modes plus a gritty crunch.
+fn render_stone(v: &BlockVoice, action: BlockAction, dur: f32, level: f32, tag: u64) -> Vec<f32> {
+    let n = ((dur * SR as f32).ceil() as usize).max(64);
+    let mut out = vec![0.0f32; n];
+    let mut rng = Rng::new(v.seed ^ tag.wrapping_mul(0x9E3779B97F4A7C15));
+    let bursts = match action {
+        BlockAction::Break => v.grains.min(5),
+        _ => 1,
+    };
+    let ratios = [1.0f32, 1.74, 2.58];
+    let amps = [1.0f32, 0.34, 0.12];
+    let decs = [0.052f32, 0.028, 0.016];
+    for b in 0..bursts {
+        let t0 = if bursts > 1 { rng.range(0.0, dur * 0.42) } else { 0.0 };
+        let blen = (dur - t0).max(0.035);
+        let bn = ((blen * SR as f32) as usize).max(48);
+        let mut buf = vec![0.0f32; bn];
+        let freq = 152.0 * v.pitch * rng.range(0.9, 1.1);
+        let dscale = v.decay_scale * rng.range(0.85, 1.15);
+        for m in 0..3 {
+            let f0 = freq * ratios[m] * rng.range(0.98, 1.02);
+            let ph = rng.f32() * TAU;
+            let dec = (decs[m] * dscale).max(0.008);
+            for (i, x) in buf.iter_mut().enumerate() {
+                let t = i as f32 / SR as f32;
+                *x += synth::sine(f0 * t + ph) * synth::env_ad(t, 0.0018, dec) * amps[m];
+            }
+        }
+        let mut nz: Vec<f32> = (0..bn).map(|_| rng.range(-1.0, 1.0)).collect();
+        let lp = (1080.0 * v.pitch * v.bright * rng.range(0.85, 1.15)).clamp(450.0, 1800.0);
+        synth::lowpass(&mut nz, lp, SR);
+        synth::lowpass(&mut nz, lp * 1.35, SR);
+        synth::highpass(&mut nz, 105.0, SR);
+        let g_amp = (1.0 - 0.5 * b as f32 / bursts.max(1) as f32) * level;
+        for (i, x) in buf.iter_mut().enumerate() {
+            let t = i as f32 / SR as f32;
+            let crunch_decay = 0.022 + 0.02 * v.rough;
+            *x = *x * g_amp * 0.45 + nz[i] * synth::env_ad(t, 0.0016, crunch_decay) * g_amp * 0.7;
+        }
+        fade_out(&mut buf, 0.004);
+        add_at(&mut out, (t0 * SR as f32) as usize, &buf, 1.0);
+    }
+    fade_out(&mut out, 0.004);
+    synth::soft_limit(&mut out, 0.78);
+    out
+}
+
+/// Metallic clank: inharmonic partials with slight beating, soft body thump and a short
+/// brushed transient (no pure sine "ding").
+fn render_metal(v: &BlockVoice, action: BlockAction, dur: f32, level: f32, tag: u64) -> Vec<f32> {
+    let n = ((dur * SR as f32).ceil() as usize).max(64);
+    let mut out = vec![0.0f32; n];
+    let mut rng = Rng::new(v.seed ^ tag.wrapping_mul(0x9E3779B97F4A7C15));
+    let mut add_clank = |start_s: f32, gain: f32, out: &mut Vec<f32>, rng: &mut Rng| {
+        let blen = (dur - start_s).max(0.04);
+        let bn = ((blen * SR as f32) as usize).max(64);
+        let mut buf = vec![0.0f32; bn];
+        let freq = 560.0 * v.pitch * rng.range(0.96, 1.04);
+        let ratios = [1.0f32, 1.58, 2.23, 2.94];
+        let amps = [1.0f32, 0.4, 0.19, 0.075];
+        let decs = [0.23f32, 0.145, 0.085, 0.05];
+        let dscale = v.decay_scale * 0.8;
+        for m in 0..4 {
+            let f0 = freq * ratios[m] * rng.range(0.995, 1.005);
+            let f1 = f0 * 1.0065;
+            let ph = rng.f32() * TAU;
+            let dec = (decs[m] * dscale).max(0.015);
+            for (i, x) in buf.iter_mut().enumerate() {
+                let t = i as f32 / SR as f32;
+                let env = synth::env_ad(t, 0.0016, dec);
+                *x += (synth::sine(f0 * t + ph) + 0.55 * synth::sine(f1 * t + ph * 1.7)) * env * amps[m];
+            }
+        }
+        // low body and short brushed transient, both low-passed
+        for (i, x) in buf.iter_mut().enumerate() {
+            let t = i as f32 / SR as f32;
+            *x += synth::sine(freq * 0.47 * t) * synth::env_ad(t, 0.002, 0.05) * 0.35;
+            *x *= gain * 0.42;
+        }
+        let mut nz: Vec<f32> = (0..bn).map(|_| rng.range(-1.0, 1.0)).collect();
+        let lp = (2300.0 * v.bright * (0.9 + 0.2 * v.rough)).clamp(900.0, 3000.0);
+        synth::lowpass(&mut nz, lp, SR);
+        synth::lowpass(&mut nz, lp * 1.35, SR);
+        synth::highpass(&mut nz, 380.0, SR);
+        for (i, x) in buf.iter_mut().enumerate() {
+            let t = i as f32 / SR as f32;
+            *x += nz[i] * synth::env_ad(t, 0.0012, 0.022 + 0.014 * v.rough) * gain * 0.4;
+        }
+        fade_out(&mut buf, 0.008);
+        add_at(out, (start_s * SR as f32) as usize, &buf, 1.0);
+    };
+    match action {
+        BlockAction::Break => {
+            add_clank(0.0, level, &mut out, &mut rng);
+            add_clank(rng.range(0.025, 0.05), level * 0.6, &mut out, &mut rng);
+        }
+        _ => add_clank(0.0, level, &mut out, &mut rng),
+    }
+    fade_out(&mut out, 0.008);
+    synth::soft_limit(&mut out, 0.7);
+    out
+}
+
+/// Fallback procedural recipe for earth/sand/gravel/snow/glass/ice/wool/liquid families.
+fn render_generic(f: &Recipe, v: &BlockVoice, action: BlockAction, dur: f32, level: f32, tag: u64) -> Vec<f32> {
+    let n = ((dur * SR as f32).ceil() as usize).max(64);
+    let mut out = vec![0.0f32; n];
     let mut rng = Rng::new(v.seed ^ tag.wrapping_mul(0x9E3779B97F4A7C15));
     let bursts = match action {
         BlockAction::Break => v.grains,
@@ -247,7 +451,6 @@ fn render_block(id: u8, action: BlockAction) -> Vec<f32> {
         let bn = ((blen * SR as f32) as usize).max(32);
         let g_amp = if bursts > 1 { 1.0 - 0.5 * (b as f32 / bursts as f32) } else { 1.0 };
         let start = (t0 * SR as f32) as usize;
-        // noise layer
         let lp = f.noise_lp * v.pitch * v.bright * (0.85 + 0.3 * v.rough);
         let mut nz: Vec<f32> = (0..bn).map(|_| rng.range(-1.0, 1.0)).collect();
         for _ in 0..f.poles {
@@ -266,7 +469,6 @@ fn render_block(id: u8, action: BlockAction) -> Vec<f32> {
         }
         fade_out(&mut nz, 0.004);
         add_at(&mut out, start, &nz, 1.0);
-        // tonal layer
         if f.tone > 0.0 {
             let freq = f.base_hz * v.pitch * rng.range(0.97, 1.03);
             let t_decay = f.decay * v.decay_scale * 0.6;
