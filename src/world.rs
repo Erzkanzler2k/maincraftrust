@@ -137,6 +137,29 @@ impl Dimension {
     }
 }
 
+/// Cardinal/directional offsets used by pistons and sources: +X, -X, +Y, -Y, +Z, -Z.
+pub const DIRS6: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+/// Horizontal repeater facings: +X, -X, +Z, -Z.
+pub const HORIZ_FACING: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PistonState {
+    /// direction index into DIRS6
+    pub dir: u8,
+    pub extended: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RepeaterState {
+    /// horizontal facing index into HORIZ_FACING
+    pub facing: u8,
+    /// delay in redstone ticks (1..=4, each 0.2 s)
+    pub delay: u8,
+    pub output: bool,
+    pub pending: Option<bool>,
+    pub timer: f32,
+}
+
 pub const WATER_TICK: f32 = 0.2;
 pub const LAVA_TICK: f32 = 0.6;
 
@@ -164,6 +187,10 @@ pub struct World {
     /// computed power level of dust cells (0..15), derived by resolve_redstone()
     pub dust_power: HashMap<(i32, i32, i32), u8>,
     pub redstone_dirty: bool,
+    /// piston facing + extended state, keyed by base position
+    pub pistons: HashMap<(i32, i32, i32), PistonState>,
+    /// repeaters: facing, delay, output and pending delay timer
+    pub repeaters: HashMap<(i32, i32, i32), RepeaterState>,
     /// placed furnaces and their smelting state, keyed by block position
     pub furnaces: HashMap<(i32, i32, i32), FurnaceState>,
     /// opened chests (generated village chests are materialised on first open and stored here)
@@ -194,6 +221,8 @@ impl World {
             levers_on: HashSet::new(),
             dust_power: HashMap::new(),
             redstone_dirty: false,
+            pistons: HashMap::new(),
+            repeaters: HashMap::new(),
             furnaces: HashMap::new(),
             chests: HashMap::new(),
         }
@@ -2159,6 +2188,12 @@ impl World {
         if old == LEVER && id != LEVER {
             self.levers_on.remove(&(x, y, z));
         }
+        if (old == REPEATER_OFF || old == REPEATER_ON) && id != REPEATER_OFF && id != REPEATER_ON {
+            self.repeaters.remove(&(x, y, z));
+        }
+        if (old == PISTON || old == STICKY_PISTON) && id != PISTON && id != STICKY_PISTON {
+            self.pistons.remove(&(x, y, z));
+        }
         if is_redstone_component(old) || is_redstone_component(id) {
             self.redstone_dirty = true;
         } else {
@@ -2578,35 +2613,30 @@ impl World {
         self.redstone_dirty = !self.redstone_cells.is_empty();
     }
 
-    /// Power propagation: sources (levers switched on, redstone torches) emit 15; dust loses one
-    /// level per block (6-neighbour connectivity); lamps and doors switch on when adjacent to a
-    /// source or to any powered dust. Receiver block ids are swapped to their powered variants.
+    /// Power propagation: sources (levers on, redstone torches, ON plates) emit 15 into every
+    /// neighbour; an active repeater emits 15 only into its front cell. Dust loses one level per
+    /// block (6-neighbour connectivity). Lamps, doors and pistons switch when powered; repeaters
+    /// schedule their output after their delay. Receiver ids are swapped to their powered variants.
     pub fn resolve_redstone(&mut self) {
         self.redstone_dirty = false;
         if self.redstone_cells.is_empty() {
             self.dust_power.clear();
             return;
         }
-        const DIRS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
-        let is_receiver = |id: u8| matches!(id, REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON | DOOR_CLOSED | DOOR_OPEN);
+        let is_receiver = |id: u8| {
+            matches!(
+                id,
+                REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON | DOOR_CLOSED | DOOR_OPEN | PISTON | STICKY_PISTON
+            )
+        };
         let cells: Vec<(i32, i32, i32)> = self.redstone_cells.iter().copied().collect();
         let mut power: HashMap<(i32, i32, i32), u8> = HashMap::new();
         let mut powered: HashSet<(i32, i32, i32)> = HashSet::new();
         let mut queue: VecDeque<((i32, i32, i32), u8)> = VecDeque::new();
-        let mut sources: Vec<(i32, i32, i32)> = Vec::new();
-        for &p in &cells {
-            if !self.is_loaded(p.0, p.2) {
-                continue;
-            }
-            let id = self.get_block(p.0, p.1, p.2);
-            if id == REDSTONE_TORCH || (id == LEVER && self.levers_on.contains(&p)) {
-                sources.push(p);
-            }
-        }
-        for &s in &sources {
-            for (dx, dy, dz) in DIRS {
-                let n = (s.0 + dx, s.1 + dy, s.2 + dz);
-                let nid = self.get_block(n.0, n.1, n.2);
+        // excite a single target cell from a source
+        {
+            let mut seed = |self_: &World, power: &mut HashMap<(i32, i32, i32), u8>, powered: &mut HashSet<(i32, i32, i32)>, queue: &mut VecDeque<((i32, i32, i32), u8)>, n: (i32, i32, i32)| {
+                let nid = self_.get_block(n.0, n.1, n.2);
                 if nid == REDSTONE_WIRE {
                     if power.get(&n).copied().unwrap_or(0) < 15 {
                         power.insert(n, 15);
@@ -2615,11 +2645,29 @@ impl World {
                 } else if is_receiver(nid) {
                     powered.insert(n);
                 }
+            };
+            for &p in &cells {
+                if !self.is_loaded(p.0, p.2) {
+                    continue;
+                }
+                let id = self.get_block(p.0, p.1, p.2);
+                if id == REDSTONE_TORCH || id == PRESSURE_PLATE_ON || (id == LEVER && self.levers_on.contains(&p)) {
+                    for d in DIRS6 {
+                        seed(self, &mut power, &mut powered, &mut queue, (p.0 + d.0, p.1 + d.1, p.2 + d.2));
+                    }
+                } else if id == REPEATER_ON {
+                    if let Some(st) = self.repeaters.get(&p) {
+                        if st.output {
+                            let d = HORIZ_FACING[st.facing as usize % 4];
+                            seed(self, &mut power, &mut powered, &mut queue, (p.0 + d.0, p.1, p.2 + d.1));
+                        }
+                    }
+                }
             }
         }
         while let Some((p, lv)) = queue.pop_front() {
-            for (dx, dy, dz) in DIRS {
-                let n = (p.0 + dx, p.1 + dy, p.2 + dz);
+            for d in DIRS6 {
+                let n = (p.0 + d.0, p.1 + d.1, p.2 + d.2);
                 let nid = self.get_block(n.0, n.1, n.2);
                 if nid == REDSTONE_WIRE {
                     if lv > 1 {
@@ -2635,22 +2683,273 @@ impl World {
             }
         }
         self.dust_power = power;
+        // repeaters: compute whether their back cell is powered and schedule output changes
+        let rep_keys: Vec<(i32, i32, i32)> = self.repeaters.keys().copied().collect();
+        let mut rep_wants: Vec<((i32, i32, i32), bool)> = Vec::new();
+        for p in rep_keys {
+            if !self.is_loaded(p.0, p.2) {
+                continue;
+            }
+            let id = self.get_block(p.0, p.1, p.2);
+            if id != REPEATER_OFF && id != REPEATER_ON {
+                continue;
+            }
+            let Some(st) = self.repeaters.get(&p).copied() else { continue };
+            let d = HORIZ_FACING[st.facing as usize % 4];
+            let back = (p.0 - d.0, p.1, p.2 - d.1);
+            let mut back_powered = self.dust_power.get(&back).copied().unwrap_or(0) > 0;
+            if !back_powered {
+                let b = self.get_block(back.0, back.1, back.2);
+                if b == REDSTONE_TORCH || b == PRESSURE_PLATE_ON {
+                    back_powered = true;
+                } else if b == LEVER && self.levers_on.contains(&back) {
+                    back_powered = true;
+                } else if b == REPEATER_ON {
+                    if let Some(bs) = self.repeaters.get(&back) {
+                        if bs.output {
+                            let bd = HORIZ_FACING[bs.facing as usize % 4];
+                            if (back.0 + bd.0, back.1, back.2 + bd.1) == p {
+                                back_powered = true;
+                            }
+                        }
+                    }
+                }
+            }
+            rep_wants.push((p, back_powered));
+        }
+        for (p, want) in rep_wants {
+            if let Some(st) = self.repeaters.get_mut(&p) {
+                if want != st.output {
+                    if st.pending != Some(want) {
+                        st.pending = Some(want);
+                        st.timer = st.delay.clamp(1, 4) as f32 * 0.2;
+                    }
+                } else {
+                    st.pending = None;
+                    st.timer = 0.0;
+                }
+            }
+        }
+        // apply receiver states (one pass; receivers never affect dust connectivity)
         for &p in &cells {
             if !self.is_loaded(p.0, p.2) {
                 continue;
             }
             let id = self.get_block(p.0, p.1, p.2);
-            let (on_id, off_id) = match id {
-                REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON => (REDSTONE_LAMP_ON, REDSTONE_LAMP_OFF),
-                DOOR_CLOSED | DOOR_OPEN => (DOOR_OPEN, DOOR_CLOSED),
-                _ => continue,
-            };
-            let want = if powered.contains(&p) { on_id } else { off_id };
-            if id != want {
-                self.set_block(p.0, p.1, p.2, want);
+            match id {
+                REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON => {
+                    let want = if powered.contains(&p) { REDSTONE_LAMP_ON } else { REDSTONE_LAMP_OFF };
+                    if id != want {
+                        self.set_block(p.0, p.1, p.2, want);
+                    }
+                }
+                DOOR_CLOSED | DOOR_OPEN => {
+                    let want = if powered.contains(&p) { DOOR_OPEN } else { DOOR_CLOSED };
+                    if id != want {
+                        self.set_block(p.0, p.1, p.2, want);
+                    }
+                }
+                PISTON | STICKY_PISTON => {
+                    let want_ext = powered.contains(&p);
+                    if let Some(st) = self.pistons.get(&p).copied() {
+                        if want_ext && !st.extended {
+                            self.extend_piston(p, st.dir);
+                        } else if !want_ext && st.extended {
+                            self.retract_piston(p, st.dir, id == STICKY_PISTON);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         self.redstone_dirty = false;
+    }
+
+    /// Advance delayed repeater outputs. Returns true if any repeater switched its output.
+    pub fn tick_redstone(&mut self, dt: f32) -> bool {
+        let mut changed = false;
+        for st in self.repeaters.values_mut() {
+            if let Some(target) = st.pending {
+                st.timer -= dt;
+                if st.timer <= 0.0 {
+                    st.output = target;
+                    st.pending = None;
+                    st.timer = 0.0;
+                    changed = true;
+                }
+            } else {
+                st.timer = 0.0;
+            }
+        }
+        if changed {
+            // swap receiver block ids to match the new output
+            let keys: Vec<((i32, i32, i32), bool)> = self.repeaters.iter().map(|(&p, s)| (p, s.output)).collect();
+            for (p, out) in keys {
+                let want = if out { REPEATER_ON } else { REPEATER_OFF };
+                if self.is_loaded(p.0, p.2) {
+                    let id = self.get_block(p.0, p.1, p.2);
+                    if (id == REPEATER_OFF || id == REPEATER_ON) && id != want {
+                        self.set_block(p.0, p.1, p.2, want);
+                    }
+                }
+            }
+            self.redstone_dirty = true;
+        }
+        changed
+    }
+
+    /// Set piston/repeater orientation at placement time (dir is a DIRS6 index for pistons,
+    /// any direction for repeaters which snap to the horizontal plane).
+    pub fn set_component_facing(&mut self, x: i32, y: i32, z: i32, dir: u8) {
+        let pos = (x, y, z);
+        match self.get_block(x, y, z) {
+            PISTON | STICKY_PISTON => {
+                let d = dir % 6;
+                self.pistons.insert(pos, PistonState { dir: d, extended: false });
+                self.redstone_dirty = true;
+            }
+            REPEATER_OFF | REPEATER_ON => {
+                let dv = DIRS6[dir as usize % 6];
+                let (dx, dz) = if dv.0 == 0 && dv.2 == 0 { (0, 1) } else { (dv.0, dv.2) };
+                let facing = HORIZ_FACING
+                    .iter()
+                    .position(|&(hx, hz)| hx == dx.signum() && hz == dz.signum())
+                    .unwrap_or(2) as u8;
+                let output = self.get_block(x, y, z) == REPEATER_ON;
+                self.repeaters.insert(pos, RepeaterState { facing, delay: 2, output, pending: None, timer: 0.0 });
+                self.redstone_dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Cycle a repeater's delay through 1..4 redstone ticks (RMB). Returns false if not a repeater.
+    pub fn cycle_repeater(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let Some(st) = self.repeaters.get_mut(&(x, y, z)) else { return false };
+        st.delay = if st.delay >= 4 { 1 } else { st.delay + 1 };
+        true
+    }
+
+    /// Pressure plates: ON while any entity's feet cell is on the plate position.
+    pub fn update_pressure_plates(&mut self, occupied: &[(i32, i32, i32)]) {
+        if self.redstone_cells.is_empty() {
+            return;
+        }
+        let cells: Vec<(i32, i32, i32)> = self.redstone_cells.iter().copied().collect();
+        for p in cells {
+            if !self.is_loaded(p.0, p.2) {
+                continue;
+            }
+            let id = self.get_block(p.0, p.1, p.2);
+            if id == PRESSURE_PLATE_OFF || id == PRESSURE_PLATE_ON {
+                let want = if occupied.contains(&p) { PRESSURE_PLATE_ON } else { PRESSURE_PLATE_OFF };
+                if id != want {
+                    self.set_block(p.0, p.1, p.2, want);
+                }
+            }
+        }
+    }
+
+    /// True if a piston may move/destroy this block. Air, liquids and plants are passable; storage,
+    /// bedrock, obsidian, spawner, portals, other pistons and redstone components are immune.
+    fn piston_pushable(id: u8) -> bool {
+        if id == AIR || is_liquid(id) {
+            return true;
+        }
+        if is_redstone_component(id)
+            || matches!(
+                id,
+                BEDROCK | OBSIDIAN | SPAWNER | CHEST | FURNACE | CRAFTING_TABLE | PISTON | STICKY_PISTON | PISTON_HEAD | NETHER_PORTAL
+            )
+        {
+            return false;
+        }
+        // ordinary plants are crushed by the piston
+        is_plant(id) || def(id).hardness >= 0.0
+    }
+
+    fn extend_piston(&mut self, base: (i32, i32, i32), dir_idx: u8) {
+        let d = DIRS6[dir_idx as usize % 6];
+        let is_free = |id: u8| id == AIR || is_liquid(id) || (is_plant(id) && !is_redstone_component(id) && id != NETHER_PORTAL);
+        let mut chain: Vec<(i32, i32, i32, u8)> = Vec::new();
+        let mut cur = (base.0 + d.0, base.1 + d.1, base.2 + d.2);
+        let mut free_at: Option<(i32, i32, i32)> = None;
+        for _ in 0..12 {
+            let id = self.get_block(cur.0, cur.1, cur.2);
+            if is_free(id) {
+                free_at = Some(cur);
+                break;
+            }
+            if !Self::piston_pushable(id) {
+                return;
+            }
+            chain.push((cur.0, cur.1, cur.2, id));
+            cur = (cur.0 + d.0, cur.1 + d.1, cur.2 + d.2);
+        }
+        if free_at.is_none() {
+            // the cell right after the 12th pushed block must be free as well
+            let id = self.get_block(cur.0, cur.1, cur.2);
+            if is_free(id) {
+                free_at = Some(cur);
+            } else {
+                return;
+            }
+        }
+        for &(px, py, pz, _id) in chain.iter().rev() {
+            let id = self.get_block(px, py, pz);
+            self.set_block(px, py, pz, AIR);
+            self.set_block(px + d.0, py + d.1, pz + d.2, id);
+        }
+        let head = (base.0 + d.0, base.1 + d.1, base.2 + d.2);
+        self.set_block(head.0, head.1, head.2, PISTON_HEAD);
+        if let Some(st) = self.pistons.get_mut(&base) {
+            st.extended = true;
+        }
+    }
+
+    fn retract_piston(&mut self, base: (i32, i32, i32), dir_idx: u8, sticky: bool) {
+        let d = DIRS6[dir_idx as usize % 6];
+        let head = (base.0 + d.0, base.1 + d.1, base.2 + d.2);
+        if self.get_block(head.0, head.1, head.2) == PISTON_HEAD {
+            self.set_block(head.0, head.1, head.2, AIR);
+        }
+        if sticky {
+            let src = (head.0 + d.0, head.1 + d.1, head.2 + d.2);
+            let id = self.get_block(src.0, src.1, src.2);
+            if id != AIR && !is_liquid(id) && !is_plant(id) && Self::piston_pushable(id) {
+                self.set_block(src.0, src.1, src.2, AIR);
+                self.set_block(head.0, head.1, head.2, id);
+            }
+        }
+        if let Some(st) = self.pistons.get_mut(&base) {
+            st.extended = false;
+        }
+    }
+
+    /// Clean up piston state around a broken piston or head (call before removing the block).
+    pub fn detach_piston_at(&mut self, x: i32, y: i32, z: i32) {
+        let pos = (x, y, z);
+        if let Some(st) = self.pistons.remove(&pos) {
+            if st.extended {
+                let d = DIRS6[st.dir as usize % 6];
+                let head = (x + d.0, y + d.1, z + d.2);
+                if self.get_block(head.0, head.1, head.2) == PISTON_HEAD {
+                    self.set_block(head.0, head.1, head.2, AIR);
+                }
+            }
+        }
+        if self.get_block(x, y, z) == PISTON_HEAD {
+            for dir_idx in 0..6u8 {
+                let d = DIRS6[dir_idx as usize];
+                let base = (x - d.0, y - d.1, z - d.2);
+                if let Some(st) = self.pistons.get_mut(&base) {
+                    if st.extended && st.dir == dir_idx {
+                        st.extended = false;
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     /// Check whether an obsidian frame (outer 4 x 5, interior 2 x 3 air) sits at (x0, y0, z0).
@@ -2745,7 +3044,6 @@ impl World {
                 self.ensure_chunk((tx >> 4) + dx, (tz >> 4) + dz);
             }
         }
-        // existing portal within 16 blocks
         let mut found: Option<(i32, i32, i32)> = None;
         'search: for dz in -16..=16i32 {
             for dx in -16..=16i32 {
@@ -2803,7 +3101,6 @@ impl World {
                 }
             }
         };
-        // frame along X at z0: obsidian border, portal interior, small clearing around it
         for w in 1..=2 {
             for h in 1..=3 {
                 for dz in [-1i32, 1] {
@@ -2887,9 +3184,34 @@ impl World {
     }
 
     /// Serialize the whole save file (MCR6) including the other dimension when present.
+    /// Write piston/repeater state for one world into the save stream.
+    fn encode_mechanics(w: &World, out: &mut Vec<u8>) {
+        let mut pistons: Vec<(&(i32, i32, i32), &PistonState)> = w.pistons.iter().collect();
+        pistons.sort_by_key(|(p, _)| **p);
+        out.extend_from_slice(&(pistons.len() as u32).to_le_bytes());
+        for (&(x, y, z), st) in pistons {
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+            out.extend_from_slice(&z.to_le_bytes());
+            out.push(st.dir);
+            out.push(if st.extended { 1 } else { 0 });
+        }
+        let mut reps: Vec<(&(i32, i32, i32), &RepeaterState)> = w.repeaters.iter().collect();
+        reps.sort_by_key(|(p, _)| **p);
+        out.extend_from_slice(&(reps.len() as u32).to_le_bytes());
+        for (&(x, y, z), st) in reps {
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+            out.extend_from_slice(&z.to_le_bytes());
+            out.push(st.facing);
+            out.push(st.delay);
+            out.push(if st.output { 1 } else { 0 });
+        }
+    }
+
     pub fn encode_save6(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave], other: Option<&World>) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"MCR6");
+        out.extend_from_slice(b"MCR7");
         out.push(self.dimension.index());
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.time.to_le_bytes());
@@ -2970,6 +3292,11 @@ impl World {
             }
             None => out.push(0),
         }
+        // mechanics states (MCR7): main world then the other world
+        Self::encode_mechanics(self, &mut out);
+        if let Some(o) = other {
+            Self::encode_mechanics(o, &mut out);
+        }
         out
     }
 
@@ -2998,7 +3325,8 @@ impl World {
         fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
         let mut r = Cursor { data: &data, pos: 0 };
         let magic = r.take(4)?;
-        let is_mcr6 = magic == b"MCR6";
+        let is_mcr7 = magic == b"MCR7";
+        let is_mcr6 = magic == b"MCR6" || is_mcr7;
         let active_dim = if is_mcr6 { Dimension::from_index(r.u8()?) } else { Dimension::Overworld };
         let version = if is_mcr6 {
             5
@@ -3129,6 +3457,38 @@ impl World {
                 ow.levers_on = olevers;
                 ow.rebuild_redstone_state();
                 other = Some(ow);
+            }
+        }
+        if is_mcr7 {
+            // piston + repeater state: main world, then the other world (if present)
+            let mut read_mechanics = |w: &mut World, r: &mut Cursor| -> Option<()> {
+                let pcount = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                for _ in 0..pcount {
+                    let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let dir = r.u8()?;
+                    let ext = r.u8()? != 0;
+                    w.pistons.insert((x, y, z), PistonState { dir: dir % 6, extended: ext });
+                }
+                let rcount = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                for _ in 0..rcount {
+                    let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let facing = r.u8()? % 4;
+                    let delay = r.u8()?.clamp(1, 4);
+                    let output = r.u8()? != 0;
+                    w.repeaters.insert((x, y, z), RepeaterState { facing, delay, output, pending: None, timer: 0.0 });
+                }
+                if !w.pistons.is_empty() || !w.repeaters.is_empty() {
+                    w.redstone_dirty = true;
+                }
+                Some(())
+            };
+            read_mechanics(&mut world, &mut r)?;
+            if let Some(ow) = other.as_mut() {
+                read_mechanics(ow, &mut r)?;
             }
         }
         Some((world, player, mobs, other))
@@ -4141,7 +4501,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save(&path, &ps, &[]).expect("save MCR5");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR6", "redstone save uses MCR6 magic");
+        assert_eq!(&bytes[0..4], b"MCR7", "save uses MCR7 magic");
         let (mut w2, _ps2, _mobs) = World::load(&path).expect("load MCR5");
         assert!(w2.levers_on.contains(&(1, y, 4)), "lever state restored");
         assert!(!w2.redstone_cells.is_empty(), "redstone cells rebuilt from edits");
@@ -4354,7 +4714,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         ow.save_with_nether(&path, &ps, &[], Some(&nether)).expect("save MCR6");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR6");
+        assert_eq!(&bytes[0..4], b"MCR7");
         assert_eq!(bytes[4], 0, "active dimension overworld");
         let (mut w, _p, _m, other) = World::load_full(&path).expect("load MCR6");
         assert_eq!(w.dimension, Dimension::Overworld);
@@ -4371,6 +4731,218 @@ mod tests {
         let (w3, _p3, _m3, other3) = World::load_full(&path).expect("load MCR6 active nether");
         assert_eq!(w3.dimension, Dimension::Nether);
         assert_eq!(other3.map(|o| o.dimension), Some(Dimension::Overworld));
+        let _ = std::fs::remove_file(&path);
+    }
+
+
+    #[test]
+    fn pistons_push_pull_and_respect_limits() {
+        // normal piston pushes a 3-block chain and leaves it shifted when retracting
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(2, y, 4, PISTON);
+        w.set_component_facing(2, y, 4, 0); // +X
+        for x in 3..=5 {
+            w.set_block(x, y, 4, STONE);
+        }
+        w.set_block(1, y, 4, LEVER);
+        w.toggle_lever(1, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(3, y, 4), PISTON_HEAD, "piston head extends into the first cell");
+        assert_eq!(w.get_block(4, y, 4), STONE);
+        assert_eq!(w.get_block(5, y, 4), STONE);
+        assert_eq!(w.get_block(6, y, 4), STONE, "chain shifted by one");
+        assert!(w.pistons.get(&(2, y, 4)).map(|s| s.extended).unwrap_or(false));
+        w.toggle_lever(1, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(3, y, 4), AIR, "head retracts");
+        assert_eq!(w.get_block(4, y, 4), STONE, "normal piston leaves the pushed block");
+        assert!(!w.pistons.get(&(2, y, 4)).map(|s| s.extended).unwrap_or(true));
+
+        // sticky piston pulls the block back
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(2, y, 4, STICKY_PISTON);
+        w.set_component_facing(2, y, 4, 0);
+        w.set_block(3, y, 4, STONE);
+        w.set_block(1, y, 4, LEVER);
+        w.toggle_lever(1, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(3, y, 4), PISTON_HEAD);
+        assert_eq!(w.get_block(4, y, 4), STONE);
+        w.toggle_lever(1, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(3, y, 4), STONE, "sticky piston pulls the block back");
+        assert_eq!(w.get_block(4, y, 4), AIR);
+
+        // push limit: 13 blocks are too many, 12 are fine
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(2, y, 4, PISTON);
+        w.set_component_facing(2, y, 4, 0);
+        for x in 3..=15 {
+            w.set_block(x, y, 4, STONE);
+        }
+        w.set_block(1, y, 4, LEVER);
+        w.toggle_lever(1, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(3, y, 4), STONE, "13-block chain must not move");
+        assert!(!w.pistons.get(&(2, y, 4)).map(|s| s.extended).unwrap_or(true));
+        w.set_block(15, y, 4, AIR);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(3, y, 4), PISTON_HEAD, "12-block chain pushes");
+        assert_eq!(w.get_block(15, y, 4), STONE);
+
+        // obsidian and redstone dust block the piston
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(2, y, 4, PISTON);
+        w.set_component_facing(2, y, 4, 0);
+        w.set_block(3, y, 4, OBSIDIAN);
+        w.set_block(1, y, 4, LEVER);
+        w.toggle_lever(1, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(3, y, 4), OBSIDIAN, "obsidian is immovable");
+        w.set_block(3, y, 4, REDSTONE_WIRE);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(3, y, 4), REDSTONE_WIRE, "redstone components are not pushed");
+
+        // breaking a piston removes its head; breaking the head clears the base flag
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(2, y, 4, PISTON);
+        w.set_component_facing(2, y, 4, 0);
+        w.set_block(1, y, 4, LEVER);
+        w.toggle_lever(1, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(3, y, 4), PISTON_HEAD);
+        w.detach_piston_at(2, y, 4);
+        w.set_block(2, y, 4, AIR);
+        assert_eq!(w.get_block(3, y, 4), AIR, "head disappears with its piston");
+
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(2, y, 4, PISTON);
+        w.set_component_facing(2, y, 4, 0);
+        w.set_block(1, y, 4, LEVER);
+        w.toggle_lever(1, y, 4);
+        w.resolve_redstone();
+        w.detach_piston_at(3, y, 4);
+        w.set_block(3, y, 4, AIR);
+        assert!(!w.pistons.get(&(2, y, 4)).map(|s| s.extended).unwrap_or(true), "base flag cleared when the head breaks");
+    }
+
+    #[test]
+    fn pressure_plate_powers_when_occupied() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, PRESSURE_PLATE_OFF);
+        w.set_block(5, y, 4, REDSTONE_WIRE);
+        w.set_block(6, y, 4, REDSTONE_LAMP_OFF);
+        w.update_pressure_plates(&[]);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(4, y, 4), PRESSURE_PLATE_OFF);
+        assert_eq!(w.get_block(6, y, 4), REDSTONE_LAMP_OFF);
+        assert_eq!(w.dust_power_at(5, y, 4), 0);
+
+        w.update_pressure_plates(&[(4, y, 4)]);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(4, y, 4), PRESSURE_PLATE_ON, "plate clicks on under a foot");
+        assert_eq!(w.dust_power_at(5, y, 4), 15);
+        assert_eq!(w.get_block(6, y, 4), REDSTONE_LAMP_ON);
+
+        w.update_pressure_plates(&[(0, y, 0)]);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(4, y, 4), PRESSURE_PLATE_OFF);
+        assert_eq!(w.get_block(6, y, 4), REDSTONE_LAMP_OFF);
+    }
+
+    #[test]
+    fn repeater_delays_rising_and_falling_edges_and_forwards_only() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        // lever at (3) directly behind the repeater at (4) facing +X; lamp in front at (5),
+        // side lamp at (4, y, 5) must stay unpowered
+        w.set_block(3, y, 4, LEVER);
+        w.set_block(4, y, 4, REPEATER_OFF);
+        w.set_component_facing(4, y, 4, 0);
+        assert_eq!(w.repeaters.get(&(4, y, 4)).unwrap().delay, 2, "default delay is 2 ticks (0.4 s)");
+        w.set_block(5, y, 4, REDSTONE_LAMP_OFF);
+        w.set_block(4, y, 5, REDSTONE_LAMP_OFF);
+        // delay cycle 2 -> 3 -> 4 -> 1 -> 2
+        assert!(w.cycle_repeater(4, y, 4));
+        assert_eq!(w.repeaters.get(&(4, y, 4)).unwrap().delay, 3);
+        w.cycle_repeater(4, y, 4);
+        assert_eq!(w.repeaters.get(&(4, y, 4)).unwrap().delay, 4);
+        w.cycle_repeater(4, y, 4);
+        assert_eq!(w.repeaters.get(&(4, y, 4)).unwrap().delay, 1);
+        w.cycle_repeater(4, y, 4);
+        assert_eq!(w.repeaters.get(&(4, y, 4)).unwrap().delay, 2);
+
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF, "repeater delays the rising edge");
+        assert_eq!(w.repeaters.get(&(4, y, 4)).unwrap().pending, Some(true));
+        assert!(!w.tick_redstone(0.3), "not yet");
+        w.resolve_redstone_if_dirty();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF);
+        assert!(w.tick_redstone(0.15), "0.45 s > 0.4 s delay -> output flips");
+        w.resolve_redstone_if_dirty();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON, "front lamp lights");
+        assert_eq!(w.get_block(4, y, 5), REDSTONE_LAMP_OFF, "repeater does not power its sides");
+        assert_eq!(w.get_block(4, y, 4), REPEATER_ON, "lit repeater texture swaps");
+
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON, "falling edge is delayed too");
+        assert!(!w.tick_redstone(0.3));
+        assert!(w.tick_redstone(0.15));
+        w.resolve_redstone_if_dirty();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF);
+        assert_eq!(w.get_block(4, y, 4), REPEATER_OFF);
+    }
+
+    #[test]
+    fn mcr7_persists_piston_and_repeater_state() {
+        use crate::player::{Player, PlayerSave};
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        // extended piston pushing a block
+        w.set_block(2, y, 4, PISTON);
+        w.set_component_facing(2, y, 4, 0);
+        w.set_block(3, y, 4, STONE);
+        w.set_block(1, y, 4, LEVER);
+        w.toggle_lever(1, y, 4);
+        // repeater with delay 3 and output on, powering a lamp
+        w.set_block(4, y, 6, LEVER);
+        w.toggle_lever(4, y, 6);
+        w.set_block(5, y, 6, REPEATER_OFF);
+        w.set_component_facing(5, y, 6, 0);
+        w.cycle_repeater(5, y, 6); // delay 3
+        w.set_block(6, y, 6, REDSTONE_LAMP_OFF);
+        w.resolve_redstone();
+        w.tick_redstone(1.0);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(6, y, 6), REDSTONE_LAMP_ON);
+        assert_eq!(w.get_block(3, y, 4), PISTON_HEAD);
+
+        let p = Player::new(Vec3::new(4.5, py as f32 + 3.0, 4.5));
+        let ps = PlayerSave::from_player(&p);
+        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr7.mcr", std::process::id()));
+        let path = path_buf.to_str().unwrap().to_string();
+        w.save_with_nether(&path, &ps, &[], None).expect("save MCR7");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], b"MCR7");
+        let (mut w2, _p2, _m2, _other) = World::load_full(&path).expect("load MCR7");
+        w2.ensure_chunk(0, 0);
+        let pist = w2.pistons.get(&(2, y, 4)).copied().expect("piston state restored");
+        assert_eq!((pist.dir, pist.extended), (0, true));
+        assert_eq!(w2.get_block(3, y, 4), PISTON_HEAD, "extended head restored from edits");
+        let rep = w2.repeaters.get(&(5, y, 6)).copied().expect("repeater state restored");
+        assert_eq!((rep.facing, rep.delay, rep.output), (0, 3, true));
+        assert_eq!(w2.get_block(5, y, 6), REPEATER_ON);
+        w2.resolve_redstone();
+        assert_eq!(w2.get_block(6, y, 6), REDSTONE_LAMP_ON, "repeater still powers the lamp");
         let _ = std::fs::remove_file(&path);
     }
 

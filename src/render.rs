@@ -2915,6 +2915,17 @@ impl Renderer {
                     mobs::try_spawn_nether(world, mobs, player.pos, mob_rng);
                 }
             }
+            // pressure plates follow entity feet cells; repeaters run their delayed timers
+            let mut occupied: Vec<(i32, i32, i32)> = Vec::with_capacity(4 + self.mobs.len() + self.villagers.len());
+            occupied.push((self.player.pos.x.floor() as i32, self.player.pos.y.floor() as i32, self.player.pos.z.floor() as i32));
+            for m in &self.mobs {
+                occupied.push((m.pos.x.floor() as i32, m.pos.y.floor() as i32, m.pos.z.floor() as i32));
+            }
+            for v in &self.villagers {
+                occupied.push((v.pos.x.floor() as i32, v.pos.y.floor() as i32, v.pos.z.floor() as i32));
+            }
+            self.world.update_pressure_plates(&occupied);
+            self.world.tick_redstone(dt);
             self.world.resolve_redstone_if_dirty();
             self.world.tick_water(dt);
             let quenched = self.world.tick_lava(dt);
@@ -3075,6 +3086,12 @@ impl Renderer {
                     self.world.toggle_lever(h.block.x, h.block.y, h.block.z);
                     self.world.resolve_redstone();
                     self.audio.play(Sfx::UiClick, Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
+                    rclick_used = true;
+                } else if h.id == REPEATER_OFF || h.id == REPEATER_ON {
+                    if self.world.cycle_repeater(h.block.x, h.block.y, h.block.z) {
+                        self.world.resolve_redstone();
+                        self.audio.play(Sfx::UiClick, Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
+                    }
                     rclick_used = true;
                 } else if h.id == OBSIDIAN && held.map(|s| s.id) == Some(items::ITEM_IGNITER) {
                     let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5);
@@ -3257,6 +3274,28 @@ impl Renderer {
                         }
                         if allowed && self.world.set_block(target.x, target.y, target.z, sel) {
                             self.world.notify_fluid(target.x, target.y, target.z);
+                            if matches!(sel, PISTON | STICKY_PISTON | REPEATER_OFF) {
+                                let look = self.player.forward();
+                                let (ax, ay, az) = (look.x.abs(), look.y.abs(), look.z.abs());
+                                let dir_idx = if sel == REPEATER_OFF {
+                                    if ax >= az {
+                                        if look.x >= 0.0 { 0u8 } else { 1 }
+                                    } else if look.z >= 0.0 {
+                                        4
+                                    } else {
+                                        5
+                                    }
+                                } else if ax >= ay && ax >= az {
+                                    if look.x >= 0.0 { 0 } else { 1 }
+                                } else if ay >= ax && ay >= az {
+                                    if look.y >= 0.0 { 2 } else { 3 }
+                                } else if look.z >= 0.0 {
+                                    4
+                                } else {
+                                    5
+                                };
+                                self.world.set_component_facing(target.x, target.y, target.z, dir_idx);
+                            }
                             if sel == CHEST {
                                 // a player-placed chest starts empty (do not roll generated loot for it)
                                 self.world.chests.insert((target.x, target.y, target.z), items::ChestState::default());
@@ -3294,6 +3333,9 @@ impl Renderer {
             for st in state.slots.into_iter().flatten() {
                 self.scatter_item(c, st);
             }
+        }
+        if id == PISTON || id == STICKY_PISTON || id == PISTON_HEAD {
+            self.world.detach_piston_at(pos.x, pos.y, pos.z);
         }
         self.world.set_block(pos.x, pos.y, pos.z, AIR);
         self.world.notify_fluid(pos.x, pos.y, pos.z);

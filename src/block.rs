@@ -127,6 +127,14 @@ pub const GLOWSTONE: u8 = 91;
 pub const NETHER_BRICK: u8 = 92;
 pub const NETHER_QUARTZ_ORE: u8 = 93;
 pub const NETHER_PORTAL: u8 = 94;
+// redstone mechanics: pistons + head, pressure plate (off/on) and repeater (off/on)
+pub const PISTON: u8 = 95;
+pub const STICKY_PISTON: u8 = 96;
+pub const PISTON_HEAD: u8 = 97;
+pub const PRESSURE_PLATE_OFF: u8 = 98;
+pub const PRESSURE_PLATE_ON: u8 = 99;
+pub const REPEATER_OFF: u8 = 100;
+pub const REPEATER_ON: u8 = 101;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -153,7 +161,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 95;
+pub const BLOCK_COUNT: usize = 102;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -278,6 +286,13 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
         drop: AIR,
         replaceable: false,
     }, // 94
+    BlockDef { drop: PISTON, ..cube("Piston", t::PISTON, t::PISTON, t::PISTON, true, 1.5) },                    // 95
+    BlockDef { drop: STICKY_PISTON, ..cube("Sticky Piston", t::STICKY_PISTON, t::STICKY_PISTON, t::STICKY_PISTON, true, 1.5) }, // 96
+    BlockDef { drop: AIR, ..cube("Piston Head", t::PISTON_HEAD, t::PISTON_HEAD, t::PISTON_HEAD, true, 1.5) },    // 97
+    BlockDef { drop: PRESSURE_PLATE_OFF, ..plant("Pressure Plate", t::PRESSURE_PLATE_OFF, PRESSURE_PLATE_OFF) }, // 98
+    BlockDef { drop: PRESSURE_PLATE_OFF, ..plant("Pressure Plate", t::PRESSURE_PLATE_ON, PRESSURE_PLATE_OFF) },  // 99
+    BlockDef { drop: REPEATER_OFF, ..plant("Repeater", t::REPEATER_OFF, REPEATER_OFF) },                        // 100
+    BlockDef { drop: REPEATER_OFF, ..plant("Repeater", t::REPEATER_ON, REPEATER_OFF) },                         // 101
 ];
 
 #[inline]
@@ -357,7 +372,22 @@ pub fn is_redstone_dust(id: u8) -> bool {
 /// Blocks that take part in the redstone network (dust, sources, receivers).
 #[inline]
 pub fn is_redstone_component(id: u8) -> bool {
-    matches!(id, REDSTONE_WIRE | REDSTONE_TORCH | LEVER | REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON | DOOR_CLOSED | DOOR_OPEN)
+    matches!(
+        id,
+        REDSTONE_WIRE
+            | REDSTONE_TORCH
+            | LEVER
+            | REDSTONE_LAMP_OFF
+            | REDSTONE_LAMP_ON
+            | DOOR_CLOSED
+            | DOOR_OPEN
+            | PISTON
+            | STICKY_PISTON
+            | PRESSURE_PLATE_OFF
+            | PRESSURE_PLATE_ON
+            | REPEATER_OFF
+            | REPEATER_ON
+    )
 }
 
 /// Blocks the player can select in the inventory.
@@ -369,6 +399,7 @@ pub fn placeable() -> Vec<u8> {
                 && id != REDSTONE_LAMP_ON
                 && id != DOOR_OPEN
                 && id != NETHER_PORTAL
+                && id != PISTON_HEAD
                 && def(id).kind != BlockKind::Liquid
         })
         .collect()

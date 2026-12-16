@@ -149,6 +149,14 @@ pub mod t {
     pub const PIGLIN_FACE: u8 = 166;
     pub const WITHER_SKIN: u8 = 167;
     pub const WITHER_FACE: u8 = 168;
+    // redstone mechanics (row 10 cols 11-17)
+    pub const PISTON: u8 = 169;
+    pub const STICKY_PISTON: u8 = 170;
+    pub const PISTON_HEAD: u8 = 171;
+    pub const PRESSURE_PLATE_OFF: u8 = 172;
+    pub const PRESSURE_PLATE_ON: u8 = 173;
+    pub const REPEATER_OFF: u8 = 174;
+    pub const REPEATER_ON: u8 = 175;
 }
 
 pub type Rgba = [u8; 4];
@@ -1343,6 +1351,92 @@ pub fn build_atlas() -> Vec<u8> {
         }
         for x in 5..11 { w.put(x, 10, [16, 16, 18, 255]); }
     }
+    // 169/170 piston base: iron-bound wooden plate with cobble framing; sticky has a slime rim
+    for (tile, sticky) in [(t::PISTON, false), (t::STICKY_PISTON, true)] {
+        let mut p = Painter { buf: &mut buf, tile };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let border = x < 2 || y < 2 || x > 13 || y > 13;
+                let frame = x < 5 || y < 5 || x > 10 || y > 10;
+                let n = (p.noise(x, y, 180) - 0.5) * 12.0;
+                let c = if sticky && border {
+                    [96, 168, 78]
+                } else if border {
+                    [104, 104, 110]
+                } else if frame {
+                    [132, 132, 138]
+                } else if (x + y) % 5 == 0 {
+                    [150, 112, 64]
+                } else {
+                    [176, 136, 84]
+                };
+                p.put(x, y, shade(c, n));
+            }
+        }
+        // center iron stud
+        for y in 7..9 {
+            for x in 7..9 {
+                p.put(x, y, [196, 198, 204, 255]);
+            }
+        }
+    }
+    // 171 piston head: flat plate face with a wooden center
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PISTON_HEAD };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let rim = x < 3 || y < 3 || x > 12 || y > 12;
+                let n = (p.noise(x, y, 181) - 0.5) * 12.0;
+                let c = if rim { [150, 152, 158] } else if x < 6 || y < 6 || x > 9 || y > 9 { [112, 112, 118] } else { [166, 126, 76] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 172/173 pressure plate: flat wooden slab outline; lit version has a red core
+    for (tile, on) in [(t::PRESSURE_PLATE_OFF, false), (t::PRESSURE_PLATE_ON, true)] {
+        let mut p = Painter { buf: &mut buf, tile };
+        p.clear();
+        for y in 5..11 {
+            for x in 2..14 {
+                let edge = y == 5 || y == 10 || x == 2 || x == 13;
+                let c = if on && !edge {
+                    if (x + y) % 3 == 0 { [232, 70, 54, 255] } else { [156, 40, 34, 255] }
+                } else if edge {
+                    [96, 68, 38, 255]
+                } else {
+                    [146, 108, 64, 255]
+                };
+                p.put(x, y, c);
+            }
+        }
+    }
+    // 174/175 repeater: small stone slab with redstone torches / glowing output
+    for (tile, on) in [(t::REPEATER_OFF, false), (t::REPEATER_ON, true)] {
+        let mut p = Painter { buf: &mut buf, tile };
+        p.clear();
+        for y in 5..12 {
+            for x in 2..14 {
+                let edge = y == 5 || y == 11 || x == 2 || x == 13;
+                let c = if edge {
+                    [104, 104, 110, 255]
+                } else {
+                    [150, 150, 156, 255]
+                };
+                p.put(x, y, c);
+            }
+        }
+        let core = if on { [255, 96, 66, 255] } else { [120, 34, 30, 255] };
+        for (x, y) in [(4usize, 7usize), (5, 7), (4, 8), (5, 8)] {
+            p.put(x, y, core);
+        }
+        for (x, y) in [(10usize, 8usize), (11, 8), (10, 9), (11, 9)] {
+            p.put(x, y, if on { [255, 190, 96, 255] } else { [90, 28, 24, 255] });
+        }
+        // red trace
+        for x in 6..10 {
+            p.put(x, 8, [168, 28, 24, 255]);
+        }
+    }
     // 32 bookshelf
     {
         let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
@@ -2086,6 +2180,9 @@ mod tests {
         assert!(glow[0] > 0.6 && glow[1] > 0.45, "glowstone should be bright warm yellow: {glow:?}");
         let netherrack = tile_avg(&buf, t::NETHERRACK);
         assert!(netherrack[0] > netherrack[1] * 1.5 && netherrack[0] > netherrack[2] * 1.5, "netherrack should be dark red: {netherrack:?}");
+        let plate_off = tile_avg(&buf, t::PRESSURE_PLATE_OFF);
+        let plate_on = tile_avg(&buf, t::PRESSURE_PLATE_ON);
+        assert!(plate_on[0] > plate_off[0], "lit pressure plate should be redder/brighter");
         let cherry = tile_avg(&buf, t::CHERRY_LEAVES);
         assert!(cherry[0] > 0.7 && cherry[2] > 0.55, "cherry leaves are not pink: {cherry:?}");
         let terra = tile_avg(&buf, t::TERRA_ORANGE);

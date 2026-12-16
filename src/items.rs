@@ -157,6 +157,7 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
         DIAMOND_ORE | REDSTONE_ORE => (Some(ToolKind::Pickaxe), Some(2)),
         NETHER_QUARTZ_ORE => (Some(ToolKind::Pickaxe), Some(0)),
         NETHER_BRICK => (Some(ToolKind::Pickaxe), Some(0)),
+        PISTON | STICKY_PISTON | PISTON_HEAD => (Some(ToolKind::Pickaxe), Some(0)),
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
@@ -225,6 +226,8 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
         REDSTONE_WIRE => Some(ItemStack::new(ITEM_REDSTONE_DUST, 1)),
         REDSTONE_LAMP_ON => Some(ItemStack::new(REDSTONE_LAMP_OFF as u16, 1)),
         DOOR_OPEN => Some(ItemStack::new(DOOR_CLOSED as u16, 1)),
+        PRESSURE_PLATE_ON => Some(ItemStack::new(PRESSURE_PLATE_OFF as u16, 1)),
+        REPEATER_ON => Some(ItemStack::new(REPEATER_OFF as u16, 1)),
         _ => {
             // AIR (e.g. spawner) and liquids drop nothing; every solid placeable block drops itself
             let d = def(block).drop;
@@ -483,6 +486,32 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(DOOR_CLOSED as u16, 1),
             pattern: &["PP", "PP", "PP"],
             key: key(vec![('P', Item(plank))]),
+        });
+        // redstone mechanics: piston, sticky piston (piston + string), pressure plate, repeater
+        v.push(Recipe {
+            result: ItemStack::new(PISTON as u16, 1),
+            pattern: &["PPP", "CIC", "CRC"],
+            key: key(vec![
+                ('P', Item(plank)),
+                ('C', Item(COBBLE as u16)),
+                ('I', Item(ITEM_IRON_INGOT)),
+                ('R', Item(ITEM_REDSTONE_DUST)),
+            ]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(STICKY_PISTON as u16, 1),
+            pattern: &["PS"],
+            key: key(vec![('P', Item(PISTON as u16)), ('S', Item(ITEM_STRING))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(PRESSURE_PLATE_OFF as u16, 1),
+            pattern: &["CPC"],
+            key: key(vec![('C', Item(COBBLE as u16)), ('P', Item(plank))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(REPEATER_OFF as u16, 1),
+            pattern: &["SRS"],
+            key: key(vec![('S', Item(STONE as u16)), ('R', Item(ITEM_REDSTONE_DUST))]),
         });
         let materials: [(u16, u8); 4] = [(plank, 0), (COBBLE as u16, 1), (ITEM_IRON_INGOT, 2), (ITEM_DIAMOND, 3)];
         for (mat, tier) in materials {
@@ -1254,6 +1283,56 @@ mod tests {
         assert!(block_drop(NETHER_PORTAL).is_none());
         assert!(!placeable().contains(&NETHER_PORTAL));
         assert!(break_time(NETHER_PORTAL, None).is_none(), "portal field is unbreakable");
+    }
+
+
+    #[test]
+    fn piston_plate_repeater_recipes_and_drops() {
+        use crate::block::{
+            PISTON, PISTON_HEAD, PRESSURE_PLATE_OFF, PRESSURE_PLATE_ON, REPEATER_OFF, REPEATER_ON, STICKY_PISTON,
+        };
+        let plank = OAK_PLANKS as u16;
+        // piston: PPP / CIC / CRC
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        for k in 0..3 {
+            g[k] = Some(ItemStack::new(plank, 1));
+        }
+        g[3] = Some(ItemStack::new(COBBLE as u16, 1));
+        g[4] = Some(ItemStack::new(ITEM_IRON_INGOT, 1));
+        g[5] = Some(ItemStack::new(COBBLE as u16, 1));
+        g[6] = Some(ItemStack::new(COBBLE as u16, 1));
+        g[7] = Some(ItemStack::new(ITEM_REDSTONE_DUST, 1));
+        g[8] = Some(ItemStack::new(COBBLE as u16, 1));
+        assert_eq!(recipes()[match_recipe(&g, 3).expect("piston recipe")].result.id, PISTON as u16);
+        // sticky piston: piston + string
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        g[0] = Some(ItemStack::new(PISTON as u16, 1));
+        g[1] = Some(ItemStack::new(ITEM_STRING, 1));
+        assert_eq!(recipes()[match_recipe(&g, 2).expect("sticky piston recipe")].result.id, STICKY_PISTON as u16);
+        // pressure plate: CPC
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        g[0] = Some(ItemStack::new(COBBLE as u16, 1));
+        g[1] = Some(ItemStack::new(plank, 1));
+        g[2] = Some(ItemStack::new(COBBLE as u16, 1));
+        assert_eq!(recipes()[match_recipe(&g, 3).expect("pressure plate recipe")].result.id, PRESSURE_PLATE_OFF as u16);
+        // repeater: SRS
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        g[0] = Some(ItemStack::new(STONE as u16, 1));
+        g[1] = Some(ItemStack::new(ITEM_REDSTONE_DUST, 1));
+        g[2] = Some(ItemStack::new(STONE as u16, 1));
+        assert_eq!(recipes()[match_recipe(&g, 3).expect("repeater recipe")].result.id, REPEATER_OFF as u16);
+
+        // drops
+        assert_eq!(block_drop(PRESSURE_PLATE_ON).map(|s| s.id), Some(PRESSURE_PLATE_OFF as u16));
+        assert_eq!(block_drop(REPEATER_ON).map(|s| s.id), Some(REPEATER_OFF as u16));
+        assert!(block_drop(PISTON_HEAD).is_none(), "piston head drops nothing");
+        assert_eq!(block_drop(PISTON).map(|s| s.id), Some(PISTON as u16));
+        assert_eq!(block_drop(STICKY_PISTON).map(|s| s.id), Some(STICKY_PISTON as u16));
+        // placeable: base blocks yes, derived head/no
+        let cat = placeable();
+        assert!(cat.contains(&PISTON) && cat.contains(&STICKY_PISTON) && cat.contains(&PRESSURE_PLATE_OFF) && cat.contains(&REPEATER_OFF));
+        assert!(!cat.contains(&PISTON_HEAD));
+        assert!(break_time(PISTON, Some(ItemStack::new(tool_item(0, ToolKind::Pickaxe), 1))).is_some());
     }
 
 }
