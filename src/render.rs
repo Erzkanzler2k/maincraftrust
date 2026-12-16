@@ -234,6 +234,7 @@ pub struct Renderer {
     in_worlds_menu: bool,
     in_mods_menu: bool,
     in_settings_menu: bool,
+    in_achievements: bool,
     current_slot: usize,
     world_slots: Vec<Option<crate::world::SaveMeta>>,
     worlds_delete_armed: Option<usize>,
@@ -965,6 +966,7 @@ impl Renderer {
             in_worlds_menu: false,
             in_mods_menu: false,
             in_settings_menu: false,
+            in_achievements: false,
             current_slot,
             world_slots: Vec::new(),
             worlds_delete_armed: None,
@@ -1823,6 +1825,30 @@ impl Renderer {
 
     /// Apply wear to a tool in the selected slot; breaks the tool at zero durability.
     /// Returns true when the tool broke.
+    fn ach(&mut self, key: &str) {
+        if self.world.unlock_achievement(key) {
+            if let Some(def) = crate::achievements::def(key) {
+                self.toast = Some((format!("ACHIEVEMENT: {}", def.name), 2.6));
+            }
+            self.audio.play(Sfx::Craft, None);
+        }
+    }
+
+    fn ach_item(&mut self, id: u16) {
+        if let Some((_, tier)) = items::tool_info(id) {
+            self.ach("first_tool");
+            if tier == 4 { self.ach("copper_age"); }
+            else if tier == 5 { self.ach("obsidian_tools"); }
+        }
+        match id {
+            items::ITEM_IRON_INGOT => self.ach("iron_age"),
+            items::ITEM_DIAMOND => self.ach("diamonds"),
+            x if x == AMETHYST_BLOCK as u16 => self.ach("amethyst"),
+            items::ITEM_DRAGON_EGG => self.ach("dragon"),
+            _ => {}
+        }
+    }
+
     fn damage_held_tool(&mut self, amount: u16) -> bool {
         let i = self.player.selected.min(8);
         let mut broke = false;
@@ -1897,7 +1923,13 @@ impl Renderer {
             UiSlot::CraftOutput => self.click_craft_output(right),
             UiSlot::FurnaceSlot(k) => {
                 if !right {
+                    let before = self.held_stack;
                     self.click_furnace_slot(k);
+                    if k == 2 {
+                        if let Some(h) = self.held_stack {
+                            if before.map_or(true, |b| b.id != h.id || b.count != h.count) { self.ach_item(h.id); }
+                        }
+                    }
                 }
             }
             UiSlot::ChestSlot(k) => self.click_chest_slot(k, right),
@@ -1992,6 +2024,7 @@ impl Renderer {
             None => self.held_stack = Some(result),
             Some(h) => h.count += result.count,
         }
+        self.ach_item(result.id);
         self.audio.play(Sfx::Craft, None);
     }
 
@@ -2120,8 +2153,9 @@ impl Renderer {
         }
     }
 
-    fn update_item_entities(&mut self, dt: f32) -> usize {
+    fn update_item_entities(&mut self, dt: f32) -> (usize, Vec<u16>) {
         let mut picked = 0usize;
+        let mut picked_ids: Vec<u16> = Vec::new();
         let Renderer { item_entities, world, player, .. } = self;
         let center = player.pos + Vec3::new(0.0, 0.9, 0.0);
         let survival = player.mode == GameMode::Survival;
@@ -2167,12 +2201,14 @@ impl Renderer {
                 match player.inv.add(stack) {
                     None => {
                         picked += 1;
+                        picked_ids.push(stack.id);
                         item_entities.remove(i);
                         continue;
                     }
                     Some(left) => {
                         if left.count != stack.count {
                             picked += 1;
+                            picked_ids.push(stack.id);
                         }
                         item_entities[i].item = left;
                         item_entities[i].pickup_delay = 0.6;
@@ -2182,7 +2218,7 @@ impl Renderer {
             i += 1;
         }
         item_entities.retain(|e| e.age < ITEM_LIFETIME && e.pos.y > -40.0);
-        picked
+        (picked, picked_ids)
     }
 
     /// Spawn villagers for villages the player walks up to (within 80 blocks) and despawn
@@ -2778,8 +2814,16 @@ impl Renderer {
             }
             self.keys.insert(code);
             match code {
+                KeyCode::KeyL => {
+                    if self.playing && !self.inventory_open {
+                        self.in_achievements = !self.in_achievements;
+                        self.audio.play(Sfx::UiClick, None);
+                    }
+                }
                 KeyCode::Escape => {
-                    if self.inventory_open {
+                    if self.in_achievements {
+                        self.in_achievements = false;
+                    } else if self.inventory_open {
                         self.close_inventory();
                     } else if self.playing {
                         self.pause();
@@ -3181,7 +3225,7 @@ impl Renderer {
                 self.toast = Some(("YOU DIED - ITEMS DROPPED".into(), 3.0));
             }
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
-            self.update_interaction(dt);
+            if !self.in_achievements { self.update_interaction(dt); }
             // ---- lava contact & burning for the player ----
             let ppos = self.player.pos;
             let eye_p = self.player.eye();
@@ -3424,7 +3468,10 @@ impl Renderer {
                 self.audio.play(Sfx::MobDeath(kind), Some(pos));
                 if kind == mobs::MobKind::EnderDragon {
                     self.world.end_dragon_defeated = true;
+                    self.ach("dragon");
                     self.toast = Some(("ENDER DRAGON DEFEATED!".into(), 3.0));
+                } else if kind.hostile() {
+                    self.ach("monster_hunter");
                 }
                 if kind == mobs::MobKind::Creeper {
                     // the creeper died in its own blast: a burst of dust instead of loot
@@ -3624,7 +3671,8 @@ impl Renderer {
             for p in smelted {
                 self.audio.play(Sfx::FurnaceDone, Some(Vec3::new(p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5)));
             }
-            let picked = self.update_item_entities(dt);
+            let (picked, picked_ids) = self.update_item_entities(dt);
+            for id in picked_ids { self.ach_item(id); }
             for _ in 0..picked.min(3) {
                 self.audio.play(Sfx::Pickup, None);
             }
@@ -3813,6 +3861,7 @@ impl Renderer {
                     self.player.add_effect(effect, secs);
                     self.consume_held(1);
                     self.audio.play(Sfx::Eat, None);
+                    self.ach("drink_potion");
                     self.toast = Some((format!("{} {}s", items::EFFECT_NAMES[effect], secs as i32), 1.5));
                     self.place_cooldown = 0.35;
                     rclick_used = true;
@@ -3822,6 +3871,7 @@ impl Renderer {
         // right-click with a Backpack opens the portable 9-slot storage
         if rclick && !rclick_used && held.map_or(false, |s| s.id == items::ITEM_BACKPACK) {
             self.open_inventory(InvUi::Backpack);
+            self.ach("backpack");
             self.audio.play(Sfx::UiOpen, None);
             rclick_used = true;
         }
@@ -3913,6 +3963,7 @@ impl Renderer {
                     let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5);
                     if h.id == TNT {
                         if self.world.arm_tnt((h.block.x, h.block.y, h.block.z), 2.5) {
+                            self.ach("tnt");
                             self.audio.play(Sfx::FireCrackle, Some(c));
                         }
                     } else if h.id == OBSIDIAN && self.world.try_ignite_portal(h.block.x, h.block.y, h.block.z) {
@@ -3960,6 +4011,7 @@ impl Renderer {
                             self.scatter_item(c + Vec3::new(0.0, 0.4, 0.0), left);
                         }
                         self.toast = Some((format!("BREWED {}", items::item_props(pid).name), 1.5));
+                        self.ach("potion");
                         self.audio.play(Sfx::Craft, Some(c));
                         self.spawn_particles_at(c + Vec3::new(0.0, 0.6, 0.0), atlas::t::GLOW_MUSHROOM, 8);
                         self.place_cooldown = 0.4;
@@ -3976,6 +4028,7 @@ impl Renderer {
                         if self.player.hunger < 20.0 {
                             self.player.hunger = (self.player.hunger + gain).min(20.0);
                             self.consume_held(1);
+                            self.ach("food");
                             self.audio.play(Sfx::Eat, None);
                             let name = items::item_props(h_item.id).name;
                             if rotten && self.mob_rng.f32() < 0.3 {
@@ -4179,6 +4232,8 @@ impl Renderer {
                                 // player-placed chests/barrels start empty (no generated chest loot)
                                 self.world.chests.insert((target.x, target.y, target.z), items::ChestState::default());
                             }
+                            if sel == CRAFTING_TABLE { self.ach("bench"); }
+                            if sel == FURNACE { self.ach("furnace"); }
                             let pc = Vec3::new(target.x as f32 + 0.5, target.y as f32 + 0.5, target.z as f32 + 0.5);
                             self.audio.play(Sfx::BlockPlace(sel), Some(pc));
                             if !creative {
@@ -4194,6 +4249,10 @@ impl Renderer {
 
     fn break_block(&mut self, pos: IVec3, id: u8, held: Option<ItemStack>) {
         let creative = self.player.mode == GameMode::Creative;
+        if matches!(id, OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | AUTUMN_LOG) { self.ach("wood"); }
+        if id == STONE { self.ach("stone_age"); }
+        if id == DIAMOND_ORE { self.ach("diamonds"); }
+        if id == AMETHYST_BLOCK { self.ach("amethyst"); }
         self.audio.play(Sfx::BlockBreak(id), Some(Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.5, pos.z as f32 + 0.5)));
         let above = self.world.get_block(pos.x, pos.y + 1, pos.z);
         if id == FURNACE {
@@ -5164,6 +5223,29 @@ impl Renderer {
         self.ui_slots.push((x, y, w, h, slot));
     }
 
+    fn build_achievements_hud(&mut self, w: f32, h: f32, u: f32) {
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.0, 0.0, 0.0, 0.55));
+        let done = crate::achievements::LIST.iter().filter(|a| self.world.has_achievement(a.key)).count();
+        let pw = 780.0 * u;
+        let ph = 560.0 * u;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(px0 + 16.0 * u, py0 + 12.0 * u, &format!("ACHIEVEMENTS  {}/{}", done, crate::achievements::LIST.len()), 1.7 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        let col_w = (pw - 36.0 * u) * 0.5;
+        for (i, a) in crate::achievements::LIST.iter().enumerate() {
+            let col = i % 2;
+            let row = i / 2;
+            let x = px0 + 16.0 * u + col as f32 * (col_w + 6.0 * u);
+            let y = py0 + 44.0 * u + row as f32 * 43.0 * u;
+            let got = self.world.has_achievement(a.key);
+            self.hud.rect(x, y, col_w, 38.0 * u, if got { rgba(0.13, 0.36, 0.14, 1.0) } else { rgba(0.30, 0.30, 0.34, 1.0) });
+            self.hud.text(x + 8.0 * u, y + 6.0 * u, &format!("{} {}", if got { "[X]" } else { "[ ]" }, a.name), 1.25 * u, if got { rgba(0.85, 1.0, 0.72, 1.0) } else { rgba(0.86, 0.86, 0.9, 0.9) });
+            self.hud.text(x + 8.0 * u, y + 22.0 * u, a.desc, 0.95 * u, rgba(0.82, 0.84, 0.88, 0.85));
+        }
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, "L / ESC: CLOSE", 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
     fn build_settings_hud(&mut self, w: f32, h: f32, u: f32) {
         self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.06, 0.62));
         self.draw_logo(w * 0.5, h * 0.07, "SETTINGS", 4.2 * u);
@@ -5864,6 +5946,7 @@ impl Renderer {
         self.player_burn = 0.0;
         self.player_burn_tick = 0.0;
         self.player_lava_hit = 0.0;
+        self.in_achievements = false;
         self.portal_timer = 0.0;
     }
 
@@ -5894,6 +5977,7 @@ impl Renderer {
             self.portal_cooldown = 3.0;
             self.fade = 1.0;
             self.audio.play(Sfx::UiOpen, None);
+            self.ach("nether");
             return;
         }
         if feet_block == END_PORTAL && self.world.dimension == Dimension::Overworld {
@@ -5920,6 +6004,7 @@ impl Renderer {
             self.portal_cooldown = 3.5;
             self.fade = 1.0;
             self.audio.play(Sfx::UiOpen, None);
+            self.ach("the_end");
             log::info!("teleported to End at {:?}", arrival);
             return;
         }
@@ -5945,6 +6030,7 @@ impl Renderer {
         self.portal_cooldown = 3.0;
         self.fade = 1.0;
         self.audio.play(Sfx::UiOpen, None);
+        if self.world.dimension == Dimension::Nether { self.ach("nether"); }
         log::info!("teleported to {:?} at {:?}", self.world.dimension, arrival);
     }
 
@@ -6072,6 +6158,7 @@ impl Renderer {
                 let vidx = self.villagers[vi].index;
                 self.world.set_trade_state(village, vidx, offer_idx as u8, st.uses, st.demand);
                 self.world.add_reputation(village, villagers::REP_TRADE_GAIN);
+                self.ach("trade");
                 self.audio.play(Sfx::Craft, None);
                 if let Some(v) = self.villagers.get(vi) {
                     let p = v.pos + Vec3::new(0.0, 1.5, 0.0);
@@ -6319,6 +6406,9 @@ impl Renderer {
             self.hud.text_centered(w * 0.5, ty, msg, 1.6 * u, rgba(1.0, 0.95, 0.7, a));
         }
 
+        if self.in_achievements {
+            self.build_achievements_hud(w, h, u);
+        }
         // inventory / crafting / furnace / creative screens
         if self.inventory_open {
             self.hud.rect(0.0, 0.0, w, h, rgba(0.0, 0.0, 0.0, 0.55));

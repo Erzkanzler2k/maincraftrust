@@ -383,6 +383,8 @@ pub struct World {
     pub village_birth_cd: HashMap<(i32, i32), f32>,
     /// true after the Ender Dragon has been defeated in this session
     pub end_dragon_defeated: bool,
+    /// unlocked achievement indices (see crate::achievements::LIST)
+    pub achievements: HashSet<u32>,
 }
 
 impl World {
@@ -428,7 +430,21 @@ impl World {
             village_blueprints: HashMap::new(),
             village_birth_cd: HashMap::new(),
             end_dragon_defeated: false,
+            achievements: HashSet::new(),
         }
+    }
+
+    /// Unlock an achievement by key; returns true only the first time.
+    pub fn unlock_achievement(&mut self, key: &str) -> bool {
+        if let Some(i) = crate::achievements::index_of(key) {
+            self.achievements.insert(i as u32)
+        } else {
+            false
+        }
+    }
+
+    pub fn has_achievement(&self, key: &str) -> bool {
+        crate::achievements::index_of(key).map_or(false, |i| self.achievements.contains(&(i as u32)))
     }
 
     /// Shared village store; creates the initial stock on first access.
@@ -5499,6 +5515,13 @@ impl World {
         for s in player.backpack.iter() {
             crate::items::write_stack(&mut out, *s);
         }
+        // unlocked achievements
+        let mut ach: Vec<u32> = self.achievements.iter().copied().collect();
+        ach.sort();
+        out.extend_from_slice(&(ach.len() as u32).to_le_bytes());
+        for a in ach {
+            out.extend_from_slice(&a.to_le_bytes());
+        }
         out
     }
 
@@ -5867,6 +5890,22 @@ impl World {
             }
             if ok {
                 player.backpack = bp;
+            }
+        }
+        // optional unlocked achievements after the backpack
+        if r.pos + 4 <= data.len() {
+            if let Some(cnt) = r.take(4).and_then(|b| <[u8; 4]>::try_from(b).ok()) {
+                let n = u32::from_le_bytes(cnt).min(256);
+                for _ in 0..n {
+                    if let Some(b) = r.take(4).and_then(|b| <[u8; 4]>::try_from(b).ok()) {
+                        let idx = u32::from_le_bytes(b);
+                        if (idx as usize) < crate::achievements::LIST.len() {
+                            world.achievements.insert(idx);
+                        }
+                    } else {
+                        break;
+                    }
+                }
             }
         }
         if !is_mcr11 {

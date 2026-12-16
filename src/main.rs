@@ -1,3 +1,4 @@
+mod achievements;
 mod atlas;
 mod block;
 mod hud;

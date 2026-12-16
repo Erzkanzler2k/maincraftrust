@@ -1,0 +1,38 @@
+// Achievements: ~20 goals with toasts, progress screen (L) and save persistence.
+
+pub struct Achievement {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub desc: &'static str,
+}
+
+pub const LIST: [Achievement; 20] = [
+    Achievement { key: "wood", name: "Getting Wood", desc: "Break a tree log" },
+    Achievement { key: "bench", name: "Benchmarking", desc: "Place a crafting table" },
+    Achievement { key: "stone_age", name: "Stone Age", desc: "Mine stone" },
+    Achievement { key: "furnace", name: "Hot Topic", desc: "Place a furnace" },
+    Achievement { key: "first_tool", name: "Time to Mine", desc: "Craft any tool or weapon" },
+    Achievement { key: "copper_age", name: "Copper Age", desc: "Craft a copper tool" },
+    Achievement { key: "iron_age", name: "Acquire Hardware", desc: "Smelt an iron ingot" },
+    Achievement { key: "diamonds", name: "DIAMONDS!", desc: "Pick up a diamond" },
+    Achievement { key: "obsidian_tools", name: "Dark Steel", desc: "Craft an obsidian tool" },
+    Achievement { key: "monster_hunter", name: "Monster Hunter", desc: "Kill a hostile mob" },
+    Achievement { key: "nether", name: "We Need to Go Deeper", desc: "Enter the Nether" },
+    Achievement { key: "the_end", name: "The End?", desc: "Enter the End" },
+    Achievement { key: "dragon", name: "Free the End", desc: "Defeat the Ender Dragon" },
+    Achievement { key: "trade", name: "What a Deal!", desc: "Trade with a villager" },
+    Achievement { key: "potion", name: "Local Brewery", desc: "Brew a potion" },
+    Achievement { key: "drink_potion", name: "Alchemist", desc: "Drink a potion" },
+    Achievement { key: "food", name: "Delicious Food", desc: "Eat something" },
+    Achievement { key: "tnt", name: "Demolition Expert", desc: "Ignite TNT" },
+    Achievement { key: "amethyst", name: "Crystal Collector", desc: "Pick up an amethyst block" },
+    Achievement { key: "backpack", name: "Pack Rat", desc: "Open a backpack" },
+];
+
+pub fn index_of(key: &str) -> Option<usize> {
+    LIST.iter().position(|a| a.key == key)
+}
+
+pub fn def(key: &str) -> Option<&'static Achievement> {
+    LIST.iter().find(|a| a.key == key)
+}
