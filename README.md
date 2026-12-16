@@ -271,6 +271,14 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   (направление, задержка, выход); питание пыли/ламп/дверей восстанавливается пересчётом при
   загрузке (старые MCR1–MCR7 читаются).
 
+## Система эпох
+
+- **5 эпох**: **STONE AGE** → **COPPER AGE** (медный инструмент) → **IRON AGE** (железный слиток)
+  → **DIAMOND AGE** (алмаз + обсидиановый инструмент) → **END AGE** (вход в Энд + победа над
+  драконом). Эпоха определяется выполненными достижениями.
+- В HUD справа сверху: `EPOCH: <название>` и подсказка `NEXT: <эпоха> <выполнено>/<всего> - <цель>`.
+- При переходе в новую эпоху — тост `NEW EPOCH: <название>`, звук, полное здоровье и сытость.
+
 ## Достижения
 
 - **20 достижений** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
@@ -990,8 +998,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs)
 ```
 
 ## Чего пока нет

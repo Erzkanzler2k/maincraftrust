@@ -235,6 +235,7 @@ pub struct Renderer {
     in_mods_menu: bool,
     in_settings_menu: bool,
     in_achievements: bool,
+    epoch: u8,
     current_slot: usize,
     world_slots: Vec<Option<crate::world::SaveMeta>>,
     worlds_delete_armed: Option<usize>,
@@ -967,6 +968,7 @@ impl Renderer {
             in_mods_menu: false,
             in_settings_menu: false,
             in_achievements: false,
+            epoch: 0,
             current_slot,
             world_slots: Vec::new(),
             worlds_delete_armed: None,
@@ -1825,6 +1827,19 @@ impl Renderer {
 
     /// Apply wear to a tool in the selected slot; breaks the tool at zero durability.
     /// Returns true when the tool broke.
+    fn update_epochs(&mut self) {
+        let cur = crate::epochs::current(|k| self.world.has_achievement(k));
+        if cur > self.epoch {
+            self.epoch = cur;
+            let e = &crate::epochs::EPOCHS[cur as usize];
+            self.player.health = self.player.max_health;
+            self.player.hunger = 20.0;
+            self.toast = Some((format!("NEW EPOCH: {}", e.name), 3.0));
+            self.audio.play(Sfx::Craft, None);
+            self.audio.play(Sfx::UiOpen, None);
+        }
+    }
+
     fn ach(&mut self, key: &str) {
         if self.world.unlock_achievement(key) {
             if let Some(def) = crate::achievements::def(key) {
@@ -3696,6 +3711,7 @@ impl Renderer {
         if self.loading.is_none() {
             self.update_chunks();
         }
+        self.update_epochs();
         self.update_audio(dt);
         self.render();
         let limit = self.audio.settings().graphics_fps_limit();
@@ -6342,6 +6358,20 @@ impl Renderer {
                 .collect();
             if !fx.is_empty() {
                 self.hud.text(18.0 * u, uy, &fx.join("  "), 1.2 * u, rgba(0.72, 0.96, 0.88, 0.95));
+            }
+        }
+        // epoch indicator in the top-right corner
+        {
+            let cur = crate::epochs::current(|k| self.world.has_achievement(k));
+            let e = &crate::epochs::EPOCHS[cur as usize];
+            let line1 = format!("EPOCH: {}", e.name);
+            let w1 = Hud::text_width(&line1, 1.25 * u) - 1.25 * u;
+            self.hud.text(w - 18.0 * u - w1, 18.0 * u, &line1, 1.25 * u, rgba(1.0, 0.90, 0.55, 0.95));
+            if let Some((done, total, missing, next_name)) = crate::epochs::next_progress(cur, |k| self.world.has_achievement(k)) {
+                let goal = crate::achievements::def(missing).map(|a| a.name).unwrap_or(missing);
+                let line2 = format!("NEXT: {} {}/{} - {}", next_name, done, total, goal);
+                let w2 = Hud::text_width(&line2, 0.95 * u) - 0.95 * u;
+                self.hud.text(w - 18.0 * u - w2, 36.0 * u, &line2, 0.95 * u, rgba(0.86, 0.90, 0.96, 0.82));
             }
         }
 
