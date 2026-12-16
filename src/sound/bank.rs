@@ -365,55 +365,96 @@ fn mix_all(parts: &[(f32, Vec<f32>)], total: f32, peak: f32) -> Vec<f32> {
     finish(out, peak)
 }
 
+/// Softer animal call: triangle/sine body with a little filtered saw, slight random jitter,
+/// breathy noise and a mellow low-pass (avoids buzzy cartoon sweeps).
+#[allow(clippy::too_many_arguments)]
+fn animal_call(
+    f0: f32,
+    f1: f32,
+    dur: f32,
+    attack: f32,
+    decay: f32,
+    vib_hz: f32,
+    vib_amt: f32,
+    lp: f32,
+    breath: f32,
+    rng: &mut Rng,
+) -> (Vec<f32>, f32) {
+    let n = ((dur * SR as f32).ceil() as usize).max(1);
+    let mut phase = 0.0f32;
+    let mut jitter = 0.0f32;
+    let mut v = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = i as f32 / SR as f32;
+        let k = (t / dur).clamp(0.0, 1.0);
+        if i % 96 == 0 {
+            jitter = rng.range(-0.018, 0.018);
+        }
+        let mut f = f0 + (f1 - f0) * k;
+        if vib_amt != 0.0 {
+            f *= 1.0 + vib_amt * (TAU * vib_hz * t).sin();
+        }
+        f *= 1.0 + jitter;
+        phase += f / SR as f32;
+        let p = phase - phase.floor();
+        let tri = 1.0 - 4.0 * (p - 0.5).abs();
+        let body = tri * 0.5 + synth::sine(phase) * 0.4 + synth::saw(phase) * 0.06;
+        v.push(body * synth::env_ad(t, attack, decay));
+    }
+    if breath > 0.0 {
+        let mut nz = noise(dur, (lp * 0.8).max(220.0), 150.0, attack, decay.min(0.22), 0.45, rng);
+        for (i, s) in v.iter_mut().enumerate() {
+            if i < nz.len() {
+                *s += nz[i] * breath;
+            }
+        }
+    }
+    if lp > 0.0 {
+        synth::lowpass(&mut v, lp, SR);
+        synth::lowpass(&mut v, lp * 1.35, SR);
+    }
+    (v, dur)
+}
+
 fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
     // returns (samples, nominal duration)
     match kind {
-        MobKind::Pig => {
-            if text == "ambient" {
-                let a = sweep(185.0, 150.0, 0.32, Wave::Saw, 0.02, 0.16, 0.8, 28.0, 0.12);
-                let mut v = a;
-                synth::lowpass(&mut v, 900.0, SR);
-                (v, 0.32)
-            } else if text == "hurt" {
-                let mut v = sweep(260.0, 190.0, 0.22, Wave::Saw, 0.008, 0.1, 0.9, 35.0, 0.1);
-                synth::lowpass(&mut v, 1100.0, SR);
-                (v, 0.22)
-            } else {
-                let mut v = sweep(230.0, 110.0, 0.5, Wave::Saw, 0.01, 0.28, 0.9, 20.0, 0.15);
-                synth::lowpass(&mut v, 800.0, SR);
-                (v, 0.5)
+        MobKind::Pig => match text {
+            "ambient" => {
+                let (a, da) = animal_call(168.0, 132.0, 0.14, 0.014, 0.055, 12.0, 0.035, 760.0, 0.35, rng);
+                let (b, db) = animal_call(148.0, 116.0, 0.17, 0.016, 0.065, 9.0, 0.035, 700.0, 0.32, rng);
+                let total = da * 0.82 + db;
+                let out = mix_all(&[(0.0, a), (da * 0.82, b)], total, 0.55);
+                (out, total)
             }
-        }
+            "hurt" => animal_call(205.0, 148.0, 0.2, 0.008, 0.065, 15.0, 0.04, 900.0, 0.4, rng),
+            _ => animal_call(182.0, 92.0, 0.42, 0.012, 0.14, 8.0, 0.035, 780.0, 0.36, rng),
+        },
         MobKind::Sheep => {
-            let (f0, f1, dur, dec) = match text {
-                "ambient" => (235.0, 215.0, 0.5, 0.3),
-                "hurt" => (300.0, 260.0, 0.3, 0.14),
-                _ => (250.0, 150.0, 0.55, 0.3),
+            let (f0, f1, dur, attack, decay) = match text {
+                "ambient" => (215.0, 185.0, 0.52, 0.04, 0.22),
+                "hurt" => (265.0, 220.0, 0.28, 0.015, 0.1),
+                _ => (225.0, 130.0, 0.5, 0.025, 0.2),
             };
-            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.03, dec, 0.8, 7.0, 0.06);
-            synth::lowpass(&mut v, 1200.0, SR);
-            (v, dur)
+            animal_call(f0, f1, dur, attack, decay, 5.5, 0.05, 1050.0, 0.22, rng)
         }
         MobKind::Cow => {
-            let (f0, f1, dur, dec) = match text {
-                "ambient" => (135.0, 110.0, 0.65, 0.4),
-                "hurt" => (175.0, 140.0, 0.35, 0.16),
-                _ => (140.0, 85.0, 0.7, 0.35),
+            let (f0, f1, dur, attack, decay) = match text {
+                "ambient" => (118.0, 92.0, 0.68, 0.07, 0.28),
+                "hurt" => (152.0, 112.0, 0.34, 0.03, 0.12),
+                _ => (124.0, 68.0, 0.66, 0.04, 0.25),
             };
-            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.05, dec, 0.85, 3.5, 0.03);
-            synth::lowpass(&mut v, 520.0, SR);
-            (v, dur)
+            animal_call(f0, f1, dur, attack, decay, 2.6, 0.02, 460.0, 0.24, rng)
         }
         MobKind::Zombie => {
-            let (f0, f1, dur, dec) = match text {
-                "ambient" => (95.0, 80.0, 0.6, 0.32),
-                "hurt" => (125.0, 95.0, 0.32, 0.14),
-                _ => (105.0, 55.0, 0.7, 0.35),
+            let (f0, f1, dur, attack, decay) = match text {
+                "ambient" => (86.0, 68.0, 0.62, 0.06, 0.26),
+                "hurt" => (112.0, 82.0, 0.3, 0.03, 0.1),
+                _ => (98.0, 46.0, 0.68, 0.04, 0.26),
             };
-            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.04, dec, 0.85, 18.0, 0.08);
-            let nz = noise(dur, 900.0, 200.0, 0.04, dec, 0.4, rng);
-            synth::lowpass(&mut v, 650.0, SR);
-            for (i, n) in nz.iter().enumerate() {
+            let (mut v, dur) = animal_call(f0, f1, dur, attack, decay, 4.0, 0.02, 520.0, 0.65, rng);
+            let growl = noise(dur, 480.0, 110.0, attack, decay, 0.35, rng);
+            for (i, n) in growl.iter().enumerate() {
                 if i < v.len() {
                     v[i] += n;
                 }
@@ -421,106 +462,120 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
             (v, dur)
         }
         MobKind::Skeleton => {
-            let dur = if text == "ambient" { 0.45 } else { 0.3 };
+            let dur = if text == "ambient" { 0.42 } else { 0.28 };
             let mut parts: Vec<(f32, Vec<f32>)> = Vec::new();
-            let clicks = if text == "ambient" { 6 } else { 4 };
+            let clicks = if text == "ambient" { 5 } else { 3 };
             for c in 0..clicks {
-                let at = c as f32 * (dur / clicks as f32) * rng.range(0.7, 1.1);
-                let mut nz = noise(0.05, 5000.0, 1800.0, 0.001, 0.02, 0.9, rng);
-                synth::soft_limit(&mut nz, 0.8);
+                let at = c as f32 * (dur / clicks as f32) * rng.range(0.75, 1.1);
+                let mut nz = noise(0.05, 3000.0, 700.0, 0.0015, 0.018, 0.75, rng);
+                synth::soft_limit(&mut nz, 0.75);
                 parts.push((at, nz));
             }
-            let out = mix_all(&parts, dur, 0.8);
+            // hollow bone resonance
+            let res = sweep(190.0, 155.0, 0.16, Wave::Sine, 0.01, 0.06, 0.25, 0.0, 0.0);
+            parts.push((0.01, res));
+            let out = mix_all(&parts, dur, 0.55);
             (out, dur)
         }
         MobKind::Spider => {
             let (dur, amp) = match text {
-                "ambient" => (0.4, 0.5),
-                "hurt" => (0.25, 0.8),
-                _ => (0.5, 0.7),
+                "ambient" => (0.36, 0.42),
+                "hurt" => (0.24, 0.65),
+                _ => (0.44, 0.55),
             };
-            let mut v = noise(dur, 6000.0, 1700.0, 0.02, dur * 0.45, amp, rng);
-            synth::soft_limit(&mut v, 0.8);
+            let mut v = noise(dur, 4600.0, 1400.0, 0.025, dur * 0.45, amp, rng);
+            synth::soft_limit(&mut v, 0.62);
             (v, dur)
         }
         MobKind::Creeper => {
             let (dur, amp, dec) = match text {
-                "ambient" => (0.35, 0.4, 0.18),
-                "hurt" => (0.28, 0.7, 0.12),
-                _ => (0.45, 0.6, 0.22),
+                "ambient" => (0.34, 0.34, 0.16),
+                "hurt" => (0.26, 0.55, 0.11),
+                _ => (0.42, 0.48, 0.2),
             };
-            let mut v = noise(dur, 7000.0, 2000.0, 0.02, dec, amp, rng);
-            synth::soft_limit(&mut v, 0.8);
+            let mut v = noise(dur, 5200.0, 1500.0, 0.02, dec, amp, rng);
+            synth::soft_limit(&mut v, 0.62);
             (v, dur)
         }
         MobKind::Bat => {
             let mut parts = Vec::new();
             let count = if text == "ambient" { 3 } else { 2 };
             for c in 0..count {
-                let f = rng.range(3000.0, 3800.0);
-                let s = sweep(f, f * 0.72, 0.05, Wave::Sine, 0.003, 0.02, 0.8, 0.0, 0.0);
-                parts.push((c as f32 * 0.085, s));
+                let f = rng.range(2300.0, 2900.0);
+                let mut s = sweep(f, f * 0.78, 0.045, Wave::Sine, 0.004, 0.018, 0.55, 0.0, 0.0);
+                let mut nz = noise(0.03, 5000.0, 1500.0, 0.001, 0.012, 0.25, rng);
+                synth::soft_limit(&mut nz, 0.4);
+                for (i, n) in nz.iter().enumerate() {
+                    if i < s.len() {
+                        s[i] += n;
+                    }
+                }
+                parts.push((c as f32 * 0.09, s));
             }
-            let out = mix_all(&parts, count as f32 * 0.085 + 0.06, 0.8);
-            (out, count as f32 * 0.085 + 0.06)
+            let total = count as f32 * 0.09 + 0.06;
+            let out = mix_all(&parts, total, 0.5);
+            (out, total)
         }
         MobKind::Piglin => {
-            let (f0, f1, dur, dec) = match text {
-                "ambient" => (165.0, 140.0, 0.34, 0.17),
-                "hurt" => (215.0, 170.0, 0.22, 0.1),
-                _ => (175.0, 90.0, 0.45, 0.24),
+            let (f0, f1, dur, attack, decay) = match text {
+                "ambient" => (126.0, 102.0, 0.32, 0.025, 0.14),
+                "hurt" => (162.0, 124.0, 0.22, 0.012, 0.08),
+                _ => (132.0, 70.0, 0.42, 0.02, 0.16),
             };
-            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.02, dec, 0.85, 18.0, 0.1);
-            synth::lowpass(&mut v, 950.0, SR);
-            (v, dur)
+            animal_call(f0, f1, dur, attack, decay, 6.0, 0.03, 620.0, 0.42, rng)
         }
         MobKind::WitherSkeleton => {
-            let dur = if text == "ambient" { 0.4 } else { 0.28 };
+            let dur = if text == "ambient" { 0.38 } else { 0.26 };
             let mut parts: Vec<(f32, Vec<f32>)> = Vec::new();
-            for c in 0..4 {
-                let at = c as f32 * (dur / 4.0) * rng.range(0.8, 1.1);
-                let mut nz = noise(0.05, 3800.0, 1200.0, 0.001, 0.02, 0.8, rng);
-                synth::soft_limit(&mut nz, 0.75);
+            for c in 0..3 {
+                let at = c as f32 * (dur / 3.0) * rng.range(0.8, 1.1);
+                let mut nz = noise(0.055, 2200.0, 650.0, 0.002, 0.02, 0.7, rng);
+                synth::soft_limit(&mut nz, 0.68);
                 parts.push((at, nz));
             }
-            let out = mix_all(&parts, dur, 0.78);
+            let air = noise(dur, 700.0, 160.0, 0.04, dur * 0.4, 0.35, rng);
+            parts.push((0.0, air));
+            let out = mix_all(&parts, dur, 0.56);
             (out, dur)
         }
         MobKind::Wolf => {
-            let (f0, f1, dur, dec) = match text {
-                "ambient" => (460.0, 360.0, 0.2, 0.1),
-                "hurt" => (560.0, 440.0, 0.16, 0.08),
-                _ => (520.0, 260.0, 0.34, 0.16),
+            let (f0, f1, dur, attack, decay) = match text {
+                "ambient" => (255.0, 180.0, 0.16, 0.008, 0.055),
+                "hurt" => (310.0, 230.0, 0.15, 0.006, 0.05),
+                _ => (270.0, 120.0, 0.32, 0.01, 0.13),
             };
-            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.008, dec, 0.8, 24.0, 0.06);
-            synth::lowpass(&mut v, 1600.0, SR);
-            (v, dur)
-        }
-        MobKind::IronGolem => {
-            let (f0, f1, dur, dec) = match text {
-                "ambient" => (92.0, 68.0, 0.7, 0.36),
-                "hurt" => (130.0, 96.0, 0.36, 0.16),
-                _ => (100.0, 52.0, 0.8, 0.4),
-            };
-            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.03, dec, 0.85, 4.0, 0.03);
-            let nz = noise(dur, 700.0, 180.0, 0.03, dec, 0.35, rng);
-            for (i, n) in nz.iter().enumerate() {
+            let (mut v, dur) = animal_call(f0, f1, dur, attack, decay, 10.0, 0.035, 880.0, 0.48, rng);
+            // short breath burst on top of the bark
+            let bark = noise(0.07, 1200.0, 220.0, 0.004, 0.025, 0.45, rng);
+            for (i, n) in bark.iter().enumerate() {
                 if i < v.len() {
                     v[i] += n;
                 }
             }
-            synth::lowpass(&mut v, 520.0, SR);
+            (v, dur)
+        }
+        MobKind::IronGolem => {
+            let (f0, f1, dur, attack, decay) = match text {
+                "ambient" => (76.0, 56.0, 0.72, 0.06, 0.3),
+                "hurt" => (108.0, 78.0, 0.34, 0.03, 0.13),
+                _ => (84.0, 42.0, 0.75, 0.04, 0.3),
+            };
+            let (mut v, dur) = animal_call(f0, f1, dur, attack, decay, 1.6, 0.012, 400.0, 0.55, rng);
+            let scrape = noise(dur, 700.0, 180.0, 0.05, decay, 0.3, rng);
+            for (i, n) in scrape.iter().enumerate() {
+                if i < v.len() {
+                    v[i] += n;
+                }
+            }
             (v, dur)
         }
         MobKind::Horse => {
-            let (f0, f1, dur, dec) = match text {
-                "ambient" => (520.0, 340.0, 0.5, 0.24),
-                "hurt" => (640.0, 480.0, 0.28, 0.12),
-                _ => (560.0, 300.0, 0.55, 0.26),
+            let (f0, f1, dur, attack, decay) = match text {
+                "ambient" => (300.0, 220.0, 0.46, 0.03, 0.2),
+                "hurt" => (380.0, 290.0, 0.26, 0.015, 0.1),
+                _ => (320.0, 160.0, 0.5, 0.025, 0.22),
             };
-            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.02, dec, 0.8, 11.0, 0.09);
-            synth::lowpass(&mut v, 1900.0, SR);
-            (v, dur)
+            animal_call(f0, f1, dur, attack, decay, 8.0, 0.055, 1100.0, 0.3, rng)
         }
     }
 }
@@ -563,40 +618,54 @@ fn render_sfx(ev: Sfx) -> Clip {
         Sfx::Footstep(id) => render_block(id, BlockAction::Footstep),
         Sfx::MiningHit(id) => render_block(id, BlockAction::MiningHit),
         Sfx::PlayerHurt => {
-            let thud = sweep(130.0, 75.0, 0.22, Wave::Sine, 0.004, 0.09, 0.9, 0.0, 0.0);
-            let voice = sweep(210.0, 150.0, 0.18, Wave::Saw, 0.006, 0.07, 0.45, 0.0, 0.0);
-            let nz = noise(0.16, 1200.0, 150.0, 0.002, 0.05, 0.5, &mut rng);
-            mix_all(&[(0.0, thud), (0.01, voice), (0.0, nz)], 0.28, 0.8)
+            let thud = sweep(108.0, 60.0, 0.2, Wave::Sine, 0.004, 0.08, 0.9, 0.0, 0.0);
+            let mut voice = sweep(145.0, 108.0, 0.16, Wave::Saw, 0.012, 0.055, 0.3, 0.0, 0.0);
+            synth::lowpass(&mut voice, 620.0, SR);
+            let nz = noise(0.18, 850.0, 130.0, 0.012, 0.06, 0.55, &mut rng);
+            mix_all(&[(0.0, thud), (0.012, voice), (0.0, nz)], 0.26, 0.68)
         }
         Sfx::PlayerDeath => {
-            let slide = sweep(330.0, 55.0, 0.7, Wave::Saw, 0.01, 0.4, 0.8, 0.0, 0.0);
-            let mut slide = slide;
-            synth::lowpass(&mut slide, 900.0, SR);
-            let thud = sweep(95.0, 50.0, 0.35, Wave::Sine, 0.005, 0.15, 0.9, 0.0, 0.0);
-            mix_all(&[(0.0, slide), (0.35, thud)], 0.8, 0.82)
+            let mut voice = sweep(132.0, 68.0, 0.55, Wave::Saw, 0.025, 0.2, 0.32, 0.0, 0.0);
+            synth::lowpass(&mut voice, 520.0, SR);
+            let breath = noise(0.62, 650.0, 100.0, 0.03, 0.24, 0.5, &mut rng);
+            let thud = sweep(88.0, 46.0, 0.38, Wave::Sine, 0.005, 0.15, 0.9, 0.0, 0.0);
+            mix_all(&[(0.0, voice), (0.04, breath), (0.36, thud)], 0.82, 0.72)
         }
         Sfx::Eat => {
             let mut parts = Vec::new();
-            for c in 0..3 {
-                let nz = noise(0.06, 1900.0, 300.0, 0.002, 0.025, 0.9, &mut rng);
-                parts.push((c as f32 * 0.075, nz));
+            for c in 0..4 {
+                let nz = noise(0.055, 1500.0, 260.0, 0.004, 0.02, 0.75, &mut rng);
+                parts.push((c as f32 * 0.065 + rng.range(0.0, 0.012), nz));
             }
-            mix_all(&parts, 0.28, 0.78)
+            let mut crunch = noise(0.22, 480.0, 0.0, 0.01, 0.09, 0.35, &mut rng);
+            synth::lowpass(&mut crunch, 500.0, SR);
+            parts.push((0.0, crunch));
+            mix_all(&parts, 0.3, 0.6)
         }
         Sfx::CraftFail => {
-            let mut v = tone(128.0, 0.2, Wave::Square, 0.005, 0.09, 0.7);
-            synth::lowpass(&mut v, 700.0, SR);
-            finish(v, 0.7)
+            let mut parts = Vec::new();
+            for k in 0..2 {
+                let mut knock = noise(0.09, 380.0, 70.0, 0.003, 0.035, 0.8, &mut rng);
+                synth::lowpass(&mut knock, 420.0, SR);
+                let thud = sweep(95.0, 68.0, 0.09, Wave::Sine, 0.003, 0.035, 0.75, 0.0, 0.0);
+                parts.push((k as f32 * 0.11, knock));
+                parts.push((k as f32 * 0.11, thud));
+            }
+            mix_all(&parts, 0.22, 0.55)
         }
         Sfx::Pickup => {
-            let a = tone(660.0, 0.07, Wave::Sine, 0.004, 0.04, 0.8);
-            let b = tone(990.0, 0.09, Wave::Sine, 0.004, 0.05, 0.8);
-            mix_all(&[(0.0, a), (0.055, b)], 0.16, 0.75)
+            let mut nz = noise(0.06, 1700.0, 380.0, 0.002, 0.02, 0.75, &mut rng);
+            synth::lowpass(&mut nz, 1900.0, SR);
+            let thump = sweep(190.0, 150.0, 0.06, Wave::Sine, 0.004, 0.025, 0.65, 0.0, 0.0);
+            mix_all(&[(0.0, nz), (0.0, thump)], 0.09, 0.5)
         }
         Sfx::ToolBreak => {
-            let snap = noise(0.12, 9000.0, 1800.0, 0.001, 0.03, 0.9, &mut rng);
-            let ring = tone(1750.0, 0.2, Wave::Sine, 0.001, 0.06, 0.6);
-            mix_all(&[(0.0, snap), (0.0, ring)], 0.24, 0.8)
+            let mut snap = noise(0.11, 6000.0, 1100.0, 0.001, 0.025, 0.85, &mut rng);
+            synth::lowpass(&mut snap, 6500.0, SR);
+            let mut crunch = noise(0.16, 900.0, 150.0, 0.004, 0.06, 0.6, &mut rng);
+            synth::lowpass(&mut crunch, 1200.0, SR);
+            let thud = sweep(125.0, 80.0, 0.14, Wave::Sine, 0.003, 0.05, 0.65, 0.0, 0.0);
+            mix_all(&[(0.0, snap), (0.01, crunch), (0.0, thud)], 0.22, 0.68)
         }
         Sfx::Splash => {
             let a = noise(0.45, 1900.0, 120.0, 0.004, 0.16, 0.9, &mut rng);
@@ -604,12 +673,12 @@ fn render_sfx(ev: Sfx) -> Clip {
             mix_all(&[(0.0, a), (0.05, b)], 0.5, 0.8)
         }
         Sfx::Swim => {
-            let mut v = noise(0.32, 1300.0, 220.0, 0.04, 0.13, 0.7, &mut rng);
+            let mut v = noise(0.3, 1100.0, 190.0, 0.05, 0.12, 0.55, &mut rng);
             for (i, s) in v.iter_mut().enumerate() {
                 let t = i as f32 / SR as f32;
-                *s *= 0.7 + 0.3 * (TAU * 6.0 * t).sin();
+                *s *= 0.75 + 0.25 * (TAU * 6.0 * t).sin();
             }
-            finish(v, 0.6)
+            finish(v, 0.46)
         }
         Sfx::Land => {
             let thud = sweep(82.0, 52.0, 0.16, Wave::Sine, 0.003, 0.06, 0.9, 0.0, 0.0);
@@ -617,66 +686,75 @@ fn render_sfx(ev: Sfx) -> Clip {
             mix_all(&[(0.0, thud), (0.0, nz)], 0.2, 0.8)
         }
         Sfx::UiClick => {
-            let click = tone(1150.0, 0.05, Wave::Sine, 0.001, 0.018, 0.8);
-            let tick = noise(0.03, 7000.0, 1500.0, 0.001, 0.01, 0.5, &mut rng);
-            mix_all(&[(0.0, click), (0.0, tick)], 0.07, 0.6)
+            let tick = noise(0.032, 2600.0, 600.0, 0.001, 0.011, 0.85, &mut rng);
+            let thump = tone(250.0, 0.035, Wave::Sine, 0.001, 0.012, 0.45);
+            mix_all(&[(0.0, tick), (0.0, thump)], 0.05, 0.42)
         }
         Sfx::UiOpen => {
-            let a = tone(520.0, 0.08, Wave::Sine, 0.004, 0.05, 0.7);
-            let b = tone(780.0, 0.1, Wave::Sine, 0.004, 0.055, 0.7);
-            mix_all(&[(0.0, a), (0.07, b)], 0.2, 0.62)
+            let mut whoosh = noise(0.2, 1500.0, 260.0, 0.04, 0.08, 0.55, &mut rng);
+            synth::lowpass(&mut whoosh, 1800.0, SR);
+            let wood = sweep(185.0, 145.0, 0.1, Wave::Sine, 0.004, 0.04, 0.65, 0.0, 0.0);
+            mix_all(&[(0.0, whoosh), (0.01, wood)], 0.24, 0.5)
         }
         Sfx::UiClose => {
-            let a = tone(780.0, 0.08, Wave::Sine, 0.004, 0.05, 0.7);
-            let b = tone(520.0, 0.1, Wave::Sine, 0.004, 0.055, 0.7);
-            mix_all(&[(0.0, a), (0.07, b)], 0.2, 0.62)
+            let mut whoosh = noise(0.16, 1100.0, 200.0, 0.03, 0.07, 0.5, &mut rng);
+            synth::lowpass(&mut whoosh, 1300.0, SR);
+            let wood = sweep(160.0, 120.0, 0.09, Wave::Sine, 0.004, 0.035, 0.6, 0.0, 0.0);
+            mix_all(&[(0.0, whoosh), (0.0, wood)], 0.19, 0.46)
         }
         Sfx::Craft => {
-            let a = tone(659.0, 0.12, Wave::Sine, 0.003, 0.06, 0.7);
-            let b = tone(880.0, 0.12, Wave::Sine, 0.003, 0.06, 0.7);
-            let c = tone(1108.0, 0.18, Wave::Sine, 0.003, 0.09, 0.7);
-            mix_all(&[(0.0, a), (0.08, b), (0.16, c)], 0.38, 0.72)
+            let mut parts = Vec::new();
+            for k in 0..3 {
+                let mut tap = noise(0.055, 1400.0, 300.0, 0.002, 0.02, 0.8, &mut rng);
+                synth::lowpass(&mut tap, 1700.0, SR);
+                let knock = sweep(210.0 - k as f32 * 18.0, 170.0 - k as f32 * 12.0, 0.07, Wave::Sine, 0.003, 0.03, 0.6, 0.0, 0.0);
+                let at = k as f32 * 0.085 + rng.range(0.0, 0.01);
+                parts.push((at, tap));
+                parts.push((at, knock));
+            }
+            mix_all(&parts, 0.3, 0.55)
         }
         Sfx::OpenStation(id) => {
             let base = render_block(id, BlockAction::Place);
-            let creak = sweep(180.0, 270.0, 0.22, Wave::Saw, 0.03, 0.12, 0.4, 0.0, 0.0);
-            let mut creak = creak;
-            synth::lowpass(&mut creak, 900.0, SR);
+            let mut creak = noise(0.22, 1250.0, 220.0, 0.05, 0.09, 0.5, &mut rng);
+            synth::lowpass(&mut creak, 1500.0, SR);
             let mut out = vec![0.0f32; base.len().max(creak.len() + 900).max(1)];
             for (i, &s) in base.iter().enumerate() {
                 if i < out.len() {
-                    out[i] += s * 0.7;
+                    out[i] += s * 0.65;
                 }
             }
-            add_at(&mut out, 441, &creak, 0.5);
-            finish(out, 0.78)
+            add_at(&mut out, 441, &creak, 0.45);
+            finish(out, 0.64)
         }
         Sfx::FurnaceDone => {
-            let a = tone(1318.0, 0.4, Wave::Sine, 0.003, 0.16, 0.75);
-            let b = tone(2637.0, 0.3, Wave::Sine, 0.003, 0.1, 0.3);
-            mix_all(&[(0.0, a), (0.0, b)], 0.45, 0.72)
+            // soft steam puff with a quiet metal tink
+            let puff = noise(0.36, 3600.0, 650.0, 0.05, 0.12, 0.5, &mut rng);
+            let tink = tone(880.0, 0.26, Wave::Sine, 0.003, 0.1, 0.42);
+            let overtone = tone(1320.0, 0.18, Wave::Sine, 0.003, 0.07, 0.16);
+            mix_all(&[(0.0, puff), (0.02, tink), (0.02, overtone)], 0.4, 0.5)
         }
         Sfx::MobAmbient(k) => {
             let (mut v, dur) = mob_voice(k, "ambient", &mut rng);
             if k == MobKind::Creeper {
-                v = noise(dur, 6000.0, 1900.0, 0.02, dur * 0.5, 0.45, &mut rng);
+                v = noise(dur, 5200.0, 1500.0, 0.02, dur * 0.5, 0.4, &mut rng);
             }
-            finish(v, 0.72)
+            finish(v, 0.55)
         }
         Sfx::MobHurt(k) => {
             let (mut v, dur) = mob_voice(k, "hurt", &mut rng);
             if k == MobKind::Creeper {
-                v = noise(dur, 7000.0, 2200.0, 0.01, dur * 0.45, 0.65, &mut rng);
+                v = noise(dur, 5600.0, 1700.0, 0.01, dur * 0.45, 0.55, &mut rng);
             }
             let _ = dur;
-            finish(v, 0.8)
+            finish(v, 0.62)
         }
         Sfx::MobDeath(k) => {
             let (mut v, _dur) = mob_voice(k, "death", &mut rng);
             if k == MobKind::Creeper {
-                v = noise(0.4, 5000.0, 1500.0, 0.01, 0.18, 0.6, &mut rng);
+                v = noise(0.4, 4400.0, 1200.0, 0.01, 0.18, 0.52, &mut rng);
             }
-            finish(v, 0.8)
+            finish(v, 0.62)
         }
         Sfx::Thunder => {
             // distant lightning: sharp crack followed by a long rolling rumble
@@ -706,28 +784,27 @@ fn render_sfx(ev: Sfx) -> Clip {
             mix_all(&[(0.0, hiss), (0.0, rumble)], 0.62, 0.72)
         }
         Sfx::VillagerAmbient => {
-            // soft "hmm": low voiced hum with gentle vibrato, muffled like the other mob voices
-            let mut v = sweep(138.0, 122.0, 0.42, Wave::Saw, 0.03, 0.2, 0.8, 5.0, 0.04);
-            synth::lowpass(&mut v, 900.0, SR);
-            finish(v, 0.7)
+            // soft murmured "hmm"
+            let (v, _) = animal_call(122.0, 108.0, 0.36, 0.05, 0.16, 4.5, 0.02, 680.0, 0.18, &mut rng);
+            finish(v, 0.5)
         }
         Sfx::VillagerHurt => {
-            let mut v = sweep(195.0, 140.0, 0.26, Wave::Saw, 0.008, 0.11, 0.9, 0.0, 0.0);
-            synth::lowpass(&mut v, 1100.0, SR);
-            finish(v, 0.78)
+            let (v, _) = animal_call(162.0, 112.0, 0.22, 0.012, 0.085, 0.0, 0.0, 780.0, 0.28, &mut rng);
+            finish(v, 0.56)
         }
         Sfx::VillagerDeath => {
-            let mut v = sweep(175.0, 78.0, 0.58, Wave::Saw, 0.01, 0.28, 0.9, 0.0, 0.0);
-            synth::lowpass(&mut v, 900.0, SR);
-            let thud = sweep(95.0, 55.0, 0.3, Wave::Sine, 0.004, 0.13, 0.8, 0.0, 0.0);
-            mix_all(&[(0.0, v), (0.32, thud)], 0.68, 0.8)
+            let (v, dur) = animal_call(150.0, 70.0, 0.5, 0.02, 0.2, 0.0, 0.0, 680.0, 0.22, &mut rng);
+            let thud = sweep(88.0, 52.0, 0.3, Wave::Sine, 0.004, 0.13, 0.75, 0.0, 0.0);
+            mix_all(&[(0.0, v), (dur * 0.6, thud)], 0.68, 0.58)
         }
         Sfx::BowShoot => {
-            let twang = sweep(220.0, 140.0, 0.2, Wave::Saw, 0.002, 0.07, 0.75, 0.0, 0.0);
-            let mut twang = twang;
-            synth::lowpass(&mut twang, 1400.0, SR);
-            let air = noise(0.16, 5000.0, 1400.0, 0.01, 0.05, 0.5, &mut rng);
-            mix_all(&[(0.0, twang), (0.02, air)], 0.24, 0.75)
+            let mut twang = sweep(195.0, 138.0, 0.18, Wave::Sine, 0.002, 0.06, 0.85, 0.0, 0.0);
+            let mut lower = sweep(96.0, 72.0, 0.16, Wave::Sine, 0.004, 0.06, 0.5, 0.0, 0.0);
+            synth::lowpass(&mut twang, 900.0, SR);
+            synth::lowpass(&mut lower, 500.0, SR);
+            let mut air = noise(0.16, 3600.0, 900.0, 0.015, 0.05, 0.45, &mut rng);
+            synth::lowpass(&mut air, 4200.0, SR);
+            mix_all(&[(0.0, twang), (0.0, lower), (0.02, air)], 0.22, 0.6)
         }
         Sfx::ArrowHit => {
             let thock = noise(0.12, 1400.0, 150.0, 0.002, 0.035, 0.9, &mut rng);
@@ -917,48 +994,47 @@ fn fill_music(raw: &mut [f32], loop_secs: f32, kind: LoopKind) {
         for c in 0..2 {
             let mut rng = Rng::new(0x6006 + c as u64 * 41);
             let mut air: Vec<f32> = (0..frames).map(|_| rng.range(-1.0, 1.0)).collect();
-            synth::lowpass(&mut air, 160.0, SR);
-            synth::lowpass(&mut air, 200.0, SR);
+            synth::lowpass(&mut air, 150.0, SR);
+            synth::lowpass(&mut air, 190.0, SR);
             for i in 0..frames {
                 let t = i as f32 / SR as f32;
                 let w = TAU * t / loop_secs;
                 let d1 = synth::sine(55.0 * t + c as f32 * 0.15) * 0.5;
-                let d2 = synth::sine(82.4 * t + 0.4) * 0.3;
-                let d3 = synth::sine(110.0 * t + c as f32 * 0.25) * 0.16;
-                let swell = 0.55 + 0.25 * (w * 1.0 + c as f32 * 0.4).sin() + 0.12 * (w * 2.0).sin();
-                raw[i * 2 + c] += (d1 + d2 + d3) * 0.42 * swell + air[i] * 2.2 * swell;
+                let d2 = synth::sine(82.4 * t + 0.4) * 0.28;
+                let d3 = synth::sine(110.0 * t + c as f32 * 0.25) * 0.12;
+                let swell = 0.55 + 0.22 * (w * 1.0 + c as f32 * 0.4).sin() + 0.1 * (w * 2.0).sin();
+                raw[i * 2 + c] += (d1 + d2 + d3) * 0.34 * swell + air[i] * 2.0 * swell;
             }
         }
         return;
     }
     let night = kind == LoopKind::MusicNight;
-    // chord progressions (4 chords over the loop)
     let chords: [[f32; 4]; 4] = if night {
         [
-            [110.00, 130.81, 164.81, 220.00], // Am
-            [87.31, 110.00, 130.81, 174.61],  // F
-            [130.81, 164.81, 196.00, 261.63], // C
-            [82.41, 98.00, 123.47, 164.81],   // Em
+            [110.00, 130.81, 164.81, 196.00], // Am9 (open)
+            [87.31, 110.00, 130.81, 164.81],  // Fmaj7
+            [130.81, 155.56, 196.00, 220.00], // Cmaj7-ish
+            [82.41, 123.47, 146.83, 196.00],  // Em7
         ]
     } else {
         [
-            [130.81, 164.81, 196.00, 261.63], // C
-            [110.00, 130.81, 164.81, 220.00], // Am
-            [87.31, 110.00, 130.81, 174.61],  // F
-            [98.00, 123.47, 146.83, 196.00],  // G
+            [130.81, 164.81, 196.00, 246.94], // Cmaj7
+            [110.00, 130.81, 164.81, 196.00], // Am7
+            [87.31, 130.81, 164.81, 220.00],  // Fmaj7
+            [98.00, 146.83, 164.81, 246.94],  // G6
         ]
     };
     let chord_len = loop_secs / 4.0;
+    let amp = if night { 0.15 } else { 0.13 };
     for c in 0..2 {
-        let detune = if c == 0 { 0.997 } else { 1.003 };
+        let detune = if c == 0 { 0.9975 } else { 1.0025 };
         for (ci, chord) in chords.iter().enumerate() {
             let start = (ci as f32 * chord_len * SR as f32) as usize;
-            let dur = chord_len * 1.25; // overlap for smoothness
+            let dur = chord_len * 1.35; // long overlap for a soft pad
             let n = (dur * SR as f32) as usize;
             for (ni, &hz) in chord.iter().enumerate() {
                 let f = hz * detune;
-                let amp = if night { 0.28 } else { 0.24 } * if ni == 0 { 1.0 } else { 0.75 };
-                let attack = if night { 0.9 } else { 0.55 };
+                let note_amp = amp * if ni == 0 { 1.0 } else { 0.72 };
                 for i in 0..n {
                     let idx = start + i;
                     if idx >= frames {
@@ -966,71 +1042,53 @@ fn fill_music(raw: &mut [f32], loop_secs: f32, kind: LoopKind) {
                     }
                     let t = i as f32 / SR as f32;
                     let k = t / dur;
-                    // smooth swell: attack ramp then release
-                    let env = if k < 0.35 { (k / 0.35).powi(2) * (3.0 - 2.0 * (k / 0.35)) } else if k < 0.7 { 1.0 } else { let r = (k - 0.7) / 0.3; 1.0 - r * r * (3.0 - 2.0 * r) };
-                    let _ = attack;
-                    let vib = 1.0 + 0.0025 * (TAU * 0.3 * t + ni as f32).sin();
-                    let ph = f * vib * t;
-                    let body = synth::sine(ph) * 0.62 + synth::saw(ph) * 0.22 + synth::sine(ph * 2.0) * 0.10;
-                    let w = body * env * amp;
-                    raw[idx * 2 + c] += w;
-                }
-            }
-            // soft lowpass character via averaged neighbour smoothing done after? keep body warm by using fewer highs
-        }
-        // arpeggio / bells
-        if !night {
-            let scale = [523.25f32, 587.33, 659.25, 783.99, 880.00, 1046.50, 880.00, 783.99, 659.25, 587.33];
-            let step = 0.625f32;
-            let steps = (loop_secs / step) as usize;
-            for s in 0..steps {
-                if s % 2 == 1 && (s / 2) % 3 == 2 {
-                    continue;
-                }
-                let hz = scale[s % scale.len()] * detune;
-                let pan = if s % 2 == 0 { -0.3 } else { 0.3 };
-                let at = s as f32 * step + 0.02;
-                let start = (at * SR as f32) as usize;
-                let n = (0.5 * SR as f32) as usize;
-                for i in 0..n {
-                    let idx = start + i;
-                    if idx >= frames {
-                        break;
-                    }
-                    let t = i as f32 / SR as f32;
-                    let env = synth::env_ad(t, 0.008, 0.16);
-                    let v = synth::sine(hz * t) * env * 0.085;
-                    let gain = if c == 0 {
-                        if pan <= 0.0 { 1.0 } else { 0.35 }
+                    let env = if k < 0.4 {
+                        let q = k / 0.4;
+                        q * q * (3.0 - 2.0 * q)
+                    } else if k < 0.72 {
+                        1.0
                     } else {
-                        if pan > 0.0 { 1.0 } else { 0.35 }
+                        let r = ((k - 0.72) / 0.28).clamp(0.0, 1.0);
+                        1.0 - r * r * (3.0 - 2.0 * r)
                     };
-                    raw[idx * 2 + c] += v * gain;
+                    let drift = 1.0 + 0.0018 * (TAU * 0.17 * t + ni as f32 * 1.3).sin();
+                    let ph = f * drift * t + ni as f32 * 0.37;
+                    // warm rounded tone: fundamental + soft 2nd/3rd partials, no buzzy saw
+                    let body = synth::sine(ph) * 0.62 + synth::sine(ph * 2.0) * 0.22 + synth::sine(ph * 3.0) * 0.07;
+                    raw[idx * 2 + c] += body * env * note_amp;
                 }
             }
-        } else {
-            // sparse bells
-            let bells = [440.0f32, 523.25, 392.0, 329.63, 440.0, 587.33, 392.0, 261.63];
-            let step = 1.25f32;
-            let steps = (loop_secs / step) as usize;
-            for s in 0..steps {
-                if s % 3 == 2 {
-                    continue;
-                }
-                let hz = bells[s % bells.len()] * detune;
-                let at = s as f32 * step + 0.1;
+        }
+        // airy bed
+        let mut rng = Rng::new(0x9a11 + c as u64 * 43);
+        let mut air: Vec<f32> = (0..frames).map(|_| rng.range(-1.0, 1.0)).collect();
+        synth::lowpass(&mut air, 620.0, SR);
+        synth::lowpass(&mut air, 900.0, SR);
+        synth::highpass(&mut air, 90.0, SR);
+        for i in 0..frames {
+            let t = i as f32 / SR as f32;
+            let w = TAU * t / loop_secs;
+            let swell = 0.7 + 0.18 * (w * 1.0 + c as f32 * 0.5).sin() + 0.08 * (w * 2.0 + 0.6).sin();
+            raw[i * 2 + c] += air[i] * 0.16 * swell;
+        }
+        // a few far-away soft chimes for night/menu colour
+        if night || kind == LoopKind::MusicMenu {
+            let notes = if night { [329.63f32, 440.0, 392.0, 293.66] } else { [392.0f32, 523.25, 493.88, 440.0] };
+            let step = loop_secs / notes.len() as f32;
+            for (ni, &hz) in notes.iter().enumerate() {
+                let at = ni as f32 * step + step * 0.4;
                 let start = (at * SR as f32) as usize;
-                let n = (0.9 * SR as f32) as usize;
+                let n = (1.8 * SR as f32) as usize;
                 for i in 0..n {
                     let idx = start + i;
                     if idx >= frames {
                         break;
                     }
                     let t = i as f32 / SR as f32;
-                    let env = synth::env_ad(t, 0.004, 0.3);
-                    let v = (synth::sine(hz * t) + 0.25 * synth::sine(hz * 2.0 * t)) * env * 0.07;
-                    let (gl, gr) = if c == 0 { (1.0, 0.5) } else { (0.5, 1.0) };
-                    raw[idx * 2 + c] += v * if c == 0 { gl } else { gr };
+                    let env = synth::env_ad(t, 0.06, 0.55);
+                    let v = (synth::sine(hz * detune * t) * 0.7 + synth::sine(hz * detune * 2.0 * t) * 0.15) * env * 0.035;
+                    let pan_gain = if c == 0 { if ni % 2 == 0 { 1.0 } else { 0.35 } } else if ni % 2 == 0 { 0.35 } else { 1.0 };
+                    raw[idx * 2 + c] += v * pan_gain;
                 }
             }
         }

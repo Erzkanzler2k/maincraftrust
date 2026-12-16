@@ -279,7 +279,14 @@ impl Player {
             self.on_ground = false;
         } else if self.in_water {
             if input.jump {
-                self.vel.y += (4.2 - self.vel.y) * (1.0 - (-8.0 * dt).exp());
+                if self.head_in_water {
+                    // swim up toward the surface
+                    self.vel.y += (4.4 - self.vel.y) * (1.0 - (-9.0 * dt).exp());
+                } else {
+                    // head above the surface with the body still in water: a strong leap so a
+                    // one-block shoreline ledge can be climbed
+                    self.vel.y = 11.5;
+                }
             } else {
                 self.vel.y -= 8.0 * dt;
                 if self.vel.y < -3.2 {
@@ -657,6 +664,42 @@ mod tests {
         }
         assert!(p.pos.y < py as f32 - 3.0, "walking player should have fallen below the platform, y={}", p.pos.y);
         assert!(p.pos.z < -1.0, "walking player should have left the platform, z={}", p.pos.z);
+    }
+
+    #[test]
+    fn can_swim_up_and_climb_out_onto_one_block_shore() {
+        let (mut w, py) = flat_arena();
+        // pool x 2..=5, z 2..=5: water from py-3..=py over a stone bed at py-4
+        for z in 2..=5 {
+            for x in 2..=5 {
+                w.set_block(x, py, z, block::AIR);
+                for y in (py - 4)..py {
+                    w.set_block(x, y, z, if y == py - 4 { STONE } else { block::WATER });
+                }
+            }
+        }
+        // shore one block higher than the water surface (top at py+2)
+        for z in 2..=6 {
+            for x in 6..=11 {
+                w.set_block(x, py + 1, z, STONE);
+            }
+        }
+        let mut p = Player::new(Vec3::new(3.5, py as f32 - 2.0, 3.5));
+        p.yaw = -std::f32::consts::FRAC_PI_2; // face +X toward the shore
+        let input = Input { forward: true, jump: true, ..Default::default() };
+        let mut climbed = false;
+        for _ in 0..900 {
+            p.update(1.0 / 60.0, &w, input);
+            if p.pos.y >= py as f32 + 2.0 - 0.05 && p.pos.x > 5.8 && p.on_ground && !p.in_water {
+                climbed = true;
+                break;
+            }
+        }
+        assert!(
+            climbed,
+            "player should climb out onto the raised shore, y={} x={} in_water={}",
+            p.pos.y, p.pos.x, p.in_water
+        );
     }
 
     #[test]
