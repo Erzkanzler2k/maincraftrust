@@ -21,6 +21,7 @@ use crate::player::{GameMode, Input, Player, PlayerSave, PLAYER_HALF_WIDTH, PLAY
 use crate::stream::{self, WorkerPool};
 use crate::shaders;
 use crate::sound::{Sfx, VolumeChannel};
+use crate::villagers::{self, Villager};
 use crate::world::{World, CHUNK_SIZE, DAY_LENGTH, SAVE_FILE};
 
 pub const RENDER_DISTANCE: i32 = 7;
@@ -99,6 +100,8 @@ enum InvUi {
     Furnace((i32, i32, i32)),
     Chest((i32, i32, i32)),
     Creative,
+    /// trading with a villager identified by (village region cell, villager index)
+    Trade((i32, i32, u8)),
 }
 
 /// Clickable regions inside the open inventory / furnace UI.
@@ -110,6 +113,7 @@ enum UiSlot {
     FurnaceSlot(u8),
     ChestSlot(u8),
     CreativeBlock(u8),
+    TradeOffer(usize),
     SkinColor(u8, u8),
     SkinDone,
 }
@@ -289,6 +293,10 @@ pub struct Renderer {
     near_water: bool,
     pause_sliders: Vec<(f32, f32, f32, f32, VolumeChannel)>,
     sound_drag: Option<VolumeChannel>,
+    villagers: Vec<Villager>,
+    /// villages (region cells) whose inhabitants are currently spawned (keeps dead villages dead)
+    villager_villages: HashSet<(i32, i32)>,
+    villager_timer: f32,
     render_dist: i32,
     prof_tex: f32,
     prof_enc: f32,
@@ -937,6 +945,9 @@ impl Renderer {
             near_water: false,
             pause_sliders: Vec::new(),
             sound_drag: None,
+            villagers: Vec::new(),
+            villager_villages: HashSet::new(),
+            villager_timer: 0.0,
             render_dist: std::env::var("MCR_RD").ok().and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(2, 12)).unwrap_or(RENDER_DISTANCE),
             prof_tex: 0.0,
             prof_enc: 0.0,
@@ -1239,6 +1250,9 @@ impl Renderer {
         self.gen_inflight.clear();
         self.mesh_inflight.clear();
         self.particles.clear();
+        self.villagers.clear();
+        self.villager_villages.clear();
+        self.villager_timer = 0.0;
         self.breaking = None;
         self.break_progress = 0.0;
         self.inventory_open = false;
@@ -1517,6 +1531,7 @@ impl Renderer {
                 }
             }
             UiSlot::ChestSlot(k) => self.click_chest_slot(k, right),
+            UiSlot::TradeOffer(i) => self.click_trade_offer(i),
             UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
         }
     }
@@ -1790,6 +1805,46 @@ impl Renderer {
         }
         item_entities.retain(|e| e.age < ITEM_LIFETIME && e.pos.y > -40.0);
         picked
+    }
+
+    /// Spawn villagers for villages the player walks up to (within 80 blocks) and despawn
+    /// villages left behind (> 128 blocks). A village whose inhabitants all died stays empty for
+    /// the rest of the session; re-entering the game restores it (deterministic from the seed).
+    fn update_villagers_spawn(&mut self) {
+        let p = self.player.pos;
+        let crx = (p.x / crate::world::REGION as f32).floor() as i32;
+        let crz = (p.z / crate::world::REGION as f32).floor() as i32;
+        let mut plans: Vec<villagers::VillagePlan> = Vec::new();
+        for rz in crz - 1..=crz + 1 {
+            for rx in crx - 1..=crx + 1 {
+                if self.villager_villages.contains(&(rx, rz)) {
+                    continue;
+                }
+                if let Some(plan) = villagers::village_plan(&self.world, rx, rz) {
+                    if plan.center.distance(p) < 80.0 {
+                        plans.push(plan);
+                    }
+                }
+            }
+        }
+        for plan in plans {
+            self.villager_villages.insert(plan.key);
+            self.villagers.extend(plan.villagers);
+        }
+        let mut gone: Vec<(i32, i32)> = Vec::new();
+        self.villagers.retain(|v| {
+            if v.pos.distance(p) > 128.0 {
+                if !gone.contains(&v.village) {
+                    gone.push(v.village);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        for k in gone {
+            self.villager_villages.remove(&k);
+        }
     }
 
     /// Build the audio environment for this frame and hand it to the engine.
@@ -2667,6 +2722,19 @@ impl Renderer {
                 mobs::update_mobs(world, mobs, player, arrows, dt, mob_rng)
             };
             let arrow_cues = mobs::update_arrows(&self.world, &mut self.arrows, &mut self.player, dt);
+            let villager_ev = {
+                let Renderer { world, villagers, mobs, player, mob_rng, .. } = self;
+                villagers::update_villagers(world, villagers, mobs, player, dt, mob_rng)
+            };
+            for p in &villager_ev.hurt {
+                self.audio.play(Sfx::VillagerHurt, Some(*p));
+            }
+            for p in &villager_ev.killed {
+                self.audio.play(Sfx::VillagerDeath, Some(*p));
+            }
+            for p in &villager_ev.ambient {
+                self.audio.play(Sfx::VillagerAmbient, Some(*p));
+            }
             for pos in &tick.blasts {
                 self.audio.play(Sfx::Explosion, Some(*pos));
             }
@@ -2711,6 +2779,11 @@ impl Renderer {
             }
             if !death_cued && self.player.health < prev_health - 0.001 {
                 self.audio.play(Sfx::PlayerHurt, None);
+            }
+            self.villager_timer -= dt;
+            if self.villager_timer <= 0.0 {
+                self.villager_timer = 0.5;
+                self.update_villagers_spawn();
             }
             self.spawn_timer += dt;
             if self.spawn_timer > 2.5 && self.mobs.len() < 14 {
@@ -2847,17 +2920,38 @@ impl Renderer {
                 }
             }
         }
+        let mut villager_hit: Option<(usize, f32)> = None;
+        for (i, v) in self.villagers.iter().enumerate() {
+            if let Some(t) = villagers::ray_villager(v, eye, dir, PLAYER_REACH) {
+                if villager_hit.map_or(true, |(_, bd)| t < bd) {
+                    villager_hit = Some((i, t));
+                }
+            }
+        }
         let block_dist = hit.map_or(f32::MAX, |h| h.dist);
-        let mob_is_target = mob_hit.map_or(false, |(_, t)| t <= block_dist);
+        let mob_dist = mob_hit.map(|(_, t)| t).unwrap_or(f32::MAX);
+        let villager_dist = villager_hit.map(|(_, t)| t).unwrap_or(f32::MAX);
+        let mob_is_target = mob_hit.map_or(false, |(_, t)| t <= block_dist && t <= villager_dist);
+        let villager_is_target = villager_hit.map_or(false, |(_, t)| t <= block_dist && t <= mob_dist);
         self.debug_mob = if mob_is_target {
             mob_hit.map(|(i, t)| (self.mobs[i].kind.name().to_string(), self.mobs[i].health, t))
+        } else if villager_is_target {
+            villager_hit.map(|(i, t)| (format!("VILLAGER {}", self.villagers[i].profession.name()), self.villagers[i].health, t))
         } else {
             None
         };
 
-        // ---- right-click edge: stations and eating ----
+        // ---- right-click edge: trading, stations and eating ----
         let mut rclick_used = false;
-        if rclick {
+        if rclick && villager_is_target {
+            let vi = villager_hit.unwrap().0;
+            let v = &self.villagers[vi];
+            let key = (v.village.0, v.village.1, v.index);
+            self.open_inventory(InvUi::Trade(key));
+            self.audio.play(Sfx::UiOpen, None);
+            rclick_used = true;
+        }
+        if rclick && !rclick_used {
             if let Some(h) = hit {
                 if h.id == CRAFTING_TABLE {
                     self.open_inventory(InvUi::Survival { table: true });
@@ -2898,6 +2992,30 @@ impl Renderer {
             }
         }
 
+        // ---- attack a villager under the crosshair ----
+        if self.mouse_left && villager_is_target && self.attack_cooldown <= 0.0 {
+            if let Some((idx, t)) = villager_hit {
+                self.attack_cooldown = 0.42;
+                let point = eye + dir * t;
+                let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+                let dmg = items::attack_damage(held) + self.mob_rng.f32() * 0.5;
+                {
+                    let v = &mut self.villagers[idx];
+                    v.hurt(dmg, self.player.pos);
+                    v.vel.x += dirh.x * 4.0;
+                    v.vel.z += dirh.z * 4.0;
+                    v.vel.y = 3.5;
+                }
+                self.spawn_particles_at(point, atlas::t::WOOL_WHITE + 1, 8);
+                self.audio.play(Sfx::VillagerHurt, Some(point));
+                if held.and_then(|s| items::tool_info(s.id)).is_some() && !creative {
+                    if self.damage_held_tool(1) {
+                        self.audio.play(Sfx::ToolBreak, None);
+                    }
+                }
+            }
+        }
+
         // ---- attack the mob under the crosshair ----
         if self.mouse_left && mob_is_target && self.attack_cooldown <= 0.0 {
             if let Some((idx, t)) = mob_hit {
@@ -2929,7 +3047,7 @@ impl Renderer {
         }
 
         // ---- breaking ----
-        if self.mouse_left && !mob_is_target {
+        if self.mouse_left && !mob_is_target && !villager_is_target {
             if let Some(h) = hit {
                 let hardness = def(h.id).hardness;
                 if hardness < 0.0 {
@@ -3474,6 +3592,7 @@ impl Renderer {
 
         // ---- mobs + dropped item cubes (same vertex format, drawn with the opaque pipeline) ----
         mobs::build_mob_mesh(&self.mobs, &mut self.mob_v, &mut self.mob_i);
+        villagers::build_villager_mesh(&self.villagers, &mut self.mob_v, &mut self.mob_i);
         append_item_entities(&self.item_entities, &mut self.mob_v, &mut self.mob_i);
         let mob_v_n = self.mob_v.len().min(MOB_V_CAP);
         let mob_i_n = self.mob_i.len().min(MOB_I_CAP);
@@ -4315,6 +4434,85 @@ impl Renderer {
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
+    fn click_trade_offer(&mut self, offer_idx: usize) {
+        let InvUi::Trade(key) = self.inv_ui else { return };
+        let Some(vi) = self.villagers.iter().position(|v| v.village == (key.0, key.1) && v.index == key.2) else {
+            self.close_inventory();
+            return;
+        };
+        let Some(v) = self.villagers.get(vi) else {
+            self.close_inventory();
+            return;
+        };
+        let Some(offer) = v.trades.get(offer_idx).copied() else { return };
+        match villagers::try_trade(&mut self.player.inv, &offer) {
+            Ok(leftover) => {
+                if let Some(st) = leftover {
+                    let pos = self.player.pos + Vec3::new(0.0, 1.2, 0.0);
+                    self.scatter_item(pos, st);
+                }
+                self.audio.play(Sfx::Craft, None);
+                if let Some(v) = self.villagers.get(vi) {
+                    let p = v.pos + Vec3::new(0.0, 1.5, 0.0);
+                    self.audio.play(Sfx::VillagerAmbient, Some(p));
+                }
+            }
+            Err(()) => {
+                self.toast = Some(("NOT ENOUGH ITEMS".into(), 1.4));
+                self.audio.play(Sfx::CraftFail, None);
+            }
+        }
+    }
+
+    fn build_trade_ui(&mut self, w: f32, h: f32, u: f32, key: (i32, i32, u8)) {
+        let Some(v) = self.villagers.iter().find(|v| v.village == (key.0, key.1) && v.index == key.2) else { return };
+        let prof = v.profession;
+        let trades = v.trades.clone();
+        let row_h = 56.0 * u;
+        let row_gap = 8.0 * u;
+        let pw = 560.0 * u;
+        let pad = 16.0 * u;
+        let title_h = 34.0 * u;
+        let ph = pad + title_h + trades.len() as f32 * (row_h + row_gap) - row_gap + pad;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(px0 + pad, py0 + 11.0 * u, &format!("VILLAGER - {}", prof.name()), 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        let mut y = py0 + pad + title_h;
+        let (mx, my) = self.cursor_pos;
+        let slot = 40.0 * u;
+        for (i, o) in trades.iter().enumerate() {
+            let x = px0 + pad;
+            let rw = pw - pad * 2.0;
+            let hovered = mx >= x && mx <= x + rw && my >= y && my <= y + row_h;
+            let fill = if hovered { rgba(0.30, 0.50, 0.24, 0.30) } else { rgba(0.0, 0.0, 0.0, 0.16) };
+            self.hud.rect(x, y, rw, row_h, fill);
+            self.hud.frame(x, y, rw, row_h, 1.0 * u, if hovered { rgba(0.2, 0.4, 0.15, 0.9) } else { rgba(0.0, 0.0, 0.0, 0.35) });
+            // what the player gives
+            self.draw_stack_icon(x + 8.0 * u, y + (row_h - slot) * 0.5, slot, u, o.give_stack(), true);
+            let have = self.player.inv.count(o.give_id) >= o.give_count as u32;
+            self.hud.text(x + 56.0 * u, y + 10.0 * u, &o.give_label(), 1.25 * u, rgba(0.10, 0.10, 0.10, 1.0));
+            self.hud.text(
+                x + 56.0 * u,
+                y + 30.0 * u,
+                if have { "YOU GIVE - READY" } else { "YOU GIVE - NOT ENOUGH" },
+                1.0 * u,
+                if have { rgba(0.14, 0.40, 0.12, 1.0) } else { rgba(0.62, 0.12, 0.10, 1.0) },
+            );
+            // arrow
+            self.hud.text(x + rw * 0.52, y + row_h * 0.5 - 6.0 * u, ">>", 1.8 * u, rgba(0.12, 0.12, 0.12, 0.9));
+            // what the player receives
+            let rx = x + rw - 60.0 * u - 160.0 * u;
+            self.draw_stack_icon(rx, y + (row_h - slot) * 0.5, slot, u, o.receive_stack(), true);
+            self.hud.text(rx + 50.0 * u, y + 14.0 * u, &o.receive_label(), 1.25 * u, rgba(0.10, 0.10, 0.10, 1.0));
+            self.hud.text(rx + 50.0 * u, y + 32.0 * u, "YOU GET", 1.0 * u, rgba(0.25, 0.25, 0.25, 1.0));
+            self.ui_slots.push((x, y, rw, row_h, UiSlot::TradeOffer(i)));
+            y += row_h + row_gap;
+        }
+        let hint = "LMB: TRADE   -   E / ESC: CLOSE";
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
     fn build_hud(&mut self, w: f32, h: f32) {
         let u = (h / 720.0).clamp(0.55, 3.0);
         self.hud.begin(w, h);
@@ -4429,6 +4627,7 @@ impl Renderer {
                 InvUi::Survival { table } => self.build_survival_ui(w, h, u, table),
                 InvUi::Furnace(pos) => self.build_furnace_ui(w, h, u, pos),
                 InvUi::Chest(pos) => self.build_chest_ui(w, h, u, pos),
+                InvUi::Trade(key) => self.build_trade_ui(w, h, u, key),
                 InvUi::None => {}
             }
             // the stack currently held at the cursor

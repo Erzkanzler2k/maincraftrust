@@ -491,6 +491,9 @@ fn render_sfx(ev: Sfx) -> Clip {
         Sfx::MobAmbient(_) => 30,
         Sfx::MobHurt(_) => 31,
         Sfx::MobDeath(_) => 32,
+        Sfx::VillagerAmbient => 33,
+        Sfx::VillagerHurt => 34,
+        Sfx::VillagerDeath => 35,
         _ => 40,
     });
     let samples = match ev {
@@ -613,6 +616,23 @@ fn render_sfx(ev: Sfx) -> Clip {
                 v = noise(0.4, 5000.0, 1500.0, 0.01, 0.18, 0.6, &mut rng);
             }
             finish(v, 0.8)
+        }
+        Sfx::VillagerAmbient => {
+            // soft "hmm": low voiced hum with gentle vibrato, muffled like the other mob voices
+            let mut v = sweep(138.0, 122.0, 0.42, Wave::Saw, 0.03, 0.2, 0.8, 5.0, 0.04);
+            synth::lowpass(&mut v, 900.0, SR);
+            finish(v, 0.7)
+        }
+        Sfx::VillagerHurt => {
+            let mut v = sweep(195.0, 140.0, 0.26, Wave::Saw, 0.008, 0.11, 0.9, 0.0, 0.0);
+            synth::lowpass(&mut v, 1100.0, SR);
+            finish(v, 0.78)
+        }
+        Sfx::VillagerDeath => {
+            let mut v = sweep(175.0, 78.0, 0.58, Wave::Saw, 0.01, 0.28, 0.9, 0.0, 0.0);
+            synth::lowpass(&mut v, 900.0, SR);
+            let thud = sweep(95.0, 55.0, 0.3, Wave::Sine, 0.004, 0.13, 0.8, 0.0, 0.0);
+            mix_all(&[(0.0, v), (0.32, thud)], 0.68, 0.8)
         }
         Sfx::BowShoot => {
             let twang = sweep(220.0, 140.0, 0.2, Wave::Saw, 0.002, 0.07, 0.75, 0.0, 0.0);
@@ -1222,6 +1242,9 @@ mod tests {
             Sfx::ArrowHit,
             Sfx::CreeperHiss,
             Sfx::Explosion,
+            Sfx::VillagerAmbient,
+            Sfx::VillagerHurt,
+            Sfx::VillagerDeath,
         ];
         for k in mobs {
             events.push(Sfx::MobAmbient(k));
