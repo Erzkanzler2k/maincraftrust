@@ -78,6 +78,16 @@ struct Particle {
     gravity: f32,
 }
 
+/// In-progress mouse drag across inventory slots: LMB splits the stack evenly,
+/// RMB places one item per highlighted slot.
+#[derive(Clone, Debug)]
+struct DragState {
+    right: bool,
+    start: UiSlot,
+    slots: Vec<UiSlot>,
+    moved: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum UiAction {
     Play,
@@ -302,6 +312,8 @@ pub struct Renderer {
     creative_scroll: usize,
     /// item currently placed on the anvil
     anvil_item: Option<ItemStack>,
+    /// active click-drag across inventory slots
+    drag: Option<DragState>,
     /// chunk streaming scan throttle + last player chunk
     chunk_scan_timer: f32,
     last_chunk: Option<(i32, i32)>,
@@ -1143,6 +1155,7 @@ impl Renderer {
             meteor_spawn_timer: 0.0,
             creative_scroll: 0,
             anvil_item: None,
+            drag: None,
             chunk_scan_timer: 0.0,
             last_chunk: None,
             plate_timer: 0.0,
@@ -1582,6 +1595,7 @@ impl Renderer {
         self.break_progress = 0.0;
         self.inventory_open = false;
         self.inv_ui = InvUi::None;
+        self.drag = None;
         self.held_stack = None;
         self.item_entities.clear();
         self.minecarts.clear();
@@ -1825,6 +1839,7 @@ impl Renderer {
         self.save_game();
         self.release_cursor();
         self.inventory_open = false;
+        self.drag = None;
         self.in_menu = true;
         self.in_worlds_menu = false;
         self.in_skin_editor = false;
@@ -1957,6 +1972,7 @@ impl Renderer {
 
     fn close_inventory(&mut self) {
         self.audio.play(Sfx::UiClose, None);
+        self.drag = None;
         if let Some(hs) = self.held_stack.take() {
             self.give_or_drop(hs);
         }
@@ -2273,6 +2289,137 @@ impl Renderer {
         }
         self.ach_item(result.id);
         self.audio.play(Sfx::Craft, None);
+    }
+
+    fn drag_get(&self, slot: UiSlot) -> Option<ItemStack> {
+        match slot {
+            UiSlot::InvSlot(i) => self.player.inv.slots.get(i).copied().flatten(),
+            UiSlot::CraftSlot(i) => self.craft_grid.get(i).copied().flatten(),
+            UiSlot::ChestSlot(k) => {
+                let InvUi::Chest(pos) = self.inv_ui else { return None };
+                self.world.chests.get(&pos).and_then(|c| c.slots.get(k as usize).copied().flatten())
+            }
+            UiSlot::BackpackSlot(k) => self.player.backpack.get(k as usize).copied().flatten(),
+            _ => None,
+        }
+    }
+
+    fn drag_set(&mut self, slot: UiSlot, st: Option<ItemStack>) {
+        match slot {
+            UiSlot::InvSlot(i) => {
+                if i < self.player.inv.slots.len() {
+                    self.player.inv.slots[i] = st;
+                }
+            }
+            UiSlot::CraftSlot(i) => {
+                if i < self.craft_grid.len() {
+                    self.craft_grid[i] = st;
+                }
+            }
+            UiSlot::ChestSlot(k) => {
+                let InvUi::Chest(pos) = self.inv_ui else { return };
+                if let Some(c) = self.world.chests.get_mut(&pos) {
+                    if (k as usize) < c.slots.len() {
+                        c.slots[k as usize] = st;
+                    }
+                }
+            }
+            UiSlot::BackpackSlot(k) => {
+                if (k as usize) < self.player.backpack.len() {
+                    self.player.backpack[k as usize] = st;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_drag(&mut self) {
+        let Some(drag) = self.drag.take() else { return };
+        if !drag.moved || drag.slots.len() < 2 {
+            self.click_ui_slot(drag.start, drag.right);
+            return;
+        }
+        let ui = self.inv_ui;
+        let slots: Vec<UiSlot> = drag.slots.iter().copied().filter(|&s| drag_slot_allowed(s, ui)).collect();
+        if slots.len() < 2 {
+            self.click_ui_slot(drag.start, drag.right);
+            return;
+        }
+        if let Some(mut held) = self.held_stack {
+            let (id, dur, ench) = (held.id, held.dur, held.ench);
+            let max_stack = items::item_props(id).max_stack;
+            let mut caps: Vec<(UiSlot, u8, usize)> = Vec::new();
+            for &slot in &slots {
+                let cur = self.drag_get(slot);
+                let cap = match cur {
+                    None => max_stack,
+                    Some(st) if st.id == id && st.dur == dur && st.ench == ench => max_stack.saturating_sub(st.count),
+                    _ => 0,
+                };
+                if cap > 0 {
+                    caps.push((slot, cur.map_or(0, |st| st.count), cap as usize));
+                }
+            }
+            if caps.is_empty() {
+                return;
+            }
+            let alloc = allocate_drag(held.count as usize, &caps.iter().map(|c| c.2).collect::<Vec<_>>(), drag.right);
+            let mut placed = 0u8;
+            for (i, &(slot, existing, _)) in caps.iter().enumerate() {
+                let put = alloc[i] as u8;
+                if put > 0 {
+                    self.drag_set(slot, Some(ItemStack { id, count: existing + put, dur, ench }));
+                    placed += put;
+                }
+            }
+            held.count -= placed;
+            self.held_stack = if held.count == 0 { None } else { Some(held) };
+            if placed > 0 {
+                self.audio.play(Sfx::UiClick, None);
+            }
+            return;
+        }
+        // no held stack: split the origin stack across the other slots dragged over
+        let Some(mut src) = self.drag_get(drag.start) else { return };
+        let targets: Vec<UiSlot> = slots.iter().copied().filter(|&s| s != drag.start).collect();
+        if targets.is_empty() || src.count <= 1 {
+            self.click_ui_slot(drag.start, drag.right);
+            return;
+        }
+        let (id, dur, ench) = (src.id, src.dur, src.ench);
+        let max_stack = items::item_props(id).max_stack;
+        let mut caps: Vec<(UiSlot, u8, usize)> = Vec::new();
+        for &slot in &targets {
+            let cur = self.drag_get(slot);
+            let cap = match cur {
+                None => max_stack,
+                Some(st) if st.id == id && st.dur == dur && st.ench == ench => max_stack.saturating_sub(st.count),
+                _ => 0,
+            };
+            if cap > 0 {
+                caps.push((slot, cur.map_or(0, |st| st.count), cap as usize));
+            }
+        }
+        if caps.is_empty() {
+            self.click_ui_slot(drag.start, drag.right);
+            return;
+        }
+        let alloc = allocate_drag(src.count as usize, &caps.iter().map(|c| c.2).collect::<Vec<_>>(), drag.right);
+        let mut placed = 0u8;
+        for (i, &(slot, existing, _)) in caps.iter().enumerate() {
+            let put = alloc[i] as u8;
+            if put > 0 {
+                self.drag_set(slot, Some(ItemStack { id, count: existing + put, dur, ench }));
+                placed += put;
+            }
+        }
+        if placed == 0 {
+            self.click_ui_slot(drag.start, drag.right);
+            return;
+        }
+        src.count -= placed;
+        self.drag_set(drag.start, if src.count == 0 { None } else { Some(src) });
+        self.audio.play(Sfx::UiClick, None);
     }
 
     /// Move a stack between the hotbar (0..9) and the 27-slot storage (9..36),
@@ -3292,7 +3439,8 @@ impl Renderer {
             return;
         }
         if self.inventory_open {
-            if pressed && (button == MouseButton::Left || button == MouseButton::Right) {
+            let is_item_btn = button == MouseButton::Left || button == MouseButton::Right;
+            if pressed && is_item_btn {
                 let (mx, my) = self.cursor_pos;
                 let hit = self
                     .ui_slots
@@ -3301,7 +3449,23 @@ impl Renderer {
                     .find(|(x, y, w, h, _)| mx >= *x && mx <= *x + *w && my >= *y && my <= *y + *h)
                     .map(|s| s.4);
                 if let Some(slot) = hit {
-                    self.click_ui_slot(slot, button == MouseButton::Right);
+                    let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
+                    if drag_slot_allowed(slot, self.inv_ui) && !shift {
+                        self.drag = Some(DragState {
+                            right: button == MouseButton::Right,
+                            start: slot,
+                            slots: vec![slot],
+                            moved: false,
+                        });
+                    } else {
+                        self.click_ui_slot(slot, button == MouseButton::Right);
+                    }
+                }
+            } else if !pressed && is_item_btn {
+                if let Some(d) = self.drag.as_ref() {
+                    if d.right == (button == MouseButton::Right) {
+                        self.finish_drag();
+                    }
                 }
             }
             return;
@@ -3390,6 +3554,25 @@ impl Renderer {
         self.cursor_pos = (x, y);
         if let Some(ch) = self.sound_drag {
             self.apply_sound_drag(x, ch);
+        }
+        if self.inventory_open && self.drag.is_some() {
+            let ui = self.inv_ui;
+            let hit = self
+                .ui_slots
+                .iter()
+                .rev()
+                .find(|(sx, sy, sw, sh, _)| x >= *sx && x <= *sx + *sw && y >= *sy && y <= *sy + *sh)
+                .map(|s| s.4);
+            if let Some(slot) = hit {
+                if let Some(d) = self.drag.as_mut() {
+                    if drag_slot_allowed(slot, ui) && !d.slots.contains(&slot) {
+                        d.slots.push(slot);
+                        if slot != d.start {
+                            d.moved = true;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -6740,7 +6923,7 @@ impl Renderer {
             let st = self.player.inv.slots[c];
             self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
         }
-        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   SHIFT+LMB: QUICK MOVE   -   E / ESC: CLOSE";
+        let hint = "LMB: TAKE / PLACE   -   LMB DRAG: SPLIT   -   RMB DRAG: 1 EACH   -   SHIFT+LMB: QUICK MOVE   -   E / ESC: CLOSE";
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
@@ -6819,7 +7002,7 @@ impl Renderer {
             let st = self.player.inv.slots[c];
             self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
         }
-        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   SHIFT+LMB: QUICK MOVE   -   E / ESC: CLOSE";
+        let hint = "LMB: TAKE / PLACE   -   LMB DRAG: SPLIT   -   RMB DRAG: 1 EACH   -   SHIFT+LMB: QUICK MOVE   -   E / ESC: CLOSE";
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
@@ -6863,7 +7046,7 @@ impl Renderer {
             let st = self.player.inv.slots[c];
             self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
         }
-        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   SHIFT+LMB: QUICK MOVE   -   R: SORT   -   E / ESC: CLOSE";
+        let hint = "LMB: TAKE / PLACE   -   LMB DRAG: SPLIT   -   RMB DRAG: 1 EACH   -   SHIFT+LMB: QUICK MOVE   -   R: SORT   -   E / ESC: CLOSE";
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
@@ -6913,7 +7096,7 @@ impl Renderer {
             let st = self.player.inv.slots[c];
             self.ui_slot(x, hy, slot, slot, u, UiSlot::InvSlot(c), st, true);
         }
-        let hint = "LMB: TAKE / PLACE STACK   -   RMB: PLACE ONE   -   SHIFT+LMB: QUICK MOVE   -   E / ESC: CLOSE";
+        let hint = "LMB: TAKE / PLACE   -   LMB DRAG: SPLIT   -   RMB DRAG: 1 EACH   -   SHIFT+LMB: QUICK MOVE   -   E / ESC: CLOSE";
         self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
@@ -6944,6 +7127,7 @@ impl Renderer {
         self.break_progress = 0.0;
         self.inventory_open = false;
         self.inv_ui = InvUi::None;
+        self.drag = None;
         self.held_stack = None;
         self.preview_rect = None;
         self.foot_accum = 0.0;
@@ -7648,6 +7832,19 @@ impl Renderer {
                 InvUi::Anvil => self.build_anvil_ui(w, h, u),
                 InvUi::None => {}
             }
+            // highlighted slots while dragging a stack across the inventory
+            if let Some(d) = &self.drag {
+                let targets = d.slots.clone();
+                let rects: Vec<(f32, f32, f32, f32)> = self
+                    .ui_slots
+                    .iter()
+                    .filter(|(_, _, _, _, s)| targets.contains(s))
+                    .map(|(x, y, w, h, _)| (*x, *y, *w, *h))
+                    .collect();
+                for (rx, ry, rw, rh) in rects {
+                    self.hud.frame(rx - 1.0 * u, ry - 1.0 * u, rw + 2.0 * u, rh + 2.0 * u, 2.0 * u, rgba(0.80, 0.95, 0.55, 0.95));
+                }
+            }
             // the stack currently held at the cursor
             if let Some(hs) = self.held_stack {
                 let (mx, my) = self.cursor_pos;
@@ -8135,6 +8332,54 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 
 /// Move the cursor-held stack into a UI slot: LMB takes/places/merges/swaps, RMB places one
 /// item into an empty slot. No branch ever drops items.
+/// Which UI slots can take part in a click-drag distribution.
+fn drag_slot_allowed(slot: UiSlot, ui: InvUi) -> bool {
+    match slot {
+        UiSlot::InvSlot(_) => true,
+        UiSlot::CraftSlot(_) => matches!(ui, InvUi::Survival { .. }),
+        UiSlot::ChestSlot(_) => matches!(ui, InvUi::Chest(_)),
+        UiSlot::BackpackSlot(_) => matches!(ui, InvUi::Backpack),
+        _ => false,
+    }
+}
+
+/// Split `total` items over slots with the given capacities:
+/// right-drag places one item per slot in order, left-drag distributes evenly round-robin
+/// (so 4 items over 4 slots -> 1 each, 6 over 4 -> 2,2,1,1, 3 over 4 -> 1,1,1,0).
+fn allocate_drag(total: usize, caps: &[usize], one_each: bool) -> Vec<usize> {
+    let mut alloc = vec![0usize; caps.len()];
+    if total == 0 || caps.is_empty() {
+        return alloc;
+    }
+    let mut left = total;
+    if one_each {
+        for i in 0..caps.len() {
+            if left == 0 {
+                break;
+            }
+            let put = caps[i].min(1).min(left);
+            alloc[i] = put;
+            left -= put;
+        }
+        return alloc;
+    }
+    let mut progress = true;
+    while left > 0 && progress {
+        progress = false;
+        for i in 0..caps.len() {
+            if left == 0 {
+                break;
+            }
+            if alloc[i] < caps[i] {
+                alloc[i] += 1;
+                left -= 1;
+                progress = true;
+            }
+        }
+    }
+    alloc
+}
+
 fn slot_interact(held: &mut Option<ItemStack>, slot: &mut Option<ItemStack>, right: bool) {
     match (*held, *slot) {
         (None, cur) => {
