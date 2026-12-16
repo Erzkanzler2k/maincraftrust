@@ -289,6 +289,18 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
+## Новые мобы и боссы
+
+- **Raider** (18 HP, скорость 2.8, ближний бой 3 урона): ночные **рейды на деревню** — до 3 волн
+  (2+номер волны рейдеров, в волне 2 ещё зомби) с интервалом 18 с, пока деревня рядом с игроком;
+  рейдеры бьют и жителей, и игрока. Дроп — **Raid Token** (1–2).
+- **Ancient Golem** — босс (300 HP, 7 урона, тяжёлый отбрасывающий удар, медленный): вызывается
+  ПКМ **Golem Idol** (рецепт: 4 железных слитка + Raid Token + золотой слиток); одновременно
+  может быть только один. Дроп — 3 **Golem Heart**.
+- **Golem Hammer** — оружие из Golem Heart + 3 железных слитков + палки: урон 11, замах 0.9 с,
+  дальность +0.5, прочность 600.
+- У Ancient Golem, Raider и Golem Hammer свои звуки/анимации/полоска прочности.
+
 ## Рельсы и вагонетки
 
 - **Rails** — блок рельсов (id 136, тайл 119, плоская форма в мешере, не мешает ходьбе);
@@ -1025,8 +1037,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses)
 ```
 
 ## Чего пока нет

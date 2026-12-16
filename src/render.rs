@@ -249,6 +249,10 @@ pub struct Renderer {
     item_entities: Vec<ItemEntity>,
     minecarts: Vec<Minecart>,
     riding_cart: Option<usize>,
+    raid_day: i64,
+    raid_wave: u32,
+    raid_timer: f32,
+    raid_center: Option<Vec3>,
     /// skeleton arrows in flight (transient, not saved)
     arrows: Vec<mobs::Arrow>,
     right_click_pressed: bool,
@@ -984,6 +988,10 @@ impl Renderer {
             item_entities: Vec::new(),
             minecarts: Vec::new(),
             riding_cart: None,
+            raid_day: -1,
+            raid_wave: 0,
+            raid_timer: 0.0,
+            raid_center: None,
             arrows: Vec::new(),
             right_click_pressed: false,
             break_need_hint: None,
@@ -3559,6 +3567,38 @@ impl Renderer {
                     let Renderer { world, mobs, mob_rng, player, .. } = self;
                     mobs::try_spawn_cave(world, mobs, player.pos, mob_rng);
                 }
+                // nightly raid on the nearest loaded village: up to 3 waves of raiders
+                let day = (self.world.time / DAY_LENGTH) as i64;
+                let night = self.world.daylight() < 0.25;
+                if night && day != self.raid_day {
+                    self.raid_day = day;
+                    if let Some(center) = self.villagers.first().map(|v| v.center) {
+                        self.raid_wave = 1;
+                        self.raid_timer = 0.0;
+                        self.raid_center = Some(center);
+                        self.spawn_raid_wave(center, 1);
+                        self.toast = Some(("RAID WAVE 1 ON THE VILLAGE!".into(), 2.6));
+                    }
+                }
+                if let Some(center) = self.raid_center {
+                    if self.raid_wave > 0 && self.raid_wave < 3 {
+                        let raiders = self.mobs.iter().filter(|m| m.kind == mobs::MobKind::Raider && m.health > 0.0).count();
+                        if raiders == 0 {
+                            self.raid_timer += dt;
+                            if self.raid_timer > 18.0 {
+                                self.raid_timer = 0.0;
+                                self.raid_wave += 1;
+                                self.spawn_raid_wave(center, self.raid_wave);
+                                self.toast = Some((format!("RAID WAVE {} ON THE VILLAGE!", self.raid_wave), 2.6));
+                            }
+                        } else {
+                            self.raid_timer = 0.0;
+                        }
+                    } else if self.raid_wave >= 3 && !self.mobs.iter().any(|m| m.kind == mobs::MobKind::Raider && m.health > 0.0) {
+                        self.raid_center = None;
+                        self.raid_wave = 0;
+                    }
+                }
             } else {
                 self.spawn_timer += dt;
                 if self.world.dimension == Dimension::Nether {
@@ -3797,6 +3837,25 @@ impl Renderer {
         input
     }
 
+    fn spawn_raid_wave(&mut self, center: Vec3, wave: u32) {
+        let n = 2 + wave;
+        for i in 0..n {
+            let ang = i as f32 * 2.1 + wave as f32 * 0.9;
+            let dist = 12.0 + (i % 3) as f32 * 3.0;
+            let x = (center.x + ang.cos() * dist).floor() as i32;
+            let z = (center.z + ang.sin() * dist).floor() as i32;
+            if !self.world.is_loaded(x, z) {
+                continue;
+            }
+            if let Some(top) = self.world.highest_solid(x, z) {
+                let kind = if i == 0 && wave == 2 { mobs::MobKind::Zombie } else { mobs::MobKind::Raider };
+                let mut m = mobs::Mob::new(kind, Vec3::new(x as f32 + 0.5, top as f32 + 1.02, z as f32 + 0.5));
+                m.yaw = ang + std::f32::consts::PI;
+                self.mobs.push(m);
+            }
+        }
+    }
+
     fn update_minecart(&mut self, dt: f32, input: Input) {
         let Some(ci) = self.riding_cart else { return; };
         if ci >= self.minecarts.len() {
@@ -3976,6 +4035,32 @@ impl Renderer {
                         if !creative { self.consume_held(1); }
                         self.riding_cart = Some(i);
                         self.audio.play(Sfx::UiClick, Some(c));
+                        rclick_used = true;
+                    }
+                }
+            }
+        }
+        // Golem Idol summons the Ancient Golem boss
+        if rclick && !rclick_used && held.map_or(false, |s| s.id == items::ITEM_GOLEM_IDOL) {
+            if self.mobs.iter().any(|m| m.kind == mobs::MobKind::AncientGolem && m.health > 0.0) {
+                self.toast = Some(("AN ANCIENT GOLEM ALREADY ROAMS".into(), 1.8));
+                self.audio.play(Sfx::CraftFail, None);
+                rclick_used = true;
+            } else {
+                let f = self.player.forward();
+                let fh = Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
+                let sx = (self.player.pos.x + fh.x * 4.0).floor() as i32;
+                let sz = (self.player.pos.z + fh.z * 4.0).floor() as i32;
+                if self.world.is_loaded(sx, sz) {
+                    if let Some(top) = self.world.highest_solid(sx, sz) {
+                        let pos = Vec3::new(sx as f32 + 0.5, top as f32 + 1.02, sz as f32 + 0.5);
+                        let mut g = mobs::Mob::new(mobs::MobKind::AncientGolem, pos);
+                        g.yaw = self.player.yaw + std::f32::consts::PI;
+                        self.mobs.push(g);
+                        if !creative { self.consume_held(1); }
+                        self.spawn_particles_at(pos + Vec3::new(0.0, 1.2, 0.0), atlas::t::GOLEM_SKIN, 24);
+                        self.audio.play(Sfx::MobAmbient(mobs::MobKind::AncientGolem), Some(pos));
+                        self.toast = Some(("ANCIENT GOLEM AWAKENED!".into(), 2.5));
                         rclick_used = true;
                     }
                 }
@@ -5662,6 +5747,8 @@ impl Renderer {
                 items::HAMMER_DURABILITY as f32
             } else if st.id == items::ITEM_SHIELD {
                 items::SHIELD_DURABILITY as f32
+            } else if st.id == items::ITEM_GOLEM_HAMMER {
+                items::GOLEM_HAMMER_DURABILITY as f32
             } else {
                 0.0
             };

@@ -26,6 +26,8 @@ pub enum MobKind {
     Horse,
     Enderman,
     EnderDragon,
+    Raider,
+    AncientGolem,
 }
 
 impl MobKind {
@@ -46,6 +48,8 @@ impl MobKind {
             MobKind::Horse => 12,
             MobKind::Enderman => 13,
             MobKind::EnderDragon => 14,
+            MobKind::Raider => 15,
+            MobKind::AncientGolem => 16,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -65,11 +69,13 @@ impl MobKind {
             12 => Some(MobKind::Horse),
             13 => Some(MobKind::Enderman),
             14 => Some(MobKind::EnderDragon),
+            15 => Some(MobKind::Raider),
+            16 => Some(MobKind::AncientGolem),
             _ => None,
         }
     }
     pub fn hostile(self) -> bool {
-        matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Piglin | MobKind::WitherSkeleton | MobKind::EnderDragon)
+        matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Piglin | MobKind::WitherSkeleton | MobKind::EnderDragon | MobKind::Raider | MobKind::AncientGolem)
     }
     pub fn max_health(self) -> f32 {
         match self {
@@ -88,6 +94,8 @@ impl MobKind {
             MobKind::Horse => 20.0,
             MobKind::Enderman => 20.0,
             MobKind::EnderDragon => 200.0,
+            MobKind::Raider => 18.0,
+            MobKind::AncientGolem => 300.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -107,6 +115,8 @@ impl MobKind {
             MobKind::Horse => 0.55,
             MobKind::Enderman => 0.35,
             MobKind::EnderDragon => 2.2,
+            MobKind::Raider => 0.33,
+            MobKind::AncientGolem => 0.75,
         }
     }
     pub fn height(self) -> f32 {
@@ -126,6 +136,8 @@ impl MobKind {
             MobKind::Horse => 1.75,
             MobKind::Enderman => 2.4,
             MobKind::EnderDragon => 2.6,
+            MobKind::Raider => 1.85,
+            MobKind::AncientGolem => 3.1,
         }
     }
     pub fn speed(self) -> f32 {
@@ -145,6 +157,8 @@ impl MobKind {
             MobKind::Horse => 1.9,
             MobKind::Enderman => 2.6,
             MobKind::EnderDragon => 8.0,
+            MobKind::Raider => 2.8,
+            MobKind::AncientGolem => 1.7,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -164,6 +178,8 @@ impl MobKind {
             MobKind::Horse => t::HORSE_SKIN,
             MobKind::Enderman => t::WOOL_WHITE + 7,
             MobKind::EnderDragon => t::OBSIDIAN,
+            MobKind::Raider => t::WITHER_SKIN,
+            MobKind::AncientGolem => t::GOLEM_SKIN,
         }
     }
     pub fn name(self) -> &'static str {
@@ -183,6 +199,8 @@ impl MobKind {
             MobKind::Horse => "Horse",
             MobKind::Enderman => "Enderman",
             MobKind::EnderDragon => "Ender Dragon",
+            MobKind::Raider => "Raider",
+            MobKind::AncientGolem => "Ancient Golem",
         }
     }
 }
@@ -345,6 +363,24 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
             }
             v
         }
+        MobKind::Raider => vec![
+            bx(-0.13, 0.36, 0.0, 0.22, 0.72, 0.24, t::WITHER_SKIN, None, 1, 0.72),
+            bx(0.13, 0.36, 0.0, 0.22, 0.72, 0.24, t::WITHER_SKIN, None, 2, 0.72),
+            bx(0.0, 1.03, 0.0, 0.52, 0.68, 0.3, t::WITHER_SKIN, None, 0, 0.0),
+            bx(0.34, 1.2, 0.3, 0.18, 0.18, 0.66, t::WITHER_SKIN, None, 0, 28.0 * 0.0),
+            bx(-0.34, 1.2, 0.3, 0.18, 0.18, 0.66, t::WITHER_SKIN, None, 0, 0.0),
+            bx(0.0, 1.58, 0.0, 0.48, 0.48, 0.48, t::WITHER_SKIN, Some(t::PIGLIN_FACE), 0, 0.0),
+            bx(0.44, 1.28, 0.55, 0.1, 0.16, 0.7, t::IRON_INGOT, None, 0, 0.0),
+        ],
+        MobKind::AncientGolem => vec![
+            bx(-0.36, 0.65, 0.0, 0.42, 1.3, 0.44, t::GOLEM_SKIN, None, 1, 1.3),
+            bx(0.36, 0.65, 0.0, 0.42, 1.3, 0.44, t::GOLEM_SKIN, None, 2, 1.3),
+            bx(0.0, 1.95, 0.0, 1.25, 1.3, 0.72, t::GOLEM_SKIN, None, 0, 0.0),
+            bx(0.0, 1.95, 0.38, 0.35, 0.35, 0.1, t::REDSTONE_DUST, None, 0, 0.0),
+            bx(-0.86, 1.85, 0.18, 0.38, 1.55, 0.4, t::GOLEM_SKIN, None, 0, 0.0),
+            bx(0.86, 1.85, 0.18, 0.38, 1.55, 0.4, t::GOLEM_SKIN, None, 0, 0.0),
+            bx(0.0, 2.75, 0.05, 0.72, 0.72, 0.66, t::GOLEM_SKIN, Some(t::GOLEM_FACE), 0, 0.0),
+        ],
         MobKind::EnderDragon => vec![
             bx(0.0, 1.2, 0.0, 1.3, 1.0, 2.6, t::OBSIDIAN, None, 0, 0.0),
             bx(0.0, 1.85, 1.7, 0.7, 0.7, 1.4, t::OBSIDIAN, None, 0, 0.0),
@@ -912,11 +948,22 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                             m.vel.x += dir.x * 6.5;
                             m.vel.z += dir.z * 6.5;
                         }
-                        let reach = if m.kind == MobKind::Spider { 1.7 } else { 1.5 };
-                        if horiz_dist < reach && to_player.y.abs() < 1.8 && m.attack_cooldown <= 0.0 {
-                            m.attack_cooldown = if m.kind == MobKind::Spider { 0.8 } else { 1.0 };
-                            player.damage(2.0);
-                            player.vel += dir * 4.5 + Vec3::new(0.0, 3.2, 0.0);
+                        let reach = match m.kind {
+                            MobKind::Spider => 1.7,
+                            MobKind::AncientGolem => 2.6,
+                            MobKind::Raider => 1.8,
+                            _ => 1.5,
+                        };
+                        if horiz_dist < reach && to_player.y.abs() < 2.4 && m.attack_cooldown <= 0.0 {
+                            m.attack_cooldown = match m.kind {
+                                MobKind::Spider => 0.8,
+                                MobKind::AncientGolem => 1.4,
+                                MobKind::Raider => 0.9,
+                                _ => 1.0,
+                            };
+                            player.damage(match m.kind { MobKind::AncientGolem => 7.0, MobKind::Raider => 3.0, _ => 2.0 });
+                            let kb = if m.kind == MobKind::AncientGolem { 9.0 } else { 4.5 };
+                            player.vel += dir * kb + Vec3::new(0.0, if m.kind == MobKind::AncientGolem { 5.5 } else { 3.2 }, 0.0);
                             m.hurt_timer = 0.15;
                         }
                     }

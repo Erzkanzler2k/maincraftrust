@@ -69,6 +69,11 @@ pub const ITEM_ENDER_PEARL: u16 = 302;
 pub const ITEM_ENDER_EYE: u16 = 303;
 pub const ITEM_DRAGON_EGG: u16 = 304;
 pub const ITEM_MINECART: u16 = 305;
+pub const ITEM_GOLEM_IDOL: u16 = 306;
+pub const ITEM_GOLEM_HEART: u16 = 307;
+pub const ITEM_RAID_TOKEN: u16 = 308;
+pub const ITEM_GOLEM_HAMMER: u16 = 309;
+pub const GOLEM_HAMMER_DURABILITY: u16 = 600;
 pub const EFFECT_REGEN: usize = 0;
 pub const EFFECT_SPEED: usize = 1;
 pub const EFFECT_STRENGTH: usize = 2;
@@ -211,6 +216,8 @@ impl ItemStack {
             BATTLEAXE_DURABILITY
         } else if id == ITEM_CROSSBOW {
             CROSSBOW_DURABILITY
+        } else if id == ITEM_GOLEM_HAMMER {
+            GOLEM_HAMMER_DURABILITY
         } else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
@@ -356,6 +363,10 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_ENDER_EYE => ItemProps { name: "ENDER EYE", tile: t::DIAMOND, max_stack: 64, tool: None, food: None },
         ITEM_DRAGON_EGG => ItemProps { name: "DRAGON EGG", tile: t::OBSIDIAN, max_stack: 1, tool: None, food: None },
         ITEM_MINECART => ItemProps { name: "MINECART", tile: t::BUCKET, max_stack: 1, tool: None, food: None },
+        ITEM_GOLEM_IDOL => ItemProps { name: "GOLEM IDOL", tile: t::GOLD_INGOT, max_stack: 1, tool: None, food: None },
+        ITEM_GOLEM_HEART => ItemProps { name: "GOLEM HEART", tile: t::REDSTONE_DUST, max_stack: 64, tool: None, food: None },
+        ITEM_RAID_TOKEN => ItemProps { name: "RAID TOKEN", tile: t::QUARTZ, max_stack: 64, tool: None, food: None },
+        ITEM_GOLEM_HAMMER => ItemProps { name: "GOLEM HAMMER", tile: t::HAMMER, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -442,6 +453,7 @@ pub fn attack_damage(held: Option<ItemStack>) -> f32 {
         Some(ITEM_HAMMER) => 7.5,
         Some(ITEM_DAGGER) => 5.0,
         Some(ITEM_BATTLEAXE) => 8.5,
+        Some(ITEM_GOLEM_HAMMER) => 11.0,
         _ => match held.and_then(|s| tool_info(s.id)) {
             Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
             Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
@@ -460,6 +472,7 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
         Some(ITEM_SPEAR) => 0.55,
         Some(ITEM_DAGGER) => 0.32,
         Some(ITEM_BATTLEAXE) => 0.85,
+        Some(ITEM_GOLEM_HAMMER) => 0.9,
         _ => 0.42,
     }
 }
@@ -471,6 +484,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
     }
     match held.map(|s| s.id) {
         Some(ITEM_SPEAR) => 1.5,
+        Some(ITEM_GOLEM_HAMMER) => 0.5,
         _ => 0.0,
     }
 }
@@ -478,7 +492,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -587,6 +601,8 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::IronGolem => vec![ItemStack::new(ITEM_IRON_INGOT, 1 + rng.int(2) as u8)],
         MobKind::Enderman => vec![ItemStack::new(ITEM_ENDER_PEARL, 1 + rng.int(2) as u8)],
         MobKind::EnderDragon => vec![ItemStack::new(ITEM_DRAGON_EGG, 1)],
+        MobKind::Raider => vec![ItemStack::new(ITEM_RAID_TOKEN, 1 + rng.int(2) as u8)],
+        MobKind::AncientGolem => vec![ItemStack::new(ITEM_GOLEM_HEART, 3)],
         MobKind::Creeper | MobKind::Bat | MobKind::Wolf | MobKind::Horse => vec![],
     };
     let target = kind.name().to_ascii_lowercase().replace(' ', "_");
@@ -1043,6 +1059,16 @@ pub fn recipes() -> &'static [Recipe] {
         v.push(Recipe { result: ItemStack::new(ITEM_FLINT, 1), pattern: &["GG", "GG"], key: key(vec![('G', Item(GRAVEL as u16))]) });
         v.push(Recipe { result: ItemStack::new(ITEM_EMPTY_BOTTLE, 3), pattern: &["G G", " G "], key: key(vec![('G', Item(GLASS as u16))]) });
         v.push(Recipe { result: ItemStack::new(ITEM_MINECART, 1), pattern: &["I I", "III"], key: key(vec![('I', Item(ITEM_IRON_INGOT))]) });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_GOLEM_IDOL, 1),
+            pattern: &["III", "IOI", "IGI"],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('O', Item(ITEM_RAID_TOKEN)), ('G', Item(ITEM_GOLD_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_GOLEM_HAMMER, 1),
+            pattern: &[" H ", "III", " S "],
+            key: key(vec![('H', Item(ITEM_GOLEM_HEART)), ('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STICK))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_ENDER_EYE, 1),
             pattern: &["DQR"],

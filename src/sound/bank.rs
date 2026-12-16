@@ -797,6 +797,26 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
             };
             animal_call(f0, f1, dur, 0.06, decay, 2.0, 0.02, 520.0, 0.6, rng)
         }
+        MobKind::Raider => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (150.0, 120.0, 0.28, 0.12),
+                "hurt" => (190.0, 145.0, 0.2, 0.08),
+                _ => (160.0, 90.0, 0.36, 0.14),
+            };
+            animal_call(f0, f1, dur, 0.015, decay, 0.0, 0.02, 760.0, 0.35, rng)
+        }
+        MobKind::AncientGolem => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (68.0, 48.0, 0.9, 0.4),
+                "hurt" => (96.0, 68.0, 0.4, 0.16),
+                _ => (76.0, 36.0, 1.0, 0.42),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.04, decay, 0.85, 2.5, 0.02);
+            let nz = noise(dur, 600.0, 140.0, 0.04, decay, 0.4, rng);
+            for (i, n) in nz.iter().enumerate() { if i < v.len() { v[i] += n; } }
+            synth::lowpass(&mut v, 480.0, SR);
+            (v, dur)
+        }
     }
 }
 

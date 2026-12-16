@@ -1186,7 +1186,7 @@ pub fn update_villagers(world: &mut World, villagers: &mut Vec<Villager>, mobs: 
 
         // zombies within 12 blocks (when the player is not the closer target) chase and bite
         for m in mobs.iter_mut() {
-            if m.kind != MobKind::Zombie || m.health <= 0.0 {
+            if !matches!(m.kind, MobKind::Zombie | MobKind::Raider) || m.health <= 0.0 {
                 continue;
             }
             let d_v = m.pos.distance(v.pos);
