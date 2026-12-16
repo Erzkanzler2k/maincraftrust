@@ -21,6 +21,9 @@ pub const ITEM_STRING: u16 = 108;
 pub const ITEM_REDSTONE_DUST: u16 = 109;
 pub const ITEM_QUARTZ: u16 = 126;
 pub const ITEM_IGNITER: u16 = 127;
+pub const ITEM_BUCKET: u16 = 137;
+pub const ITEM_WATER_BUCKET: u16 = 138;
+pub const ITEM_LAVA_BUCKET: u16 = 139;
 
 /// tool ids: TOOL_ITEM_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
 pub const TOOL_ITEM_BASE: u16 = 110;
@@ -132,6 +135,9 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_REDSTONE_DUST => ItemProps { name: "REDSTONE DUST", tile: t::REDSTONE_DUST, max_stack: 64, tool: None, food: None },
         ITEM_QUARTZ => ItemProps { name: "NETHER QUARTZ", tile: t::QUARTZ, max_stack: 64, tool: None, food: None },
         ITEM_IGNITER => ItemProps { name: "PORTAL IGNITER", tile: t::IGNITER, max_stack: 1, tool: None, food: None },
+        ITEM_BUCKET => ItemProps { name: "BUCKET", tile: t::BUCKET, max_stack: 1, tool: None, food: None },
+        ITEM_WATER_BUCKET => ItemProps { name: "WATER BUCKET", tile: t::WATER_BUCKET, max_stack: 1, tool: None, food: None },
+        ITEM_LAVA_BUCKET => ItemProps { name: "LAVA BUCKET", tile: t::LAVA_BUCKET, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -474,6 +480,12 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(ITEM_IGNITER, 1),
             pattern: &["I", "R"],
             key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        // bucket: 3 iron ingots in a V (needs the 3x3 grid)
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BUCKET, 1),
+            pattern: &["I I", " I "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT))]),
         });
         // crafting table (3x3) recipes
         v.push(Recipe { result: ItemStack::new(FURNACE as u16, 1), pattern: &["CCC", "C C", "CCC"], key: key(vec![('C', Item(COBBLE as u16))]) });
@@ -1333,6 +1345,35 @@ mod tests {
         assert!(cat.contains(&PISTON) && cat.contains(&STICKY_PISTON) && cat.contains(&PRESSURE_PLATE_OFF) && cat.contains(&REPEATER_OFF));
         assert!(!cat.contains(&PISTON_HEAD));
         assert!(break_time(PISTON, Some(ItemStack::new(tool_item(0, ToolKind::Pickaxe), 1))).is_some());
+    }
+
+
+    #[test]
+    fn bucket_recipe_and_fire_props() {
+        use crate::block::FIRE;
+        // bucket: 3 iron ingots in a V on the 3x3 grid
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        g[0] = Some(ItemStack::new(ITEM_IRON_INGOT, 1));
+        g[2] = Some(ItemStack::new(ITEM_IRON_INGOT, 1));
+        g[4] = Some(ItemStack::new(ITEM_IRON_INGOT, 1));
+        let i = match_recipe(&g, 3).expect("bucket recipe");
+        assert_eq!((recipes()[i].result.id, recipes()[i].result.count), (ITEM_BUCKET, 1));
+        // pattern is 3 wide: impossible in the 2x2 grid
+        let mut g2: [Option<ItemStack>; 9] = [None; 9];
+        g2[0] = Some(ItemStack::new(ITEM_IRON_INGOT, 1));
+        g2[1] = Some(ItemStack::new(ITEM_IRON_INGOT, 1));
+        g2[3] = Some(ItemStack::new(ITEM_IRON_INGOT, 1));
+        assert!(match_recipe(&g2, 2) != Some(i), "bucket needs the 3x3 crafting table");
+        // bucket props
+        for (id, name) in [(ITEM_BUCKET, "BUCKET"), (ITEM_WATER_BUCKET, "WATER BUCKET"), (ITEM_LAVA_BUCKET, "LAVA BUCKET")] {
+            let p = item_props(id);
+            assert_eq!(p.name, name);
+            assert_eq!(p.max_stack, 1, "buckets do not stack");
+        }
+        // fire block: droppable via nothing, not placeable, shows as an item-like block name
+        assert!(block_drop(FIRE).is_none());
+        assert!(!placeable().contains(&FIRE));
+        assert_eq!(item_props(FIRE as u16).name, "Fire");
     }
 
 }

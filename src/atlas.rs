@@ -157,6 +157,11 @@ pub mod t {
     pub const PRESSURE_PLATE_ON: u8 = 173;
     pub const REPEATER_OFF: u8 = 174;
     pub const REPEATER_ON: u8 = 175;
+    // fire and buckets (row 10 cols 18-21)
+    pub const FIRE: u8 = 176;
+    pub const BUCKET: u8 = 177;
+    pub const WATER_BUCKET: u8 = 178;
+    pub const LAVA_BUCKET: u8 = 179;
 }
 
 pub type Rgba = [u8; 4];
@@ -1437,6 +1442,65 @@ pub fn build_atlas() -> Vec<u8> {
             p.put(x, 8, [168, 28, 24, 255]);
         }
     }
+    // 176 fire: animated-looking cross sprite of orange/yellow flames
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::FIRE };
+        p.clear();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let w = (x as f32 - 7.5).abs();
+                // tapering flame silhouette from a wide base to narrow tips
+                let height = 15.0 - (p.noise(x / 2, 0, 200) * 6.0).round();
+                let in_flame = (y as f32) <= height && w <= (y as f32 * 0.22 + 1.2);
+                let hole = p.noise(x, y, 201) > 0.62 && y < 10;
+                if in_flame && !hole {
+                    let c = if y < 4 {
+                        [255, 244, 170, 255]
+                    } else if y < 9 {
+                        [255, 196, 70, 255]
+                    } else if y < 13 {
+                        [255, 134, 42, 255]
+                    } else {
+                        [206, 66, 26, 255]
+                    };
+                    p.put(x, y, c);
+                }
+            }
+        }
+    }
+    // 177-179 buckets: iron bucket, water-filled and lava-filled
+    for (tile, fill) in [(t::BUCKET, None), (t::WATER_BUCKET, Some([48, 108, 206, 255])), (t::LAVA_BUCKET, Some([246, 142, 36, 255]))] {
+        let mut p = Painter { buf: &mut buf, tile };
+        p.clear();
+        for y in 4..14 {
+            let inset = if y < 6 { 2 } else if y < 12 { 1 } else { 2 };
+            for x in (2 + inset)..(14 - inset) {
+                let edge = x == 2 + inset || x == 13 - inset || y == 13;
+                let c = if edge {
+                    [116, 120, 128, 255]
+                } else if y == 4 {
+                    [196, 200, 208, 255]
+                } else if let Some(f) = fill {
+                    if y < 8 {
+                        if (x + y) % 3 == 0 { [255, 255, 255, 180] } else { f }
+                    } else {
+                        f
+                    }
+                } else {
+                    [154, 158, 166, 255]
+                };
+                p.put(x, y, c);
+            }
+        }
+        // handle arc
+        for x in 3..13 {
+            p.put(x, 3, [168, 172, 180, 255]);
+        }
+        for y in 4..7 {
+            p.put(3, y, [168, 172, 180, 255]);
+            p.put(12, y, [168, 172, 180, 255]);
+        }
+    }
     // 32 bookshelf
     {
         let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
@@ -2183,6 +2247,11 @@ mod tests {
         let plate_off = tile_avg(&buf, t::PRESSURE_PLATE_OFF);
         let plate_on = tile_avg(&buf, t::PRESSURE_PLATE_ON);
         assert!(plate_on[0] > plate_off[0], "lit pressure plate should be redder/brighter");
+        // fire is warm and has transparent pixels (cross sprite)
+        let fx = t::FIRE as usize % COLS;
+        let fy = t::FIRE as usize / COLS;
+        let fi = ((fy * TILE + 0) * SIZE + fx * TILE + 0) * 4;
+        assert_eq!(buf[fi + 3], 0, "fire sprite background must be transparent");
         let cherry = tile_avg(&buf, t::CHERRY_LEAVES);
         assert!(cherry[0] > 0.7 && cherry[2] > 0.55, "cherry leaves are not pink: {cherry:?}");
         let terra = tile_avg(&buf, t::TERRA_ORANGE);

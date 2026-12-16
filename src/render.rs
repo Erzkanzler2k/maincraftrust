@@ -2711,6 +2711,15 @@ impl Renderer {
                 }
                 self.player_burn = 4.0;
             }
+            let player_in_fire = self.world.get_block(ppos.x.floor() as i32, ppos.y.floor() as i32, ppos.z.floor() as i32) == FIRE
+                || self.world.get_block(eye_p.x.floor() as i32, eye_p.y.floor() as i32, eye_p.z.floor() as i32) == FIRE;
+            if player_in_fire {
+                if self.player_lava_hit <= 0.0 {
+                    self.player_lava_hit = 0.5;
+                    self.player.damage(1.5);
+                }
+                self.player_burn = self.player_burn.max(3.0);
+            }
             if self.player_burn > 0.0 {
                 self.player_burn = (self.player_burn - dt).max(0.0);
                 self.player_burn_tick -= dt;
@@ -2802,6 +2811,12 @@ impl Renderer {
                     let bz = pos.z.floor() as i32;
                     is_lava(world.get_block(bx, by, bz)) || is_lava(world.get_block(bx, by + 1, bz))
                 };
+                let in_fire_at = |world: &World, pos: Vec3| -> bool {
+                    let bx = pos.x.floor() as i32;
+                    let by = pos.y.floor() as i32;
+                    let bz = pos.z.floor() as i32;
+                    world.get_block(bx, by, bz) == FIRE || world.get_block(bx, by + 1, bz) == FIRE
+                };
                 for m in mobs.iter_mut() {
                     if m.health <= 0.0 {
                         continue;
@@ -2813,6 +2828,10 @@ impl Renderer {
                         if sizzle.is_none() {
                             sizzle = Some(m.pos);
                         }
+                    } else if in_fire_at(world, m.pos) {
+                        m.health -= 3.0 * dt;
+                        m.burning = m.burning.max(3.0);
+                        m.hurt_timer = m.hurt_timer.max(0.15);
                     }
                     if m.tick_burn(dt) {
                         m.health -= 1.0;
@@ -2829,6 +2848,10 @@ impl Renderer {
                         if sizzle.is_none() {
                             sizzle = Some(v.pos);
                         }
+                    } else if in_fire_at(world, v.pos) {
+                        v.health -= 3.0 * dt;
+                        v.burning = v.burning.max(3.0);
+                        v.hurt_timer = v.hurt_timer.max(0.15);
                     }
                     if v.tick_burn(dt) {
                         v.health -= 1.0;
@@ -2931,6 +2954,14 @@ impl Renderer {
             let quenched = self.world.tick_lava(dt);
             if let Some(&p) = quenched.first() {
                 self.audio.play(Sfx::LavaSizzle, Some(Vec3::new(p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5)));
+            }
+            let fire_events = self.world.tick_fire(dt);
+            for p in &fire_events {
+                let c = Vec3::new(p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5);
+                if c.distance(self.player.pos) < 18.0 {
+                    self.audio.play(Sfx::FireCrackle, Some(c));
+                    break;
+                }
             }
             let smelted = self.world.tick_furnaces(dt);
             for p in smelted {
@@ -3072,6 +3103,50 @@ impl Renderer {
 
         // ---- right-click edge: trading, stations and eating ----
         let mut rclick_used = false;
+        // buckets: scoop a liquid source, or place the carried liquid into the targeted cell
+        if rclick && !rclick_used {
+            if let Some(held_item) = held {
+                if held_item.id == items::ITEM_BUCKET {
+                    if let Some(lh) = self.world.raycast_liquid(eye, dir, PLAYER_REACH) {
+                        let fill = match lh.id {
+                            WATER => Some(items::ITEM_WATER_BUCKET),
+                            LAVA => Some(items::ITEM_LAVA_BUCKET),
+                            _ => None,
+                        };
+                        if let Some(fill_id) = fill {
+                            self.world.set_block(lh.block.x, lh.block.y, lh.block.z, AIR);
+                            self.world.notify_fluid(lh.block.x, lh.block.y, lh.block.z);
+                            let i = self.player.selected.min(8);
+                            self.player.inv.slots[i] = Some(ItemStack::new(fill_id, 1));
+                            let p = Vec3::new(lh.block.x as f32 + 0.5, lh.block.y as f32 + 0.5, lh.block.z as f32 + 0.5);
+                            self.audio.play(if lh.id == WATER { Sfx::Splash } else { Sfx::LavaSizzle }, Some(p));
+                            self.place_cooldown = 0.25;
+                            rclick_used = true;
+                        }
+                    }
+                } else if held_item.id == items::ITEM_WATER_BUCKET || held_item.id == items::ITEM_LAVA_BUCKET {
+                    if let Some(h) = hit {
+                        let t = h.block + h.normal;
+                        let cur = self.world.get_block(t.x, t.y, t.z);
+                        if (cur == AIR || (is_plant(cur) && cur != FIRE && cur != NETHER_PORTAL))
+                            && t.y >= 1
+                            && t.y < crate::world::WORLD_HEIGHT as i32
+                        {
+                            let fluid = if held_item.id == items::ITEM_WATER_BUCKET { WATER } else { LAVA };
+                            if self.world.set_block(t.x, t.y, t.z, fluid) {
+                                self.world.notify_fluid(t.x, t.y, t.z);
+                                let i = self.player.selected.min(8);
+                                self.player.inv.slots[i] = Some(ItemStack::new(items::ITEM_BUCKET, 1));
+                                self.place_cooldown = 0.25;
+                                let c = Vec3::new(t.x as f32 + 0.5, t.y as f32 + 0.5, t.z as f32 + 0.5);
+                                self.audio.play(if fluid == WATER { Sfx::Splash } else { Sfx::LavaSizzle }, Some(c));
+                                rclick_used = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if rclick && villager_is_target {
             let vi = villager_hit.unwrap().0;
             let v = &self.villagers[vi];
@@ -3093,13 +3168,19 @@ impl Renderer {
                         self.audio.play(Sfx::UiClick, Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
                     }
                     rclick_used = true;
-                } else if h.id == OBSIDIAN && held.map(|s| s.id) == Some(items::ITEM_IGNITER) {
+                } else if held.map(|s| s.id) == Some(items::ITEM_IGNITER) {
                     let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5);
-                    if self.world.try_ignite_portal(h.block.x, h.block.y, h.block.z) {
+                    if h.id == OBSIDIAN && self.world.try_ignite_portal(h.block.x, h.block.y, h.block.z) {
                         self.audio.play(Sfx::Craft, Some(c));
                     } else {
-                        self.audio.play(Sfx::CraftFail, None);
-                        self.toast = Some(("NEED A 4X5 OBSIDIAN FRAME".into(), 1.4));
+                        let t = h.block + h.normal;
+                        if self.world.ignite_at(t.x, t.y, t.z, (h.block.x, h.block.y, h.block.z)) {
+                            let fp = Vec3::new(t.x as f32 + 0.5, t.y as f32 + 0.5, t.z as f32 + 0.5);
+                            self.audio.play(Sfx::FireCrackle, Some(fp));
+                        } else {
+                            self.audio.play(Sfx::CraftFail, None);
+                            self.toast = Some(("CAN'T IGNITE THERE".into(), 1.3));
+                        }
                     }
                     rclick_used = true;
                 } else if h.id == CRAFTING_TABLE {

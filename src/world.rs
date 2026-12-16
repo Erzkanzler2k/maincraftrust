@@ -187,6 +187,11 @@ pub struct World {
     /// computed power level of dust cells (0..15), derived by resolve_redstone()
     pub dust_power: HashMap<(i32, i32, i32), u8>,
     pub redstone_dirty: bool,
+    /// active fire blocks and their remaining life (seconds), advanced by tick_fire
+    pub fire_cells: HashSet<(i32, i32, i32)>,
+    pub fire_life: HashMap<(i32, i32, i32), f32>,
+    pub fire_timer: f32,
+    fire_tick_count: u64,
     /// piston facing + extended state, keyed by base position
     pub pistons: HashMap<(i32, i32, i32), PistonState>,
     /// repeaters: facing, delay, output and pending delay timer
@@ -221,6 +226,10 @@ impl World {
             levers_on: HashSet::new(),
             dust_power: HashMap::new(),
             redstone_dirty: false,
+            fire_cells: HashSet::new(),
+            fire_life: HashMap::new(),
+            fire_timer: 0.0,
+            fire_tick_count: 0,
             pistons: HashMap::new(),
             repeaters: HashMap::new(),
             furnaces: HashMap::new(),
@@ -2194,6 +2203,13 @@ impl World {
         if (old == PISTON || old == STICKY_PISTON) && id != PISTON && id != STICKY_PISTON {
             self.pistons.remove(&(x, y, z));
         }
+        if id == FIRE {
+            self.fire_cells.insert((x, y, z));
+            self.fire_life.entry((x, y, z)).or_insert(4.0);
+        } else {
+            self.fire_cells.remove(&(x, y, z));
+            self.fire_life.remove(&(x, y, z));
+        }
         if is_redstone_component(old) || is_redstone_component(id) {
             self.redstone_dirty = true;
         } else {
@@ -2611,6 +2627,21 @@ impl World {
             }
         }
         self.redstone_dirty = !self.redstone_cells.is_empty();
+        self.fire_cells.clear();
+        self.fire_life.clear();
+        for (&(cx, cz), map) in &self.edits {
+            for (&idx, &id) in map {
+                if id == FIRE {
+                    let idx = idx as usize;
+                    let lx = idx % CHUNK_SIZE;
+                    let lz = (idx / CHUNK_SIZE) % CHUNK_SIZE;
+                    let y = idx / (CHUNK_SIZE * CHUNK_SIZE);
+                    let pos = (cx * 16 + lx as i32, y as i32, cz * 16 + lz as i32);
+                    self.fire_cells.insert(pos);
+                    self.fire_life.insert(pos, 4.0);
+                }
+            }
+        }
     }
 
     /// Power propagation: sources (levers on, redstone torches, ON plates) emit 15 into every
@@ -2952,6 +2983,86 @@ impl World {
         }
     }
 
+    /// Place a fire block in an air/replaceable plant cell that has solid support (below or the
+    /// clicked neighbour). Returns true if fire was placed.
+    pub fn ignite_at(&mut self, x: i32, y: i32, z: i32, support: (i32, i32, i32)) -> bool {
+        let cur = self.get_block(x, y, z);
+        if !(cur == AIR || (is_plant(cur) && cur != FIRE && cur != NETHER_PORTAL)) {
+            return false;
+        }
+        let below_solid = is_solid(self.get_block(x, y - 1, z));
+        let side_solid = is_solid(self.get_block(support.0, support.1, support.2));
+        if !below_solid && !side_solid {
+            return false;
+        }
+        self.set_block(x, y, z, FIRE)
+    }
+
+    /// Advance the fire simulation (one step every 0.8 s). Returns newly ignited positions.
+    pub fn tick_fire(&mut self, dt: f32) -> Vec<(i32, i32, i32)> {
+        const FIRE_TICK: f32 = 0.8;
+        const MAX_FIRE: usize = 256;
+        let mut ignited: Vec<(i32, i32, i32)> = Vec::new();
+        self.fire_timer += dt;
+        let mut steps = 0;
+        while self.fire_timer >= FIRE_TICK && steps < 2 {
+            self.fire_timer -= FIRE_TICK;
+            steps += 1;
+            self.fire_tick_count = self.fire_tick_count.wrapping_add(1);
+            let cells: Vec<(i32, i32, i32)> = self.fire_cells.iter().copied().collect();
+            for p in cells {
+                if !self.is_loaded(p.0, p.2) {
+                    continue;
+                }
+                if self.get_block(p.0, p.1, p.2) != FIRE {
+                    self.fire_cells.remove(&p);
+                    self.fire_life.remove(&p);
+                    continue;
+                }
+                let life = self.fire_life.get(&p).copied().unwrap_or(4.0) - FIRE_TICK;
+                let mut wet = false;
+                for d in DIRS6 {
+                    if is_liquid(self.get_block(p.0 + d.0, p.1 + d.1, p.2 + d.2)) {
+                        wet = true;
+                        break;
+                    }
+                }
+                let below = self.get_block(p.0, p.1 - 1, p.2);
+                let side = DIRS6.iter().any(|d| is_solid(self.get_block(p.0 + d.0, p.1 + d.1, p.2 + d.2)));
+                if wet || life <= 0.0 || (!is_solid(below) && !side) {
+                    self.set_block(p.0, p.1, p.2, AIR);
+                    continue;
+                }
+                self.fire_life.insert(p, life);
+                if self.fire_cells.len() < MAX_FIRE {
+                    let h = hash3(p.0, p.1, p.2, self.seed.wrapping_add((self.fire_tick_count as u32).wrapping_mul(7919)));
+                    let roll = h % 100;
+                    if roll < 35 {
+                        let d = DIRS6[((h >> 8) % 6) as usize];
+                        let n = (p.0 + d.0, p.1 + d.1, p.2 + d.2);
+                        let nid = self.get_block(n.0, n.1, n.2);
+                        if is_flammable(nid) && nid != FIRE {
+                            if self.set_block(n.0, n.1, n.2, FIRE) {
+                                ignited.push(n);
+                            }
+                        } else if roll < 12
+                            && (nid == AIR || (is_plant(nid) && nid != FIRE && nid != NETHER_PORTAL))
+                            && is_solid(self.get_block(n.0, n.1 - 1, n.2))
+                        {
+                            if self.set_block(n.0, n.1, n.2, FIRE) {
+                                ignited.push(n);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.fire_timer > FIRE_TICK {
+            self.fire_timer = 0.0;
+        }
+        ignited
+    }
+
     /// Check whether an obsidian frame (outer 4 x 5, interior 2 x 3 air) sits at (x0, y0, z0).
     /// `axis_x` true: the frame plane spans X (constant z); false: spans Z (constant x).
     fn portal_frame_ok(&self, x0: i32, y0: i32, z0: i32, axis_x: bool) -> bool {
@@ -3126,6 +3237,15 @@ impl World {
     }
 
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<RayHit> {
+        self.raycast_impl(origin, dir, max_dist, false)
+    }
+
+    /// Raycast that stops at liquid blocks instead of passing through them (bucket scooping).
+    pub fn raycast_liquid(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<RayHit> {
+        self.raycast_impl(origin, dir, max_dist, true)
+    }
+
+    fn raycast_impl(&self, origin: Vec3, dir: Vec3, max_dist: f32, liquids: bool) -> Option<RayHit> {
         let dir = dir.normalize_or_zero();
         if dir == Vec3::ZERO {
             return None;
@@ -3151,7 +3271,12 @@ impl World {
         for _ in 0..256 {
             let id = self.get_block(voxel.x, voxel.y, voxel.z);
             if id != AIR {
-                if !is_liquid(id) {
+                if liquids {
+                    if is_liquid(id) {
+                        return Some(RayHit { block: voxel, normal, id, dist: t });
+                    }
+                    return None; // any solid blocks the view of the liquid
+                } else if !is_liquid(id) {
                     return Some(RayHit { block: voxel, normal, id, dist: t });
                 }
             }
@@ -4943,6 +5068,114 @@ mod tests {
         assert_eq!(w2.get_block(5, y, 6), REPEATER_ON);
         w2.resolve_redstone();
         assert_eq!(w2.get_block(6, y, 6), REDSTONE_LAMP_ON, "repeater still powers the lamp");
+        let _ = std::fs::remove_file(&path);
+    }
+
+
+    #[test]
+    fn fire_ignites_spreads_burns_out_and_is_extinguished_by_water() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        // needs support
+        assert!(!w.ignite_at(4, y + 4, 4, (4, y + 5, 4)), "no solid support -> no fire");
+        assert!(w.ignite_at(4, y, 4, (4, py, 4)), "solid ground supports fire");
+        assert_eq!(w.get_block(4, y, 4), FIRE);
+        assert!(w.fire_cells.contains(&(4, y, 4)));
+        // fire does not ignite inside a solid block
+        assert!(!w.ignite_at(4, py, 4, (4, py, 4)));
+
+        // spread into a flammable neighbour (planks): try a few ignition spots so the
+        // deterministic spread roll is guaranteed to connect in this test
+        let mut spread = false;
+        for (cx, cz) in [(4, 4), (5, 4), (4, 5), (3, 3), (6, 6), (2, 6), (6, 2), (7, 4), (4, 7)] {
+            let (mut w2, py2) = water_arena();
+            let y2 = py2 + 1;
+            w2.set_block(cx, py2, cz, STONE);
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    if dx == 0 && dz == 0 {
+                        continue;
+                    }
+                    w2.set_block(cx + dx, y2, cz + dz, OAK_PLANKS);
+                }
+            }
+            if !w2.ignite_at(cx, y2, cz, (cx, py2, cz)) {
+                continue;
+            }
+            for _ in 0..20 {
+                let ignited = w2.tick_fire(0.8);
+                if !ignited.is_empty() || w2.fire_cells.len() > 1 {
+                    spread = true;
+                    break;
+                }
+            }
+            if spread {
+                // the burned planks turned into fire (consumed)
+                assert!(w2.fire_cells.len() <= 10);
+                break;
+            }
+        }
+        assert!(spread, "fire must spread to a flammable block");
+
+        // fire on bare stone burns out on its own
+        let (mut w3, py3) = water_arena();
+        let y3 = py3 + 1;
+        assert!(w3.ignite_at(4, y3, 4, (4, py3, 4)));
+        for _ in 0..12 {
+            w3.tick_fire(0.8);
+        }
+        assert_eq!(w3.get_block(4, y3, 4), AIR, "fire must burn out after its life time");
+        assert!(w3.fire_cells.is_empty());
+
+        // water next to fire extinguishes it
+        let (mut w4, py4) = water_arena();
+        let y4 = py4 + 1;
+        assert!(w4.ignite_at(4, y4, 4, (4, py4, 4)));
+        w4.set_block(5, y4, 4, WATER);
+        w4.tick_fire(0.8);
+        assert_eq!(w4.get_block(4, y4, 4), AIR, "water must extinguish adjacent fire");
+    }
+
+    #[test]
+    fn liquid_raycast_finds_sources_and_ignores_solids() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, WATER);
+        w.set_block(6, y, 4, STONE);
+        let origin = Vec3::new(0.5, y as f32 + 0.5, 4.5);
+        let dir = Vec3::new(1.0, 0.0, 0.0);
+        let lh = w.raycast_liquid(origin, dir, 8.0).expect("liquid hit");
+        assert_eq!(lh.id, WATER);
+        assert_eq!(lh.block.x, 4, "raycast_liquid stops at the water cell");
+        let solid_hit = w.raycast(origin, dir, 8.0).expect("solid hit");
+        assert_eq!(solid_hit.id, STONE, "normal raycast passes through water to the stone");
+        assert_eq!(solid_hit.block.x, 6);
+        // nothing solid in the way -> nothing hit by either ray
+        w.set_block(6, y, 4, AIR);
+        assert!(w.raycast_liquid(origin, dir, 8.0).is_some(), "still hits the water");
+        // lava source too
+        w.set_block(4, y, 4, LAVA);
+        assert_eq!(w.raycast_liquid(origin, dir, 8.0).map(|h| h.id), Some(LAVA));
+        // a stone in front blocks the liquid ray
+        w.set_block(2, y, 4, STONE);
+        assert!(w.raycast_liquid(origin, dir, 8.0).is_none());
+    }
+
+    #[test]
+    fn fire_cells_survive_save_load() {
+        use crate::player::{Player, PlayerSave};
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        assert!(w.ignite_at(4, y, 4, (4, py, 4)));
+        let p = Player::new(Vec3::new(2.5, py as f32 + 3.0, 4.5));
+        let ps = PlayerSave::from_player(&p);
+        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_fire.mcr", std::process::id()));
+        let path = path_buf.to_str().unwrap().to_string();
+        w.save_with_nether(&path, &ps, &[], None).expect("save");
+        let (mut w2, _p, _m, _o) = World::load_full(&path).expect("load");
+        assert!(w2.fire_cells.contains(&(4, y, 4)), "fire cells rebuilt from edits on load");
+        w2.ensure_chunk(0, 0);
+        assert_eq!(w2.get_block(4, y, 4), FIRE, "fire block restored");
         let _ = std::fs::remove_file(&path);
     }
 

@@ -135,6 +135,8 @@ pub const PRESSURE_PLATE_OFF: u8 = 98;
 pub const PRESSURE_PLATE_ON: u8 = 99;
 pub const REPEATER_OFF: u8 = 100;
 pub const REPEATER_ON: u8 = 101;
+/// burning fire block (ignited with the portal igniter, spreads over flammable blocks)
+pub const FIRE: u8 = 102;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -161,7 +163,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 102;
+pub const BLOCK_COUNT: usize = 103;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -293,6 +295,18 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: PRESSURE_PLATE_OFF, ..plant("Pressure Plate", t::PRESSURE_PLATE_ON, PRESSURE_PLATE_OFF) },  // 99
     BlockDef { drop: REPEATER_OFF, ..plant("Repeater", t::REPEATER_OFF, REPEATER_OFF) },                        // 100
     BlockDef { drop: REPEATER_OFF, ..plant("Repeater", t::REPEATER_ON, REPEATER_OFF) },                         // 101
+    BlockDef {
+        name: "Fire",
+        kind: BlockKind::Plant,
+        top: t::FIRE,
+        bottom: t::FIRE,
+        side: t::FIRE,
+        solid: false,
+        opaque: false,
+        hardness: 0.0,
+        drop: AIR,
+        replaceable: false,
+    }, // 102
 ];
 
 #[inline]
@@ -364,6 +378,30 @@ pub fn flow_lava(level: u8) -> u8 {
     LAVA_FLOW1 + (level.clamp(1, LAVA_FLOW_MAX) - 1)
 }
 
+/// Blocks that catch fire and are consumed by it.
+#[inline]
+pub fn is_flammable(id: u8) -> bool {
+    matches!(
+        id,
+        OAK_LOG
+            | BIRCH_LOG
+            | CHERRY_LOG
+            | JUNGLE_LOG
+            | OAK_PLANKS
+            | BOOKSHELF
+            | CRAFTING_TABLE
+            | CHEST
+            | OAK_LEAVES
+            | BIRCH_LEAVES
+            | CHERRY_LEAVES
+            | JUNGLE_LEAVES
+            | ACACIA_LEAVES
+            | WOOL_WHITE
+            | DOOR_CLOSED
+    ) || (WOOL_WHITE..=WOOL_BLACK).contains(&id)
+        || (id != FIRE && def(id).kind == BlockKind::Plant)
+}
+
 #[inline]
 pub fn is_redstone_dust(id: u8) -> bool {
     id == REDSTONE_WIRE
@@ -400,6 +438,7 @@ pub fn placeable() -> Vec<u8> {
                 && id != DOOR_OPEN
                 && id != NETHER_PORTAL
                 && id != PISTON_HEAD
+                && id != FIRE
                 && def(id).kind != BlockKind::Liquid
         })
         .collect()

@@ -517,6 +517,7 @@ fn render_sfx(ev: Sfx) -> Clip {
         Sfx::VillagerHurt => 34,
         Sfx::VillagerDeath => 35,
         Sfx::LavaSizzle => 36,
+        Sfx::FireCrackle => 37,
         _ => 40,
     });
     let samples = match ev {
@@ -639,6 +640,18 @@ fn render_sfx(ev: Sfx) -> Clip {
                 v = noise(0.4, 5000.0, 1500.0, 0.01, 0.18, 0.6, &mut rng);
             }
             finish(v, 0.8)
+        }
+        Sfx::FireCrackle => {
+            // dry crackling: filtered noise bed with a few sharp pops
+            let bed = noise(0.5, 3200.0, 600.0, 0.02, 0.22, 0.55, &mut rng);
+            let mut parts: Vec<(f32, Vec<f32>)> = vec![(0.0, bed)];
+            for k in 0..4 {
+                let at = 0.04 + k as f32 * 0.1 + rng.range(0.0, 0.03);
+                let mut pop = noise(0.03, 6000.0, 1200.0, 0.001, 0.012, 0.9, &mut rng);
+                synth::soft_limit(&mut pop, 0.7);
+                parts.push((at, pop));
+            }
+            mix_all(&parts, 0.55, 0.72)
         }
         Sfx::LavaSizzle => {
             // steam hiss when water meets lava or something touches it
@@ -1276,6 +1289,7 @@ mod tests {
             Sfx::VillagerHurt,
             Sfx::VillagerDeath,
             Sfx::LavaSizzle,
+            Sfx::FireCrackle,
         ];
         for k in mobs {
             events.push(Sfx::MobAmbient(k));
