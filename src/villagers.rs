@@ -1385,14 +1385,26 @@ pub fn update_villagers(world: &mut World, villagers: &mut Vec<Villager>, mobs: 
         }
 
         // when a worker is stuck against an obstacle, sidestep for a moment
-        if v.detour_timer > 0.0 && wish.length_squared() > 0.01 && v.task != WorkTask::Idle {
+        if v.detour_timer > 0.0 && wish.length_squared() > 0.01 {
             wish = v.detour_dir;
         }
+        // never step out of loaded chunks when standing in generated terrain
+        if wish.length_squared() > 0.01 {
+            let cx = v.pos.x.floor() as i32;
+            let cz = v.pos.z.floor() as i32;
+            let nx = (v.pos.x + wish.x * 0.8).floor() as i32;
+            let nz = (v.pos.z + wish.z * 0.8).floor() as i32;
+            if world.is_loaded(cx, cz) && !world.is_loaded(nx, nz) {
+                wish = Vec3::ZERO;
+            }
+        }
+        // clamp the physics step so coarse test/UI ticks cannot tunnel villagers through terrain
+        let mdt = dt.min(0.1);
         let target = wish * speed;
-        let k = 1.0 - (-8.0 * dt).exp();
+        let k = 1.0 - (-8.0 * mdt).exp();
         v.vel.x += (target.x - v.vel.x) * k;
         v.vel.z += (target.z - v.vel.z) * k;
-        v.vel.y = (v.vel.y - 28.0 * dt).max(-50.0);
+        v.vel.y = (v.vel.y - 28.0 * mdt).max(-50.0);
 
         if wish.length_squared() > 0.01 {
             let target_yaw = wish.x.atan2(wish.z);
@@ -1423,16 +1435,17 @@ pub fn update_villagers(world: &mut World, villagers: &mut Vec<Villager>, mobs: 
             }
         }
         let mut og = v.on_ground;
-        move_mob(world, &mut v.pos, &mut v.vel, VILLAGER_HALF_WIDTH, VILLAGER_HEIGHT, dt, &mut og, true);
+        move_mob(world, &mut v.pos, &mut v.vel, VILLAGER_HALF_WIDTH, VILLAGER_HEIGHT, mdt, &mut og, true);
         v.on_ground = og;
         let hs = (v.vel.x * v.vel.x + v.vel.z * v.vel.z).sqrt();
         v.walking = hs > 0.2;
         if v.walking {
-            v.walk_phase += dt * (4.0 + hs * 2.2);
+            v.walk_phase += mdt * (4.0 + hs * 2.2);
         }
         if v.on_ground && wish.length_squared() > 0.1 && hs < 0.3 {
             v.wander_timer = 0.0;
-            if v.task != WorkTask::Idle && v.detour_timer <= 0.0 {
+            let needs_detour = v.task != WorkTask::Idle || night || v.flee_timer > 0.0;
+            if needs_detour && v.detour_timer <= 0.0 {
                 let perp = Vec3::new(-wish.z, 0.0, wish.x);
                 let side = if rng.f32() < 0.5 { 1.0 } else { -1.0 };
                 v.detour_dir = perp * side;

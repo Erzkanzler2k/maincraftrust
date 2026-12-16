@@ -88,6 +88,7 @@ pub const SHAFT_CELL: i32 = 96;
 pub const LAVA_FALL_CELL: i32 = 40;
 pub const MONUMENT_CELL: i32 = 448;
 pub const BRIDGE_CELL: i32 = 96;
+pub const ROCK_ARCH_CELL: i32 = 160;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -146,6 +147,13 @@ impl Biome {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OceanFeature {
+    None,
+    Reef,
+    Trench,
+}
+
 #[derive(Clone, Copy)]
 pub struct ColumnInfo {
     pub height: i32,
@@ -153,6 +161,14 @@ pub struct ColumnInfo {
     pub temp: f32,
     /// 0 outside the badlands, 1 deep inside; drives height blending and surface dithering
     pub blend: f32,
+    /// 0..1 canyon carving strength at this column (stepped walls + layered rock strata)
+    pub canyon: f32,
+    /// 0..1 terraced plateau uplift strength
+    pub plateau: f32,
+    /// ocean special feature (shallow reef shelf, deep trench)
+    pub ocean: OceanFeature,
+    /// true for land islands raised inside the open ocean (archipelagos)
+    pub island: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -193,6 +209,15 @@ fn badlands_block(y: i32, wx: i32, wz: i32, seed: u32) -> u8 {
     let wobble = (perlin2(wx as f32 * 0.05, wz as f32 * 0.05, seed.wrapping_add(707)) * 2.5).round() as i32
         + (perlin2(wx as f32 * 0.019, wz as f32 * 0.019, seed.wrapping_add(708)) * 4.0).round() as i32;
     let k = y.div_euclid(2) + wobble + 900;
+    PALETTE[k.rem_euclid(PALETTE.len() as i32) as usize]
+}
+
+/// Layered rock strata used for canyon walls and floors: banded stone, sandstone,
+/// gravel and occasional terracotta seams.
+fn canyon_block(y: i32, wx: i32, wz: i32, seed: u32) -> u8 {
+    const PALETTE: [u8; 8] = [STONE, STONE, SANDSTONE, GRAVEL, STONE, TERRA_ORANGE, STONE, TERRA_RED];
+    let wobble = (perlin2(wx as f32 * 0.04, wz as f32 * 0.04, seed.wrapping_add(5310)) * 2.0).round() as i32;
+    let k = y.div_euclid(3) + wobble + 1000;
     PALETTE[k.rem_euclid(PALETTE.len() as i32) as usize]
 }
 
@@ -450,13 +475,40 @@ impl World {
         }
     }
 
+    /// Canyon corridor influence 0..1: winding dry canyons carved into inland terrain with
+    /// stepped terraces and layered rock walls.
+    pub fn canyon_strength(&self, x: i32, z: i32) -> f32 {
+        let s = self.seed;
+        let fx = x as f32;
+        let fz = z as f32;
+        let wfx = fx + perlin2(fx * 0.009, fz * 0.009, s.wrapping_add(5200)) * 34.0
+            + perlin2(fx * 0.031, fz * 0.031, s.wrapping_add(5201)) * 9.0;
+        let wfz = fz + perlin2(fx * 0.009, fz * 0.009, s.wrapping_add(5202)) * 34.0
+            + perlin2(fx * 0.031, fz * 0.031, s.wrapping_add(5203)) * 9.0;
+        let n = fbm2(wfx * 0.00135, wfz * 0.00135, 2, s.wrapping_add(5210))
+            + perlin2(fx * 0.008, fz * 0.008, s.wrapping_add(5211)) * 0.012;
+        let w = 0.040f32;
+        let d = n.abs();
+        if d >= w {
+            0.0
+        } else {
+            let t = 1.0 - d / w;
+            t * t * (3.0 - 2.0 * t)
+        }
+    }
+
     pub fn column_info(&self, x: i32, z: i32) -> ColumnInfo {
         let s = self.seed;
         let fx = x as f32;
         let fz = z as f32;
         let cont = fbm2(fx * 0.0022, fz * 0.0022, 3, s);
         let mask = smoothstep(0.08, 0.5, cont);
-        let raw = self.base_height(x, z);
+        let base_raw = self.base_height(x, z);
+        // high mountain ranges: ridged uplift inland so peaks rise above the snow line
+        let range = perlin2(fx * 0.0045, fz * 0.0045, s.wrapping_add(6100));
+        let peak = (1.0 - perlin2(fx * 0.0072, fz * 0.0072, s.wrapping_add(6101)).abs()).clamp(0.0, 1.0);
+        let uplift = smoothstep(-0.05, 0.35, cont) * smoothstep(0.05, 0.45, range) * (5.0 + 30.0 * peak * peak);
+        let raw = base_raw + uplift;
         // domain warp makes biome borders ragged and natural instead of smooth contours
         let wfx = fx + perlin2(fx * 0.013, fz * 0.013, s.wrapping_add(555)) * 28.0
             + perlin2(fx * 0.047, fz * 0.047, s.wrapping_add(556)) * 7.0;
@@ -500,6 +552,15 @@ impl World {
             Biome::Plains
         };
 
+        // terraced plateaus: flat mesa-like uplifts in dry/open biomes
+        let pl_n = perlin2(fx * 0.0055, fz * 0.0055, s.wrapping_add(6200))
+            + perlin2(fx * 0.018, fz * 0.018, s.wrapping_add(6201)) * 0.22;
+        let plateau = if matches!(biome, Biome::Savanna | Biome::Desert | Biome::Badlands | Biome::Plains | Biome::Mountains) {
+            smoothstep(0.32, 0.44, pl_n)
+        } else {
+            0.0
+        };
+
         // mesa terraces blend smoothly into the surrounding terrain (no cliff at the border)
         let mut hf = raw;
         if biome == Biome::Badlands {
@@ -516,6 +577,70 @@ impl World {
         } else if biome == Biome::BambooJungle {
             hf = raw + 0.5;
         }
+        if plateau > 0.0 && raw > SEA_LEVEL as f32 + 4.0 && raw < 88.0 {
+            let t = ((raw - 60.0) / 4.0).max(0.0);
+            let stepped = 60.0 + (t.floor() + smoothstep(0.65, 0.95, t.fract())) * 4.0;
+            let lifted = stepped + 9.0;
+            hf += (lifted - hf) * plateau;
+        }
+
+        // canyons: winding dry gorges with stepped terraces
+        let mut canyon = 0.0f32;
+        if !matches!(biome, Biome::Ocean | Biome::Beach | Biome::Swamp) && raw > SEA_LEVEL as f32 + 10.0 {
+            let cs = self.canyon_strength(x, z);
+            if cs > 0.0 {
+                canyon = cs;
+                let depth = 18.0 + (perlin2(fx * 0.0075, fz * 0.0075, s.wrapping_add(5103)) * 0.5 + 0.5) * 16.0;
+                let carved = (hf - depth * cs).max((SEA_LEVEL + 3) as f32);
+                let q = carved / 4.0;
+                let stepped = (q.floor() + smoothstep(0.55, 0.95, q.fract())) * 4.0;
+                let inner = stepped * (1.0 - cs) + carved * cs;
+                let edge = smoothstep(0.0, 0.3, cs);
+                hf += (inner - hf) * edge;
+            }
+        }
+
+        // ocean: archipelagos (islands in open ocean), trenches and shallow reef shelves
+        let was_ocean = biome == Biome::Ocean;
+        let mut ocean_feat = OceanFeature::None;
+        let mut island = false;
+        if was_ocean {
+            let cluster = perlin2(fx * 0.0035, fz * 0.0035, s.wrapping_add(6300));
+            let arch = fbm2(fx * 0.008, fz * 0.008, 2, s.wrapping_add(6301));
+            // keep archipelagos offshore (open deep ocean), not hugging the mainland coast
+            if cont < -0.34 && cluster > 0.22 {
+                let isl = smoothstep(0.30, 0.48, arch);
+                if isl > 0.0 {
+                    let target = SEA_LEVEL as f32 + 2.0 + smoothstep(0.32, 0.58, arch) * 9.0
+                        + perlin2(fx * 0.04, fz * 0.04, s.wrapping_add(6302)) * 1.5;
+                    hf += (target - hf) * isl;
+                }
+            }
+            if hf <= SEA_LEVEL as f32 + 0.4 {
+                let tr = perlin2(fx * 0.005, fz * 0.005, s.wrapping_add(6320))
+                    + perlin2(fx * 0.018, fz * 0.018, s.wrapping_add(6321)) * 0.25;
+                let tw = smoothstep(0.30, 0.55, tr);
+                if tw > 0.0 {
+                    hf -= tw * 20.0;
+                    if tw > 0.5 {
+                        ocean_feat = OceanFeature::Trench;
+                    }
+                }
+                let rf = fbm2(fx * 0.02, fz * 0.02, 2, s.wrapping_add(6330))
+                    + perlin2(fx * 0.05, fz * 0.05, s.wrapping_add(6331)) * 0.2;
+                let rw = smoothstep(0.22, 0.42, rf) * (1.0 - tw);
+                if rw > 0.0 {
+                    let shelf = SEA_LEVEL as f32 - 4.0 - smoothstep(0.1, 0.4, rf) * 1.5;
+                    if shelf > hf {
+                        hf += (shelf - hf) * rw;
+                    }
+                    if rw > 0.5 && ocean_feat != OceanFeature::Trench {
+                        ocean_feat = OceanFeature::Reef;
+                    }
+                }
+            }
+        }
+
         // rivers: winding channels carved below sea level through low and mid land
         if !matches!(biome, Biome::Ocean | Biome::Beach | Biome::Badlands) && cont > -0.15 && raw < 82.0 {
             let rs = self.river_strength(x, z);
@@ -538,11 +663,43 @@ impl World {
                 }
             }
         }
+
+        // expressive coastlines: coves, spits and headlands near the shoreline
+        if !was_ocean && !matches!(biome, Biome::Swamp | Biome::Ocean | Biome::Beach) {
+            let near = 1.0 - smoothstep(0.0, 6.0, (hf - SEA_LEVEL as f32).abs());
+            if near > 0.0 {
+                // bias slightly inward so shorelines gain coves and spits without creating new dry land
+                hf += near * (perlin2(fx * 0.032, fz * 0.032, s.wrapping_add(6401)) * 1.8 - 0.9);
+            }
+        }
         let height = (hf.round() as i32).clamp(4, WORLD_HEIGHT as i32 - 6);
 
-        // coast, beach and mountains are decided after the height is known
-        if biome == Biome::Ocean && height >= SEA_LEVEL - 3 {
-            biome = Biome::Beach;
+        // coast, beach, islands and mountains are decided after the height is known
+        if was_ocean {
+            if height > SEA_LEVEL + 1 {
+                island = true;
+                biome = if temp > 0.2 {
+                    if humid < -0.1 { Biome::Desert } else { Biome::Savanna }
+                } else if temp < -0.2 {
+                    if humid > 0.05 { Biome::Taiga } else { Biome::Snowy }
+                } else if temp > 0.04 && humid > 0.2 {
+                    if weird > 0.1 { Biome::BambooJungle } else { Biome::Jungle }
+                } else if humid > 0.1 {
+                    if temp <= 0.04 && weird < -0.03 { Biome::DarkForest } else { Biome::Forest }
+                } else {
+                    Biome::Plains
+                };
+                if height <= SEA_LEVEL + 2 {
+                    biome = Biome::Beach;
+                    island = false;
+                }
+                ocean_feat = OceanFeature::None;
+            } else if height >= SEA_LEVEL - 2 {
+                biome = Biome::Beach;
+                ocean_feat = OceanFeature::None;
+            } else {
+                biome = Biome::Ocean;
+            }
         } else if biome != Biome::Badlands && biome != Biome::Ocean
             && cont < -0.2 && height <= SEA_LEVEL + 2 && self.near_water(x, z)
         {
@@ -552,10 +709,20 @@ impl World {
         if height > 86 && mask > 0.35 && !matches!(biome, Biome::Ocean | Biome::Beach | Biome::Badlands) {
             biome = Biome::Mountains;
         }
-        if biome == Biome::Ocean && height < SEA_LEVEL - 2 && cont > -0.36 {
-            biome = Biome::Ocean;
+        if biome != Biome::Ocean && biome != Biome::Beach {
+            ocean_feat = OceanFeature::None;
         }
-        ColumnInfo { height, biome, temp, blend: if biome == Biome::Badlands { bad_w } else { 0.0 } }
+        let canyon = if biome != Biome::Ocean && biome != Biome::Beach && height > SEA_LEVEL { canyon } else { 0.0 };
+        ColumnInfo {
+            height,
+            biome,
+            temp,
+            blend: if biome == Biome::Badlands { bad_w } else { 0.0 },
+            canyon,
+            plateau,
+            ocean: ocean_feat,
+            island,
+        }
     }
 
     pub fn ensure_chunk(&mut self, cx: i32, cz: i32) {
@@ -622,10 +789,24 @@ impl World {
                     Biome::Snowy => (SNOW, DIRT),
                     Biome::Ocean => (if hash3(wx, 0, wz, s.wrapping_add(71)) % 3 == 0 { SAND } else { GRAVEL }, GRAVEL),
                     Biome::Mountains => {
-                        if col.height > 96 { (SNOW, STONE) } else if col.height > 82 { (STONE, STONE) } else { (GRASS, DIRT) }
+                        if col.height > 98 {
+                            (SNOW, SNOW)
+                        } else if col.height > 84 {
+                            (STONE, STONE)
+                        } else {
+                            (GRASS, DIRT)
+                        }
                     }
                     _ => (GRASS, DIRT),
                 };
+                // ocean special features: shallow sandy/gravel reef shelves and deep gravel trenches
+                if col.ocean == OceanFeature::Reef && col.height <= SEA_LEVEL {
+                    top_id = if hash3(wx, 0, wz, s.wrapping_add(6340)) % 4 == 0 { GRAVEL } else { SAND };
+                    sub_id = SAND;
+                } else if col.ocean == OceanFeature::Trench && col.height <= SEA_LEVEL {
+                    top_id = GRAVEL;
+                    sub_id = GRAVEL;
+                }
                 // river and lake beds: gravel/sand floors under inland water
                 if col.height <= SEA_LEVEL && !matches!(surf_biome, Biome::Ocean | Biome::Beach | Biome::Swamp) {
                     let hsel = hash3(wx, 0, wz, s.wrapping_add(4301)) % 4;
@@ -639,6 +820,8 @@ impl World {
                     sub_id = GRAVEL;
                 }
 
+                let canyon_col = col.canyon > 0.25 && col.height > SEA_LEVEL;
+                let strata_floor = (h - 44).max(3);
                 for y in 0..=h {
                     let id = if y == 0 {
                         BEDROCK
@@ -649,6 +832,12 @@ impl World {
                             RED_SAND
                         } else {
                             badlands_block(y, wx, wz, s)
+                        }
+                    } else if canyon_col && y >= strata_floor {
+                        if y == h && hash3(wx, y, wz, s.wrapping_add(5300)) % 7 == 0 {
+                            GRAVEL
+                        } else {
+                            canyon_block(y, wx, wz, s)
                         }
                     } else if y == h {
                         top_id
@@ -894,7 +1083,7 @@ impl World {
                 let wx = gx * 4 + (hv % 3) as i32;
                 let wz = gz * 4 + ((hv >> 3) % 3) as i32;
                 let col = self.column_info(wx, wz);
-                if col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 14 {
+                if col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 14 || col.canyon > 0.3 {
                     continue;
                 }
                 // low-frequency density field: dense woods alternate with glades and meadows
@@ -1775,6 +1964,16 @@ impl World {
                 }
             }
         }
+        // natural rock arches (13 along the span, 3 deep: padding 8)
+        let (gx0, gx1) = ((x0 - 8).div_euclid(ROCK_ARCH_CELL), (x1 + 8).div_euclid(ROCK_ARCH_CELL));
+        let (gz0, gz1) = ((z0 - 8).div_euclid(ROCK_ARCH_CELL), (z1 + 8).div_euclid(ROCK_ARCH_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((ax, az, orient, _)) = self.rock_arch_site(gx, gz) {
+                    self.build_rock_arch(blocks, cx, cz, ax, az, orient);
+                }
+            }
+        }
         // ocean monuments (17x17 footprint: padding 9)
         let (gx0, gx1) = ((x0 - 9).div_euclid(MONUMENT_CELL), (x1 + 9).div_euclid(MONUMENT_CELL));
         let (gz0, gz1) = ((z0 - 9).div_euclid(MONUMENT_CELL), (z1 + 9).div_euclid(MONUMENT_CELL));
@@ -1793,6 +1992,83 @@ impl World {
                 if let Some((wx, wz)) = self.bridge_site(gx, gz) {
                     if let Some((lx, rx, dy)) = self.bridge_span(wx, wz) {
                         self.build_bridge(blocks, cx, cz, wx, wz, lx, rx, dy);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Deterministic natural rock arch site for cell (gx, gz) of the 160-block grid: one cell in
+    /// three on suitable dry terrain. Returns (center x, center z, orientation 0=X/1=Z, hash).
+    pub fn rock_arch_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, u8, u32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(9100));
+        if (hv >> 20) % 3 != 0 {
+            return None;
+        }
+        let wx = gx * ROCK_ARCH_CELL + 24 + (hv % 112) as i32;
+        let wz = gz * ROCK_ARCH_CELL + 24 + ((hv >> 8) % 112) as i32;
+        let orient = ((hv >> 16) & 1) as u8;
+        let center = self.column_info(wx, wz);
+        if !matches!(
+            center.biome,
+            Biome::Mountains | Biome::Plains | Biome::Savanna | Biome::Desert | Biome::Badlands | Biome::Snowy | Biome::Taiga | Biome::Forest
+        ) || center.height <= SEA_LEVEL + 3
+            || center.height > WORLD_HEIGHT as i32 - 26
+        {
+            return None;
+        }
+        for step in -7..=7i32 {
+            for d in -1..=1i32 {
+                let (x, z) = if orient == 0 { (wx + step, wz + d) } else { (wx + d, wz + step) };
+                let c = self.column_info(x, z);
+                if c.height <= SEA_LEVEL + 2 || c.height > WORLD_HEIGHT as i32 - 22 || (c.height - center.height).abs() > 6 {
+                    return None;
+                }
+                if matches!(c.biome, Biome::Ocean | Biome::Beach | Biome::Swamp) || c.canyon > 0.4 {
+                    return None;
+                }
+            }
+        }
+        Some((wx, wz, orient, hv))
+    }
+
+    /// Builds a two-legged natural rock arch (span 13, rise 5, 3 thick) over the terrain.
+    fn build_rock_arch(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, orient: u8) {
+        let s = self.seed;
+        let center_biome = self.column_info(wx, wz).biome;
+        let (primary, accent, cap): (u8, u8, u8) = match center_biome {
+            Biome::Desert => (SANDSTONE, SAND, SANDSTONE),
+            Biome::Badlands => (SANDSTONE, TERRA_ORANGE, TERRA_RED),
+            Biome::Snowy | Biome::Taiga => (STONE, COBBLE, SNOW),
+            Biome::Mountains => (STONE, COBBLE, SNOW),
+            _ => (STONE, MOSSY_COBBLE, COBBLE),
+        };
+        let mut gy = SEA_LEVEL;
+        for step in -7..=7i32 {
+            for d in -2..=2i32 {
+                let (x, z) = if orient == 0 { (wx + step, wz + d) } else { (wx + d, wz + step) };
+                gy = gy.max(self.column_info(x, z).height);
+            }
+        }
+        let mat = |y: i32, x: i32, z: i32| -> u8 {
+            let h = hash3(x, y, z, s.wrapping_add(9110)) % 10;
+            if h < 7 { primary } else if h < 9 { accent } else { cap }
+        };
+        for step in -6..=6i32 {
+            let t = step as f32 / 6.0;
+            let rise = ((1.0 - t * t).max(0.0).sqrt() * 5.0).round() as i32;
+            let top = gy + 7 + rise;
+            for d in -1..=1i32 {
+                let (x, z) = if orient == 0 { (wx + step, wz + d) } else { (wx + d, wz + step) };
+                let g = self.column_info(x, z).height;
+                let (from, to) = if step.abs() >= 4 {
+                    ((g + 1).max(SEA_LEVEL + 1), top)
+                } else {
+                    (top - 2, top)
+                };
+                for y in from..=to {
+                    if y > 1 && y < WORLD_HEIGHT as i32 {
+                        self.stamp(blocks, cx, cz, x, y, z, mat(y, x, z), true);
                     }
                 }
             }
@@ -7650,6 +7926,188 @@ mod tests {
             }
         }
         assert!(pillars > 0, "bridge should have log pillars into the riverbed");
+    }
+
+
+    #[test]
+    fn canyons_plateaus_peaks_islands_reefs_trenches_and_arches_generate() {
+        let seeds = [42u32, 1, 777, 20261214, 31337];
+        let mut canyon: Option<(u32, i32, i32, i32)> = None;
+        let mut plateau: Option<(u32, i32, i32)> = None;
+        let mut peak: Option<(u32, i32, i32, i32)> = None;
+        let mut island: Option<(u32, i32, i32)> = None;
+        let mut reef: Option<(u32, i32, i32)> = None;
+        let mut trench: Option<(u32, i32, i32)> = None;
+        'scan: for &seed in &seeds {
+            let w = World::new(seed);
+            for z in (-1400..=1400).step_by(28) {
+                for x in (-1400..=1400).step_by(28) {
+                    let c = w.column_info(x, z);
+                    if canyon.is_none() && c.canyon > 0.75 && c.height > SEA_LEVEL + 2 {
+                        // require a tall canyon wall nearby outside the corridor
+                        let mut wall = false;
+                        for (dx, dz) in [(24, 0), (-24, 0), (0, 24), (0, -24), (18, 18), (-18, 18), (18, -18), (-18, -18)] {
+                            let c2 = w.column_info(x + dx, z + dz);
+                            if c2.canyon == 0.0 && c2.height > c.height + 7 {
+                                wall = true;
+                                break;
+                            }
+                        }
+                        if wall {
+                            canyon = Some((seed, x, z, c.height));
+                        }
+                    }
+                    if plateau.is_none() && c.plateau > 0.8 && c.height > SEA_LEVEL + 4 {
+                        let c2 = w.column_info(x + 3, z);
+                        if c2.plateau > 0.6 && (c2.height - c.height).abs() <= 1 {
+                            plateau = Some((seed, x, z));
+                        }
+                    }
+                    if peak.is_none() && c.biome == Biome::Mountains && c.height > 104 {
+                        peak = Some((seed, x, z, c.height));
+                    }
+                    if island.is_none() && c.island && c.height > SEA_LEVEL + 2 {
+                        island = Some((seed, x, z));
+                    }
+                    if reef.is_none() && c.ocean == OceanFeature::Reef && c.biome == Biome::Ocean && c.height >= SEA_LEVEL - 7 && c.height <= SEA_LEVEL {
+                        reef = Some((seed, x, z));
+                    }
+                    if trench.is_none() && c.ocean == OceanFeature::Trench && c.biome == Biome::Ocean && c.height <= SEA_LEVEL - 12 {
+                        trench = Some((seed, x, z));
+                    }
+                    if canyon.is_some() && plateau.is_some() && peak.is_some() && island.is_some() && reef.is_some() && trench.is_some() {
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        assert!(canyon.is_some(), "no terraced canyon with tall walls found");
+        assert!(plateau.is_some(), "no terraced plateau found");
+        assert!(peak.is_some(), "no high mountain peak above the snow line found");
+        assert!(island.is_some(), "no ocean island found");
+        assert!(reef.is_some(), "no shallow reef shelf found");
+        assert!(trench.is_some(), "no deep ocean trench found");
+
+        // ---- canyon: determinism, layered rock floor and depth ----
+        let (seed, cx, cz, ch) = canyon.unwrap();
+        let w = World::new(seed);
+        let cs = w.canyon_strength(cx, cz);
+        assert_eq!(cs, w.canyon_strength(cx, cz), "canyon strength must be deterministic");
+        assert!(cs > 0.75);
+        let mut w = World::new(seed);
+        w.ensure_chunk(cx >> 4, cz >> 4);
+        let top = w.get_block(cx, ch, cz);
+        assert!(
+            matches!(top, STONE | SANDSTONE | GRAVEL | TERRA_ORANGE | TERRA_RED),
+            "canyon wall/floor should use layered rock strata, got {} ({})",
+            top,
+            def(top).name
+        );
+        assert!(ch >= SEA_LEVEL + 3, "canyon floor stays dry above sea level");
+
+        // ---- plateau: flat terraced top ----
+        let (pseed, px, pz) = plateau.unwrap();
+        let mut pw = World::new(pseed);
+        let pc = pw.column_info(px, pz);
+        let pn = pw.column_info(px + 3, pz);
+        assert!(pc.plateau > 0.8 && pn.plateau > 0.6);
+        assert!((pc.height - pn.height).abs() <= 1, "plateau top should be flat/terraced");
+        pw.ensure_chunk(px >> 4, pz >> 4);
+        assert!(pw.get_block(px, pc.height, pz) != AIR);
+
+        // ---- mountain peak: snow cap blocks ----
+        let (mseed, mx, mz, mh) = peak.unwrap();
+        let mut mw = World::new(mseed);
+        let mc = mw.column_info(mx, mz);
+        assert_eq!(mc.biome, Biome::Mountains);
+        assert!(mc.height > 104);
+        mw.ensure_chunk(mx >> 4, mz >> 4);
+        let mtop = mw.get_block(mx, mc.height, mz);
+        assert!(matches!(mtop, SNOW | ICE | STONE), "mountain peak top should be snow/rock, got {} ({})", mtop, def(mtop).name);
+        let _ = mh;
+
+        // ---- island: land above the sea in open ocean ----
+        let (iseed, ix, iz) = island.unwrap();
+        let mut iw = World::new(iseed);
+        let ic = iw.column_info(ix, iz);
+        assert!(ic.island && ic.height > SEA_LEVEL + 1);
+        let ocean_around = [(32i32, 0i32), (-32, 0), (0, 32), (0, -32)]
+            .iter()
+            .filter(|(dx, dz)| iw.column_info(ix + dx, iz + dz).biome == Biome::Ocean)
+            .count();
+        assert!(ocean_around >= 2, "island should sit in open ocean (ocean neighbours {})", ocean_around);
+        iw.ensure_chunk(ix >> 4, iz >> 4);
+        let ib = iw.get_block(ix, ic.height, iz);
+        assert!(ib != AIR && !matches!(ib, WATER | FLOW1 | FLOW2 | FLOW3 | FLOW4 | FLOW5 | FLOW6 | FLOW7 | FALLING_WATER));
+
+        // ---- reef: shallow water over sand/gravel ----
+        let (rseed, rx, rz) = reef.unwrap();
+        let mut rw = World::new(rseed);
+        let rc = rw.column_info(rx, rz);
+        rw.ensure_chunk(rx >> 4, rz >> 4);
+        assert_eq!(rw.get_block(rx, SEA_LEVEL, rz), WATER, "reef is under water");
+        let rbed = rw.get_block(rx, rc.height, rz);
+        assert!(matches!(rbed, SAND | GRAVEL), "reef bed should be sand/gravel, got {}", rbed);
+
+        // ---- trench: deep water over gravel ----
+        let (tseed, tx, tz) = trench.unwrap();
+        let mut tw = World::new(tseed);
+        let tc = tw.column_info(tx, tz);
+        tw.ensure_chunk(tx >> 4, tz >> 4);
+        assert_eq!(tw.get_block(tx, SEA_LEVEL, tz), WATER, "trench is under water");
+        assert!(tc.height <= SEA_LEVEL - 12, "trench should be deep (height {})", tc.height);
+        assert!(matches!(tw.get_block(tx, tc.height, tz), GRAVEL | STONE | SAND));
+
+        // ---- rock arch site ----
+        let mut arch = None;
+        'arch: for &seed in &seeds {
+            let w = World::new(seed);
+            for gz in -8..=8 {
+                for gx in -8..=8 {
+                    if let Some(site) = w.rock_arch_site(gx, gz) {
+                        arch = Some((seed, site));
+                        break 'arch;
+                    }
+                }
+            }
+        }
+        let (aseed, (ax, az, orient, _)) = arch.expect("no rock arch site found");
+        let mut aw = World::new(aseed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                aw.ensure_chunk((ax >> 4) + dx, (az >> 4) + dz);
+            }
+        }
+        let mut gy = SEA_LEVEL;
+        for step in -7..=7i32 {
+            for d in -2..=2i32 {
+                let (x, z) = if orient == 0 { (ax + step, az + d) } else { (ax + d, az + step) };
+                gy = gy.max(aw.column_info(x, z).height);
+            }
+        }
+        let is_arch_mat = |b: u8| matches!(b, STONE | SANDSTONE | COBBLE | MOSSY_COBBLE | TERRA_ORANGE | TERRA_RED | SNOW | SAND);
+        // top of the arch at its centre and its opening below are as expected
+        let (cx2, cz2) = (ax, az);
+        let ctop = aw.get_block(cx2, gy + 12, cz2);
+        assert!(is_arch_mat(ctop), "arch crown should be rock at y={}, got {} ({})", gy + 12, ctop, def(ctop).name);
+        let copen = aw.get_block(cx2, gy + 5, cz2);
+        assert!(!is_arch_mat(copen), "under the arch should be an open passage, got {} ({})", copen, def(copen).name);
+        // the legs are solid rock and the span has plenty of arch blocks above the ground
+        let (ex, ez) = if orient == 0 { (ax + 6, az) } else { (ax, az + 6) };
+        assert!(is_arch_mat(aw.get_block(ex, gy + 4, ez)), "arch leg should be solid rock");
+        let mut arch_blocks = 0;
+        for y in (gy + 4)..=(gy + 14) {
+            for step in -6..=6i32 {
+                for d in -1..=1i32 {
+                    let (x, z) = if orient == 0 { (ax + step, az + d) } else { (ax + d, az + step) };
+                    if is_arch_mat(aw.get_block(x, y, z)) {
+                        arch_blocks += 1;
+                    }
+                }
+            }
+        }
+        assert!(arch_blocks > 60, "rock arch should have a solid span, got {} blocks", arch_blocks);
+        assert_eq!(w.canyon_strength(cx, cz), w.canyon_strength(cx, cz));
     }
 
 }
