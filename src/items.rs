@@ -38,6 +38,30 @@ pub const ITEM_COMPASS: u16 = 272;
 pub const ITEM_CLOCK: u16 = 273;
 pub const ITEM_LANTERN: u16 = 274;
 pub const ITEM_BACKPACK: u16 = 275;
+// big content batch
+pub const ITEM_ROPE: u16 = 276;
+pub const ITEM_CHARCOAL: u16 = 277;
+pub const ITEM_FLINT: u16 = 278;
+pub const ITEM_IRON_NUGGET: u16 = 279;
+pub const ITEM_GOLD_NUGGET: u16 = 280;
+pub const ITEM_COPPER_NUGGET: u16 = 281;
+pub const ITEM_IRON_GEAR: u16 = 282;
+pub const ITEM_WOODEN_GEAR: u16 = 283;
+pub const ITEM_DAGGER: u16 = 284;
+pub const ITEM_BATTLEAXE: u16 = 285;
+pub const ITEM_CROSSBOW: u16 = 286;
+pub const ITEM_MAP: u16 = 287;
+pub const ITEM_STEW: u16 = 288;
+pub const ITEM_PIE: u16 = 289;
+pub const ITEM_SKEWER: u16 = 290;
+pub const ITEM_SPICY_PORK: u16 = 291;
+pub const ITEM_GOLDEN_STEAK: u16 = 292;
+pub const ITEM_TRAIL_MIX: u16 = 293;
+pub const ITEM_ROAST: u16 = 294;
+pub const ITEM_NETHER_STEW: u16 = 295;
+pub const DAGGER_DURABILITY: u16 = 140;
+pub const BATTLEAXE_DURABILITY: u16 = 420;
+pub const CROSSBOW_DURABILITY: u16 = 465;
 pub const SPEAR_DURABILITY: u16 = 180;
 pub const HAMMER_DURABILITY: u16 = 320;
 pub const SHIELD_DURABILITY: u16 = 336;
@@ -165,6 +189,12 @@ impl ItemStack {
             HAMMER_DURABILITY
         } else if id == ITEM_SHIELD {
             SHIELD_DURABILITY
+        } else if id == ITEM_DAGGER {
+            DAGGER_DURABILITY
+        } else if id == ITEM_BATTLEAXE {
+            BATTLEAXE_DURABILITY
+        } else if id == ITEM_CROSSBOW {
+            CROSSBOW_DURABILITY
         } else {
             0
         };
@@ -275,6 +305,26 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_CLOCK => ItemProps { name: "CLOCK", tile: t::CLOCK, max_stack: 1, tool: None, food: None },
         ITEM_LANTERN => ItemProps { name: "LANTERN", tile: t::LANTERN, max_stack: 1, tool: None, food: None },
         ITEM_BACKPACK => ItemProps { name: "BACKPACK", tile: t::BACKPACK, max_stack: 1, tool: None, food: None },
+        ITEM_ROPE => ItemProps { name: "ROPE", tile: t::STRING, max_stack: 64, tool: None, food: None },
+        ITEM_CHARCOAL => ItemProps { name: "CHARCOAL", tile: t::COAL, max_stack: 64, tool: None, food: None },
+        ITEM_FLINT => ItemProps { name: "FLINT", tile: t::GRAVEL, max_stack: 64, tool: None, food: None },
+        ITEM_IRON_NUGGET => ItemProps { name: "IRON NUGGET", tile: t::IRON_INGOT, max_stack: 64, tool: None, food: None },
+        ITEM_GOLD_NUGGET => ItemProps { name: "GOLD NUGGET", tile: t::GOLD_INGOT, max_stack: 64, tool: None, food: None },
+        ITEM_COPPER_NUGGET => ItemProps { name: "COPPER NUGGET", tile: t::COPPER_INGOT, max_stack: 64, tool: None, food: None },
+        ITEM_IRON_GEAR => ItemProps { name: "IRON GEAR", tile: t::PISTON, max_stack: 64, tool: None, food: None },
+        ITEM_WOODEN_GEAR => ItemProps { name: "WOODEN GEAR", tile: t::CRAFT_TOP, max_stack: 64, tool: None, food: None },
+        ITEM_DAGGER => ItemProps { name: "DAGGER", tile: t::COPPER_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_BATTLEAXE => ItemProps { name: "BATTLEAXE", tile: t::OBSIDIAN_TOOL_BASE + 1, max_stack: 1, tool: None, food: None },
+        ITEM_CROSSBOW => ItemProps { name: "CROSSBOW", tile: t::BOW, max_stack: 1, tool: None, food: None },
+        ITEM_MAP => ItemProps { name: "MAP", tile: t::COMPASS, max_stack: 1, tool: None, food: None },
+        ITEM_STEW => ItemProps { name: "HEARTY STEW", tile: t::FOOD_BASE + 5, max_stack: 64, tool: None, food: Some((8.0, false)) },
+        ITEM_PIE => ItemProps { name: "MUSHROOM PIE", tile: t::FOOD_BASE + 3, max_stack: 64, tool: None, food: Some((7.0, false)) },
+        ITEM_SKEWER => ItemProps { name: "MUTTON SKEWER", tile: t::FOOD_BASE + 4, max_stack: 64, tool: None, food: Some((7.0, false)) },
+        ITEM_SPICY_PORK => ItemProps { name: "SPICY PORK", tile: t::FOOD_BASE + 1, max_stack: 64, tool: None, food: Some((8.0, false)) },
+        ITEM_GOLDEN_STEAK => ItemProps { name: "GOLDEN STEAK", tile: t::FOOD_BASE + 2, max_stack: 64, tool: None, food: Some((12.0, false)) },
+        ITEM_TRAIL_MIX => ItemProps { name: "TRAIL MIX", tile: t::FOOD_BASE + 6, max_stack: 64, tool: None, food: Some((6.0, false)) },
+        ITEM_ROAST => ItemProps { name: "PORK ROAST", tile: t::FOOD_BASE, max_stack: 64, tool: None, food: Some((9.0, false)) },
+        ITEM_NETHER_STEW => ItemProps { name: "GLOW STEW", tile: t::FOOD_BASE + 4, max_stack: 64, tool: None, food: Some((10.0, false)) },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -356,6 +406,8 @@ pub fn attack_damage(held: Option<ItemStack>) -> f32 {
     match held.map(|s| s.id) {
         Some(ITEM_SPEAR) => 6.0,
         Some(ITEM_HAMMER) => 7.5,
+        Some(ITEM_DAGGER) => 5.0,
+        Some(ITEM_BATTLEAXE) => 8.5,
         _ => match held.and_then(|s| tool_info(s.id)) {
             Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
             Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
@@ -369,6 +421,8 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
     match held.map(|s| s.id) {
         Some(ITEM_HAMMER) => 0.78,
         Some(ITEM_SPEAR) => 0.55,
+        Some(ITEM_DAGGER) => 0.32,
+        Some(ITEM_BATTLEAXE) => 0.85,
         _ => 0.42,
     }
 }
@@ -383,7 +437,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
-    tool_info(id).is_some() || matches!(id, ITEM_SPEAR | ITEM_HAMMER)
+    tool_info(id).is_some() || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE)
 }
 
 /// 8-way compass label for a direction vector (Minecraft convention: -Z is north, +X is east).
@@ -906,6 +960,53 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["PPP", " S ", "S S"],
             key: key(vec![('P', Item(plank)), ('S', Item(ITEM_STICK))]),
         });
+        // big batch of new items & meals
+        v.push(Recipe { result: ItemStack::new(ITEM_ROPE, 3), pattern: &["S", "S", "S"], key: key(vec![('S', Item(ITEM_STRING))]) });
+        v.push(Recipe { result: ItemStack::new(TORCH as u16, 4), pattern: &["C", "S"], key: key(vec![('C', Item(ITEM_CHARCOAL)), ('S', Item(ITEM_STICK))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_FLINT, 1), pattern: &["GG", "GG"], key: key(vec![('G', Item(GRAVEL as u16))]) });
+        for (ingot, nugget) in [(ITEM_IRON_INGOT, ITEM_IRON_NUGGET), (ITEM_GOLD_INGOT, ITEM_GOLD_NUGGET), (ITEM_COPPER_INGOT, ITEM_COPPER_NUGGET)] {
+            v.push(Recipe { result: ItemStack::new(nugget, 9), pattern: &["I"], key: key(vec![('I', Item(ingot))]) });
+            v.push(Recipe { result: ItemStack::new(ingot, 1), pattern: &["NNN", "NNN", "NNN"], key: key(vec![('N', Item(nugget))]) });
+        }
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_IRON_GEAR, 1),
+            pattern: &[" N ", "NIN", " N "],
+            key: key(vec![('N', Item(ITEM_IRON_NUGGET)), ('I', Item(ITEM_IRON_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_WOODEN_GEAR, 1),
+            pattern: &[" P ", "PSP", " P "],
+            key: key(vec![('P', Item(plank)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe { result: ItemStack::new(ITEM_DAGGER, 1), pattern: &["I", "S"], key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STICK))]) });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BATTLEAXE, 1),
+            pattern: &["I I", "III", " S "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_CROSSBOW, 1),
+            pattern: &["SGS", "STS", " S "],
+            key: key(vec![('S', Item(ITEM_STICK)), ('G', Item(ITEM_IRON_GEAR)), ('T', Item(ITEM_STRING))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_MAP, 1),
+            pattern: &["SSS", "SCS", "SSS"],
+            key: key(vec![('S', Item(ITEM_STRING)), ('C', Item(ITEM_COMPASS))]),
+        });
+        let cooked_pork = FOOD_ITEM_BASE + 1;
+        let cap_red = MUSHROOM_CAP_RED;
+        let cap_brown = MUSHROOM_CAP_BROWN;
+        let cooked_beef = FOOD_ITEM_BASE + 3;
+        let cooked_mutton = FOOD_ITEM_BASE + 5;
+        v.push(Recipe { result: ItemStack::new(ITEM_STEW, 1), pattern: &["PM", "MP"], key: key(vec![('P', Item(cooked_pork)), ('M', Item(MUSHROOM_CAP_RED as u16))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_PIE, 1), pattern: &["BM", "MB"], key: key(vec![('B', Item(cooked_beef)), ('M', Item(MUSHROOM_CAP_BROWN as u16))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_SKEWER, 1), pattern: &["M", "S", "C"], key: key(vec![('M', Item(FOOD_ITEM_BASE + 4)), ('S', Item(ITEM_STICK)), ('C', Item(ITEM_COAL))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_SPICY_PORK, 1), pattern: &["PR"], key: key(vec![('P', Item(FOOD_ITEM_BASE)), ('R', Item(ITEM_REDSTONE_DUST))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_GOLDEN_STEAK, 1), pattern: &["BG"], key: key(vec![('B', Item(FOOD_ITEM_BASE + 2)), ('G', Item(ITEM_GOLD_INGOT))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_TRAIL_MIX, 1), pattern: &["PM"], key: key(vec![('P', Item(cooked_pork)), ('M', Item(cooked_mutton))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_ROAST, 1), pattern: &["B", "S", "C"], key: key(vec![('B', Item(FOOD_ITEM_BASE + 2)), ('S', Item(ITEM_STICK)), ('C', Item(ITEM_COAL))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_NETHER_STEW, 1), pattern: &["MM", "G "], key: key(vec![('M', Item(cooked_mutton)), ('G', Item(GLOW_MUSHROOM as u16))]) });
         crate::mods::append_recipes(&mut v);
         v
     })
@@ -996,6 +1097,8 @@ pub fn smelt_result(id: u16) -> Option<u16> {
         x if x == ITEM_RAW_IRON => Some(ITEM_IRON_INGOT),
         x if x == ITEM_RAW_GOLD => Some(ITEM_GOLD_INGOT),
         x if x == ITEM_RAW_COPPER => Some(ITEM_COPPER_INGOT),
+        x if x == OAK_LOG as u16 || x == BIRCH_LOG as u16 || x == CHERRY_LOG as u16 || x == JUNGLE_LOG as u16 => Some(ITEM_CHARCOAL),
+
         x if x == SAND as u16 => Some(GLASS as u16),
         x if x == COBBLE as u16 => Some(STONE as u16),
         x if x == FOOD_ITEM_BASE => Some(FOOD_ITEM_BASE + 1),
@@ -1008,6 +1111,7 @@ pub fn smelt_result(id: u16) -> Option<u16> {
 pub fn fuel_value(id: u16) -> Option<f32> {
     match id {
         x if x == ITEM_COAL => Some(80.0),
+        x if x == ITEM_CHARCOAL => Some(80.0),
         x if x == OAK_PLANKS as u16 || x == OAK_LOG as u16 || x == BIRCH_LOG as u16 || x == CHERRY_LOG as u16 || x == JUNGLE_LOG as u16 || x == CRAFTING_TABLE as u16 || x == BOOKSHELF as u16 => Some(15.0),
         x if x == ITEM_STICK => Some(5.0),
         _ => None,

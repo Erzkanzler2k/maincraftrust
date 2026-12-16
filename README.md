@@ -296,6 +296,11 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   FPS LIMIT (VSYNC/30/60/120/240), AUTO-PERF (при FPS < 24 автоматически снижает пресет).
   Все значения сохраняются в `settings.txt` (`preset`, `scale`, `shadows`, `particles`,
   `fps_limit`, `auto_perf`); `MCR_SCALE` перекрывает масштаб при старте.
+- **Большая партия вещей (20 новых предметов)**: материалы **Rope, Charcoal (плавится из брёвен,
+  топливо и факелы), Flint, Iron/Gold/Copper Nugget (9↔1 слиток), Iron/Wooden Gear**; оружие
+  **Dagger** (урон 5, быстрый), **Battleaxe** (8.5), **Crossbow** (стреляет сильнее лука);
+  **Map** (координаты в HUD); 8 новых блюд — Hearty Stew, Mushroom Pie, Mutton Skewer,
+  Spicy Pork, Golden Steak, Trail Mix, Pork Roast, Glow Stew — со своими рецептами и сытостью.
 - **Мебель и строительные блоки**: **Oak Stairs** (4 из 6 досок), **Oak Slab** (6 из 3 досок),
   **Oak Fence** (3 из 4 досок + 2 палок), **Oak Trapdoor** (2 из 6 досок), **Glass Pane** (16 из
   6 стекла), **Barrel** (из 8 досок — открывается как сундук, хранит предметы) и **Table**

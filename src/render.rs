@@ -3698,7 +3698,8 @@ impl Renderer {
         let mut rclick_used = false;
         // bow: hold RMB to charge, release to fire an arrow
         self.bow_shot_cooldown = (self.bow_shot_cooldown - dt).max(0.0);
-        let holding_bow = held.map(|s| s.id == items::ITEM_BOW).unwrap_or(false) && !creative;
+        let crossbow = held.map(|s| s.id == items::ITEM_CROSSBOW).unwrap_or(false);
+        let holding_bow = held.map(|s| s.id == items::ITEM_BOW || s.id == items::ITEM_CROSSBOW).unwrap_or(false) && !creative;
         if holding_bow && self.mouse_right {
             if !self.bow_charging {
                 self.bow_charging = true;
@@ -3711,15 +3712,15 @@ impl Renderer {
                 if self.player.inv.count(items::ITEM_ARROW) > 0 {
                     let charge = self.bow_charge;
                     let dir = self.player.forward();
-                    let speed = 14.0 + 16.0 * charge;
-                    let dmg = 2.0 + 6.0 * charge;
+                    let speed = if crossbow { 28.0 } else { 14.0 + 16.0 * charge };
+                    let dmg = if crossbow { 9.0 } else { 2.0 + 6.0 * charge };
                     let origin = eye + dir * 0.45;
                     self.arrows.push(mobs::Arrow { pos: origin, vel: dir * speed, damage: dmg, life: 8.0, friendly: true });
                     self.player.inv.remove_item(items::ITEM_ARROW, 1);
                     let i = self.player.selected.min(8);
                     let mut broke = false;
                     if let Some(s) = self.player.inv.slots[i].as_mut() {
-                        if s.id == items::ITEM_BOW && s.dur > 0 {
+                        if (s.id == items::ITEM_BOW || s.id == items::ITEM_CROSSBOW) && s.dur > 0 {
                             s.dur -= 1;
                             if s.dur == 0 {
                                 broke = true;
@@ -5257,6 +5258,18 @@ impl Renderer {
                 items::armor_durability(tier, kind) as f32
             } else if st.id == items::ITEM_BOW {
                 items::BOW_DURABILITY as f32
+            } else if st.id == items::ITEM_CROSSBOW {
+                items::CROSSBOW_DURABILITY as f32
+            } else if st.id == items::ITEM_DAGGER {
+                items::DAGGER_DURABILITY as f32
+            } else if st.id == items::ITEM_BATTLEAXE {
+                items::BATTLEAXE_DURABILITY as f32
+            } else if st.id == items::ITEM_SPEAR {
+                items::SPEAR_DURABILITY as f32
+            } else if st.id == items::ITEM_HAMMER {
+                items::HAMMER_DURABILITY as f32
+            } else if st.id == items::ITEM_SHIELD {
+                items::SHIELD_DURABILITY as f32
             } else {
                 0.0
             };
@@ -5991,6 +6004,11 @@ impl Renderer {
             }
             if has(items::ITEM_CLOCK) {
                 self.hud.text(18.0 * u, uy, &format!("CLOCK: {}", items::clock_label(self.world.time, DAY_LENGTH)), 1.25 * u, rgba(1.0, 0.96, 0.82, 0.92));
+                uy += 18.0 * u;
+            }
+            if has(items::ITEM_MAP) {
+                let p = self.player.pos;
+                self.hud.text(18.0 * u, uy, &format!("MAP: X {:.0}  Y {:.0}  Z {:.0}", p.x, p.y, p.z), 1.25 * u, rgba(0.86, 0.95, 0.82, 0.92));
             }
         }
 
