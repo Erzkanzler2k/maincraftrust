@@ -281,11 +281,11 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 
 ## Достижения
 
-- **20 достижений** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
+- **22 достижения** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
   первое бревно, верстак, камень, печь, первый инструмент, медный инструмент, железный слиток,
   алмаз, обсидиановый инструмент, убийство враждебного моба, вход в Незер, вход в Энд,
   победа над драконом, торговля с жителем, варка зелья, выпитое зелье, еда, поджог TNT,
-  аметист, открытие рюкзака.
+  аметист, открытие рюкзака, торговля с караваном, добыча метеоритного осколка.
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
@@ -315,6 +315,33 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - **Golem Hammer** — оружие из Golem Heart + 3 железных слитков + палки: урон 11, замах 0.9 с,
   дальность +0.5, прочность 600.
 - У Ancient Golem, Raider и Golem Hammer свои звуки/анимации/полоска прочности.
+
+## Структуры и события
+
+**Новые структуры**
+- **Вишнёвый храм** (сетка 256, Cherry Grove): площадка 7×7 из булыжника и досок, 4 столба из
+  вишнёвого бревна, крыша из вишнёвых листьев и досок, сундук, факел и синие цветы вокруг.
+- **Осенняя хижина** (сетка 256, Autumn Forest): домик 7×5 из досок и осенних брёвен с
+  лиственной крышей, стеклянными окнами, сундуком, верстаком, печью, факелами и крыльцом.
+- **Грибная хижина** (сетка 224, Mushroom Fields): круглая хижина из грибных стволов с красной
+  шляпой-куполом в белых пятнах, сундук, коричневая грибная тумба и факел внутри.
+- **Лагерь бандитов** (сетка 192, равнины/лес/саванна/осенний лес/цветочный луг): 3 шерстяных
+  шатра, костёр из бревна с факелом в кольце булыжника, бочки, сундук и частокол из забора.
+- **Деревни в новых биомах**: Flower Meadow, Cherry Grove и Autumn Forest теперь тоже подходят
+  для обычных деревень со всеми жителями и торговлей.
+
+**Случайные события**
+- **Караван** (днём раз в ~15–25 минут, если рядом нет другого): повозка с красным тентом и
+  грузовым животным и два торговца подходят к игроку в 14–26 блоках и идут по миру
+  (1.35 б/с, разворачиваются у воды/обрывов, живут ~4 минуты). ПКМ по торговцу открывает
+  магазин из 5 предложений: 6 пшеницы → 3 хлеба (4 шт.), 8 железа → 2 стали (3), 3 золота →
+  алмаз (2), 4 золота → 2 сапфира (2), 10 железа → вагонетка (1). Тост
+  `A WANDERING CARAVAN APPROACHES`.
+- **Метеоритный дождь** (ночью с шансом ~55%): 5–8 метеоров падают 10–36 блоков от игрока,
+  оставляя огненный след; удар выбивает кратер радиусом ~3 (иногда обсидиан), ранит игрока
+  вблизи на 4 и рассыпает 1–3 **Meteor Shard**, тост `METEOR SHOWER TONIGHT!` / `METEOR IMPACT!`.
+- **Meteor Shard** — материал (новая ачивка «Shooting Star»), **Meteor Blade** — рецепт 2 осколка +
+  палка: урон 10.5, замах 0.38 с, прочность 800.
 
 ## Рельсы и вагонетки
 
@@ -1052,8 +1079,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events)
 ```
 
 ## Чего пока нет

@@ -108,6 +108,8 @@ enum InvUi {
     Trade((i32, i32, u8)),
     /// portable 9-slot backpack
     Backpack,
+    /// wandering caravan shop
+    Caravan,
 }
 
 /// Clickable regions inside the open inventory / furnace UI.
@@ -120,6 +122,7 @@ enum UiSlot {
     ChestSlot(u8),
     CreativeBlock(u8),
     TradeOffer(usize),
+    CaravanOffer(usize),
     ArmorSlot(usize),
     SkinColor(u8, u8),
     SkinDone,
@@ -153,6 +156,22 @@ struct Minecart {
     pos: Vec3,
     vel: Vec3,
     yaw: f32,
+}
+
+/// A wandering trader caravan: a wagon pulled by a pack animal with two traders.
+struct Caravan {
+    pos: Vec3,
+    dir: Vec3,
+    yaw: f32,
+    phase: f32,
+    life: f32,
+}
+
+/// A falling meteor from a night shower.
+struct Meteor {
+    pos: Vec3,
+    vel: Vec3,
+    trail: f32,
 }
 
 /// A dropped item lying in the world.
@@ -253,6 +272,15 @@ pub struct Renderer {
     raid_wave: u32,
     raid_timer: f32,
     raid_center: Option<Vec3>,
+    /// wandering caravan event state
+    caravan: Option<Caravan>,
+    caravan_timer: f32,
+    caravan_offers: Vec<(ItemStack, ItemStack, u8)>,
+    /// meteor shower event state
+    meteors: Vec<Meteor>,
+    meteor_day: i64,
+    meteor_shower_left: u32,
+    meteor_spawn_timer: f32,
     /// skeleton arrows in flight (transient, not saved)
     arrows: Vec<mobs::Arrow>,
     right_click_pressed: bool,
@@ -992,6 +1020,13 @@ impl Renderer {
             raid_wave: 0,
             raid_timer: 0.0,
             raid_center: None,
+            caravan: None,
+            caravan_timer: 90.0,
+            caravan_offers: Vec::new(),
+            meteors: Vec::new(),
+            meteor_day: -1,
+            meteor_shower_left: 0,
+            meteor_spawn_timer: 0.0,
             arrows: Vec::new(),
             right_click_pressed: false,
             break_need_hint: None,
@@ -1429,6 +1464,10 @@ impl Renderer {
         self.item_entities.clear();
         self.minecarts.clear();
         self.riding_cart = None;
+        self.caravan = None;
+        self.caravan_offers.clear();
+        self.meteors.clear();
+        self.meteor_shower_left = 0;
         self.debug = false;
         self.toast = None;
         self.loaded_from_save = false;
@@ -1881,6 +1920,7 @@ impl Renderer {
             items::ITEM_DIAMOND => self.ach("diamonds"),
             x if x == AMETHYST_BLOCK as u16 => self.ach("amethyst"),
             items::ITEM_DRAGON_EGG => self.ach("dragon"),
+            items::ITEM_METEOR_SHARD => self.ach("meteor"),
             _ => {}
         }
     }
@@ -1971,6 +2011,7 @@ impl Renderer {
             UiSlot::ChestSlot(k) => self.click_chest_slot(k, right),
             UiSlot::BackpackSlot(k) => self.click_backpack_slot(k, right),
             UiSlot::TradeOffer(i) => self.click_trade_offer(i),
+            UiSlot::CaravanOffer(i) => self.click_caravan_offer(i),
             UiSlot::ArmorSlot(k) => self.click_armor_slot(k, right),
             UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
             _ => {}
@@ -3599,6 +3640,7 @@ impl Renderer {
                         self.raid_wave = 0;
                     }
                 }
+                self.update_events(dt);
             } else {
                 self.spawn_timer += dt;
                 if self.world.dimension == Dimension::Nether {
@@ -3835,6 +3877,214 @@ impl Renderer {
             descend: k(KeyCode::KeyC),
         };
         input
+    }
+
+    /// Caravan and meteor-shower random world events (Overworld only).
+    fn update_events(&mut self, dt: f32) {
+        // ---- wandering caravan ----
+        self.caravan_timer -= dt;
+        if self.caravan.is_none() && self.caravan_timer <= 0.0 && self.world.daylight() > 0.55 {
+            if !self.spawn_caravan_near_player() {
+                self.caravan_timer = 12.0;
+            }
+        }
+        if let Some(c) = self.caravan.as_mut() {
+            c.life -= dt;
+            let mut despawn = c.life <= 0.0;
+            let speed = 1.35;
+            let nx = c.pos.x + c.dir.x * speed * dt;
+            let nz = c.pos.z + c.dir.z * speed * dt;
+            let col = self.world.column_info(nx.floor() as i32, nz.floor() as i32);
+            let ok = col.height > crate::world::SEA_LEVEL + 1
+                && (col.height as f32 - (c.pos.y - 1.02)).abs() <= 1.2;
+            if ok {
+                c.pos.x = nx;
+                c.pos.z = nz;
+                c.pos.y = col.height as f32 + 1.02;
+                c.phase += dt * 3.2;
+            } else {
+                c.dir = Vec3::new(-c.dir.z, 0.0, c.dir.x);
+                c.yaw = c.dir.x.atan2(c.dir.z);
+            }
+            if c.pos.distance(self.player.pos) > 150.0 {
+                despawn = true;
+            }
+            if despawn {
+                self.caravan = None;
+            }
+        }
+
+        // ---- meteor shower ----
+        let day = (self.world.time / DAY_LENGTH) as i64;
+        if self.world.daylight() < 0.22 && day != self.meteor_day {
+            self.meteor_day = day;
+            if self.mob_rng.f32() < 0.55 {
+                self.meteor_shower_left = 5 + (self.mob_rng.f32() * 4.0) as u32;
+                self.meteor_spawn_timer = 1.5;
+                self.toast = Some(("METEOR SHOWER TONIGHT!".into(), 2.8));
+            }
+        }
+        if self.meteor_shower_left > 0 {
+            self.meteor_spawn_timer -= dt;
+            if self.meteor_spawn_timer <= 0.0 {
+                self.meteor_spawn_timer = 1.0 + self.mob_rng.f32() * 1.6;
+                self.meteor_shower_left -= 1;
+                let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                let dist = 10.0 + self.mob_rng.f32() * 26.0;
+                let tx = self.player.pos.x + ang.cos() * dist;
+                let tz = self.player.pos.z + ang.sin() * dist;
+                let col = self.world.column_info(tx.floor() as i32, tz.floor() as i32);
+                if col.height > crate::world::SEA_LEVEL {
+                    let ty = col.height as f32 + 0.5;
+                    let start = Vec3::new(
+                        tx + (self.mob_rng.f32() - 0.5) * 4.0,
+                        ty + 42.0,
+                        tz + (self.mob_rng.f32() - 0.5) * 4.0,
+                    );
+                    let target = Vec3::new(
+                        tx + (self.mob_rng.f32() - 0.5) * 2.0,
+                        ty,
+                        tz + (self.mob_rng.f32() - 0.5) * 2.0,
+                    );
+                    let vel = (target - start).normalize_or_zero() * 26.0;
+                    self.meteors.push(Meteor { pos: start, vel, trail: 0.0 });
+                }
+            }
+        }
+        let mut impacts: Vec<Vec3> = Vec::new();
+        let mut i = 0;
+        while i < self.meteors.len() {
+            let (pos, vel, emit) = {
+                let m = &mut self.meteors[i];
+                m.pos += m.vel * dt;
+                m.trail -= dt;
+                let emit = m.trail <= 0.0;
+                if emit {
+                    m.trail = 0.025;
+                }
+                (m.pos, m.vel, emit)
+            };
+            let hit_block = is_solid(self.world.get_block(
+                pos.x.floor() as i32,
+                pos.y.floor() as i32,
+                pos.z.floor() as i32,
+            ));
+            if hit_block || pos.y <= crate::world::SEA_LEVEL as f32 - 2.0 {
+                impacts.push(pos);
+                self.meteors.remove(i);
+                continue;
+            }
+            if emit {
+                for k in 0..2 {
+                    let j = 0.7 + self.mob_rng.f32() * 0.6;
+                    self.particles.push(Particle {
+                        pos: pos
+                            + Vec3::new(
+                                (self.mob_rng.f32() - 0.5) * 0.35,
+                                (self.mob_rng.f32() - 0.5) * 0.35,
+                                (self.mob_rng.f32() - 0.5) * 0.35,
+                            ),
+                        vel: -vel * 0.06
+                            + Vec3::new(
+                                (self.mob_rng.f32() - 0.5) * 1.5,
+                                0.6,
+                                (self.mob_rng.f32() - 0.5) * 1.5,
+                            ),
+                        life: 0.45,
+                        max_life: 0.45,
+                        color: if k == 0 {
+                            [j, 0.62 * j, 0.20, 1.0]
+                        } else {
+                            [1.0, 0.9 * j, 0.55, 1.0]
+                        },
+                    });
+                }
+            }
+            i += 1;
+        }
+        for pos in impacts {
+            self.meteor_impact(pos);
+        }
+    }
+
+    fn spawn_caravan_near_player(&mut self) -> bool {
+        let p = self.player.pos;
+        for attempt in 0..14 {
+            let ang = (attempt as f32 * 2.399 + self.mob_rng.f32() * 0.8) % std::f32::consts::TAU;
+            let dist = 14.0 + self.mob_rng.f32() * 12.0;
+            let x = (p.x + ang.cos() * dist).floor() as i32;
+            let z = (p.z + ang.sin() * dist).floor() as i32;
+            if !self.world.is_loaded(x, z) {
+                continue;
+            }
+            let col = self.world.column_info(x, z);
+            if matches!(
+                col.biome,
+                crate::world::Biome::Ocean | crate::world::Biome::FrozenOcean | crate::world::Biome::Beach
+            ) || col.height <= crate::world::SEA_LEVEL + 1
+            {
+                continue;
+            }
+            let pos = Vec3::new(x as f32 + 0.5, col.height as f32 + 1.02, z as f32 + 0.5);
+            let dirang = self.mob_rng.f32() * std::f32::consts::TAU;
+            let dir = Vec3::new(dirang.cos(), 0.0, dirang.sin());
+            self.caravan = Some(Caravan {
+                pos,
+                dir,
+                yaw: dir.x.atan2(dir.z),
+                phase: 0.0,
+                life: 260.0,
+            });
+            self.caravan_offers = vec![
+                (ItemStack::new(items::ITEM_WHEAT, 6), ItemStack::new(items::ITEM_BREAD, 3), 4),
+                (ItemStack::new(items::ITEM_IRON_INGOT, 8), ItemStack::new(items::ITEM_STEEL_INGOT, 2), 3),
+                (ItemStack::new(items::ITEM_GOLD_INGOT, 3), ItemStack::new(items::ITEM_DIAMOND, 1), 2),
+                (ItemStack::new(items::ITEM_GOLD_INGOT, 4), ItemStack::new(items::ITEM_SAPPHIRE, 2), 2),
+                (ItemStack::new(items::ITEM_IRON_INGOT, 10), ItemStack::new(items::ITEM_MINECART, 1), 1),
+            ];
+            self.caravan_timer = 900.0 + self.mob_rng.f32() * 600.0;
+            self.toast = Some(("A WANDERING CARAVAN APPROACHES".into(), 3.0));
+            self.audio.play(Sfx::VillagerAmbient, Some(pos));
+            return true;
+        }
+        false
+    }
+
+    fn meteor_impact(&mut self, pos: Vec3) {
+        let cx = pos.x.floor() as i32;
+        let cy = pos.y.floor() as i32;
+        let cz = pos.z.floor() as i32;
+        for dy in -2..=2i32 {
+            for dz in -3..=3i32 {
+                for dx in -3..=3i32 {
+                    let d2 = dx * dx + dy * dy * 2 + dz * dz;
+                    if d2 > 9 {
+                        continue;
+                    }
+                    let (x, y, z) = (cx + dx, cy + dy, cz + dz);
+                    if y <= 1 || y >= crate::world::WORLD_HEIGHT as i32 {
+                        continue;
+                    }
+                    let cur = self.world.get_block(x, y, z);
+                    if cur == AIR || cur == BEDROCK || cur == CHEST || cur == SPAWNER {
+                        continue;
+                    }
+                    let keep = self.mob_rng.f32() < 0.10 && d2 > 4;
+                    self.world.set_block(x, y, z, if keep { OBSIDIAN } else { AIR });
+                }
+            }
+        }
+        let drop_pos = Vec3::new(cx as f32 + 0.5, cy as f32 + 1.0, cz as f32 + 0.5);
+        let n = (1.0 + self.mob_rng.f32() * 3.0).floor().min(3.0) as u8;
+        self.scatter_item(drop_pos, ItemStack::new(items::ITEM_METEOR_SHARD, n.max(1)));
+        self.spawn_particles_at(drop_pos, atlas::t::AMETHYST_BLOCK, 28);
+        self.audio.play(Sfx::Explosion, Some(drop_pos));
+        if self.player.pos.distance(drop_pos) < 5.0 {
+            self.player.damage(4.0);
+            let away = (self.player.pos - drop_pos).normalize_or_zero();
+            self.player.vel += away * 6.0 + Vec3::new(0.0, 4.0, 0.0);
+        }
+        self.toast = Some(("METEOR IMPACT!".into(), 1.8));
     }
 
     fn spawn_raid_wave(&mut self, center: Vec3, wave: u32) {
@@ -4131,13 +4381,38 @@ impl Renderer {
                 }
             }
         }
-        if rclick && villager_is_target {
+        if rclick && villager_is_target && !rclick_used {
             let vi = villager_hit.unwrap().0;
             let v = &self.villagers[vi];
             let key = (v.village.0, v.village.1, v.index);
             self.open_inventory(InvUi::Trade(key));
             self.audio.play(Sfx::UiOpen, None);
             rclick_used = true;
+        }
+        // right-click a wandering caravan trader to open its shop
+        if rclick && !rclick_used {
+            let hit_caravan = if let Some(c) = self.caravan.as_ref() {
+                let (sa, ca) = c.yaw.sin_cos();
+                let mut found = false;
+                for oz in [-0.25f32, 0.55f32] {
+                    let ox = 1.18f32;
+                    let wx = c.pos.x + ox * ca + oz * sa;
+                    let wz = c.pos.z - ox * sa + oz * ca;
+                    let to = Vec3::new(wx, c.pos.y + 1.25, wz) - eye;
+                    let d = to.length();
+                    if d < 5.0 && to.normalize_or_zero().dot(dir) > 0.55 {
+                        found = true;
+                    }
+                }
+                found
+            } else {
+                false
+            };
+            if hit_caravan {
+                self.open_inventory(InvUi::Caravan);
+                self.audio.play(Sfx::UiOpen, None);
+                rclick_used = true;
+            }
         }
         // taming: right-click an untamed wolf while holding a bone
         if rclick && !rclick_used && mob_is_target {
@@ -4952,6 +5227,8 @@ impl Renderer {
         villagers::build_villager_mesh(&self.villagers, &mut self.mob_v, &mut self.mob_i);
         append_item_entities(&self.item_entities, &mut self.mob_v, &mut self.mob_i);
         append_minecarts(&self.minecarts, &mut self.mob_v, &mut self.mob_i);
+        append_caravans(&self.caravan, &mut self.mob_v, &mut self.mob_i);
+        append_meteors(&self.meteors, &mut self.mob_v, &mut self.mob_i);
         let mob_v_n = self.mob_v.len().min(MOB_V_CAP);
         let mob_i_n = self.mob_i.len().min(MOB_I_CAP);
         if mob_i_n > 0 {
@@ -5760,6 +6037,7 @@ impl Renderer {
             } else if st.id == items::ITEM_STAFF { items::STAFF_DUR as f32
             } else if st.id == items::ITEM_TOWER_SHIELD { items::TOWER_SHIELD_DUR as f32
             } else if st.id == items::ITEM_SPIKED_CLUB { items::SPIKED_CLUB_DUR as f32
+            } else if st.id == items::ITEM_METEOR_BLADE { items::METEOR_BLADE_DUR as f32
             } else {
                 0.0
             };
@@ -6159,6 +6437,10 @@ impl Renderer {
         self.item_entities.clear();
         self.minecarts.clear();
         self.riding_cart = None;
+        self.caravan = None;
+        self.caravan_offers.clear();
+        self.meteors.clear();
+        self.meteor_shower_left = 0;
         self.arrows.clear();
         self.mobs.clear();
         self.villagers.clear();
@@ -6361,6 +6643,102 @@ impl Renderer {
                 v.vel += away * (10.0 * k) + Vec3::new(0.0, 5.0 * k, 0.0);
             }
         }
+    }
+
+    fn click_caravan_offer(&mut self, idx: usize) {
+        let Some(&(give, get, stock)) = self.caravan_offers.get(idx) else { return };
+        if stock == 0 {
+            self.toast = Some(("SOLD OUT".into(), 1.4));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        if self.player.inv.count(give.id) < give.count as u32 {
+            self.toast = Some(("NOT ENOUGH ITEMS".into(), 1.4));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        self.player.inv.remove_item(give.id, give.count as u32);
+        if let Some(left) = self.player.inv.add(get) {
+            let pos = self.player.pos + Vec3::new(0.0, 1.2, 0.0);
+            self.scatter_item(pos, left);
+        }
+        self.caravan_offers[idx].2 -= 1;
+        self.ach("caravan");
+        self.audio.play(Sfx::Craft, None);
+    }
+
+    fn build_caravan_ui(&mut self, w: f32, h: f32, u: f32) {
+        let offers = self.caravan_offers.clone();
+        let row_h = 60.0 * u;
+        let row_gap = 8.0 * u;
+        let pw = 600.0 * u;
+        let pad = 16.0 * u;
+        let title_h = 40.0 * u;
+        let ph = pad + title_h + offers.len() as f32 * (row_h + row_gap) - row_gap + pad;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(px0 + pad, py0 + 9.0 * u, "WANDERING CARAVAN", 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        let mut y = py0 + pad + title_h;
+        let (mx, my) = self.cursor_pos;
+        let slot = 40.0 * u;
+        for (i, (give, get, stock)) in offers.iter().enumerate() {
+            let have = self.player.inv.count(give.id) >= give.count as u32;
+            let clickable = *stock > 0 && have;
+            let x = px0 + pad;
+            let rw = pw - pad * 2.0;
+            let hovered = mx >= x && mx <= x + rw && my >= y && my <= y + row_h;
+            let fill = if hovered && clickable {
+                rgba(0.30, 0.50, 0.24, 0.30)
+            } else if *stock == 0 {
+                rgba(0.25, 0.25, 25.0 / 255.0, 0.18)
+            } else {
+                rgba(0.0, 0.0, 0.0, 0.16)
+            };
+            self.hud.rect(x, y, rw, row_h, fill);
+            self.hud.frame(
+                x,
+                y,
+                rw,
+                row_h,
+                1.0 * u,
+                if hovered && clickable { rgba(0.2, 0.4, 0.15, 0.9) } else { rgba(0.0, 0.0, 0.0, 0.35) },
+            );
+            self.draw_stack_icon(x + 8.0 * u, y + (row_h - slot) * 0.5, slot, u, *give, true);
+            self.hud.text(
+                x + 56.0 * u,
+                y + 8.0 * u,
+                &items::item_props(give.id).name,
+                1.25 * u,
+                rgba(0.10, 0.10, 0.10, 1.0),
+            );
+            let give_label = if give.count > 1 { format!("x{}", give.count) } else { String::new() };
+            self.hud.text(x + 56.0 * u, y + 27.0 * u, &give_label, 1.0 * u, rgba(0.30, 0.30, 0.34, 1.0));
+            let (status, col) = if *stock == 0 {
+                ("SOLD OUT".to_string(), rgba(0.55, 0.20, 0.08, 1.0))
+            } else if have {
+                (format!("READY  STOCK {}", stock), rgba(0.14, 0.40, 0.12, 1.0))
+            } else {
+                (format!("NOT ENOUGH  STOCK {}", stock), rgba(0.62, 0.12, 0.10, 1.0))
+            };
+            self.hud.text(x + 56.0 * u, y + 41.0 * u, &status, 0.95 * u, col);
+            self.hud.text(x + rw * 0.52, y + row_h * 0.5 - 6.0 * u, ">>", 1.8 * u, rgba(0.12, 0.12, 0.12, 0.9));
+            let rx = x + rw - 60.0 * u - 160.0 * u;
+            self.draw_stack_icon(rx, y + (row_h - slot) * 0.5, slot, u, *get, true);
+            self.hud.text(
+                rx + 50.0 * u,
+                y + 14.0 * u,
+                &items::item_props(get.id).name,
+                1.25 * u,
+                rgba(0.10, 0.10, 0.10, 1.0),
+            );
+            let get_label = if get.count > 1 { format!("x{}", get.count) } else { String::new() };
+            self.hud.text(rx + 50.0 * u, y + 32.0 * u, &get_label, 1.0 * u, rgba(0.25, 0.25, 0.25, 1.0));
+            self.ui_slots.push((x, y, rw, row_h, UiSlot::CaravanOffer(i)));
+            y += row_h + row_gap;
+        }
+        let hint = "LMB: TRADE   -   E / ESC: CLOSE";
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, hint, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
     fn click_trade_offer(&mut self, offer_idx: usize) {
@@ -6661,6 +7039,7 @@ impl Renderer {
                 InvUi::Chest(pos) => self.build_chest_ui(w, h, u, pos),
                 InvUi::Trade(key) => self.build_trade_ui(w, h, u, key),
                 InvUi::Backpack => self.build_backpack_ui(w, h, u),
+                InvUi::Caravan => self.build_caravan_ui(w, h, u),
                 InvUi::None => {}
             }
             // the stack currently held at the cursor
@@ -6885,6 +7264,85 @@ fn append_item_entities(entities: &[ItemEntity], verts: &mut Vec<Vertex>, indice
         }
     }
     let _ = DIRS;
+}
+
+fn yaw_offset(center: Vec3, yaw: f32, ox: f32, oy: f32, oz: f32) -> Vec3 {
+    let (sa, ca) = yaw.sin_cos();
+    Vec3::new(center.x + ox * ca + oz * sa, center.y + oy, center.z - ox * sa + oz * ca)
+}
+
+fn push_dyn_box(verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, center: Vec3, size: [f32; 3], yaw: f32, tile: u8) {
+    if verts.len() + 24 > 65000 {
+        return;
+    }
+    let (sa, ca) = yaw.sin_cos();
+    for d in 0..6 {
+        let corners = CORNERS[d];
+        let uv_set = if d == 2 || d == 3 { FLAT_UV } else { SIDE_UV };
+        let start = verts.len() as u32;
+        for k in 0..4 {
+            let cc = corners[k];
+            let lx = (cc[0] as f32 - 0.5) * size[0];
+            let ly = (cc[1] as f32 - 0.5) * size[1];
+            let lz = (cc[2] as f32 - 0.5) * size[2];
+            let wx = lx * ca + lz * sa;
+            let wz = -lx * sa + lz * ca;
+            verts.push(Vertex {
+                pos: [center.x + wx, center.y + ly, center.z + wz],
+                uv: mesh::tile_uv(tile, uv_set[k][0], uv_set[k][1]),
+                light: FACE_SHADE[d] * 1.05,
+                wave: 0.0,
+                sky: 1.0,
+                blk: 0.0,
+            });
+        }
+        indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+    }
+}
+
+fn append_caravans(caravan: &Option<Caravan>, verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    let Some(c) = caravan else { return };
+    let yaw = c.yaw;
+    let bob = (c.phase * 2.0).sin() * 0.03;
+    let body = yaw_offset(c.pos, yaw, 0.0, 0.62 + bob, 0.0);
+    push_dyn_box(verts, indices, body, [1.15, 0.5, 1.75], yaw, atlas::t::PLANKS);
+    let canopy = yaw_offset(c.pos, yaw, 0.0, 1.08 + bob, -0.05);
+    push_dyn_box(verts, indices, canopy, [1.2, 0.44, 1.5], yaw, atlas::t::WOOL_WHITE + 1);
+    for (wx, wz) in [(-0.66f32, 0.52f32), (0.66, 0.52), (-0.66, -0.52), (0.66, -0.52)] {
+        let wp = yaw_offset(c.pos, yaw, wx, 0.36, wz);
+        push_dyn_box(verts, indices, wp, [0.16, 0.5, 0.5], yaw, atlas::t::LOG_TOP);
+    }
+    // pack animal pulling the wagon
+    let pa = yaw_offset(c.pos, yaw, 0.0, 0.95 + bob * 2.0, 1.75);
+    push_dyn_box(verts, indices, pa, [0.55, 0.72, 1.0], yaw, atlas::t::HORSE_SKIN);
+    let head = yaw_offset(c.pos, yaw, 0.0, 1.35 + bob * 2.0, 2.35);
+    push_dyn_box(verts, indices, head, [0.32, 0.5, 0.34], yaw, atlas::t::HORSE_FACE);
+    for (lx, lz) in [(-0.2f32, 0.36f32), (0.2, 0.36), (-0.2, -0.36), (0.2, -0.36)] {
+        let lp = yaw_offset(c.pos, yaw, lx, 0.42, 1.75 + lz);
+        push_dyn_box(verts, indices, lp, [0.14, 0.55, 0.14], yaw, atlas::t::LEG_DARK);
+    }
+    // two traders walking beside the wagon
+    for oz in [-0.25f32, 0.55f32] {
+        let swing = (c.phase * 2.0 + oz * 3.0).sin() * 0.14;
+        let legs_l = yaw_offset(c.pos, yaw, 1.18, 0.42 + swing * 0.4, oz - 0.12);
+        let legs_r = yaw_offset(c.pos, yaw, 1.18, 0.42 - swing * 0.4, oz + 0.12);
+        push_dyn_box(verts, indices, legs_l, [0.22, 0.72, 0.22], yaw, atlas::t::LEG_DARK);
+        push_dyn_box(verts, indices, legs_r, [0.22, 0.72, 0.22], yaw, atlas::t::LEG_DARK);
+        let torso = yaw_offset(c.pos, yaw, 1.18, 1.08 + bob, oz);
+        push_dyn_box(verts, indices, torso, [0.42, 0.62, 0.3], yaw, atlas::t::ARMOR_CLOTH);
+        let headp = yaw_offset(c.pos, yaw, 1.18, 1.56 + bob, oz);
+        push_dyn_box(verts, indices, headp, [0.38, 0.38, 0.38], yaw, atlas::t::SHEEP_FACE);
+        let hat = yaw_offset(c.pos, yaw, 1.18, 1.79 + bob, oz);
+        push_dyn_box(verts, indices, hat, [0.46, 0.1, 0.46], yaw, atlas::t::WOOL_WHITE + 3);
+    }
+}
+
+fn append_meteors(meteors: &[Meteor], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    for (i, m) in meteors.iter().enumerate() {
+        let s = 0.42 + 0.06 * ((i as f32) + m.pos.x).sin().abs();
+        push_dyn_box(verts, indices, m.pos, [s, s, s], 0.7, atlas::t::LAVA);
+        push_dyn_box(verts, indices, m.pos, [s * 0.55, s * 0.55, s * 0.55], 0.3, atlas::t::GOLD_BLOCK);
+    }
 }
 
 fn append_minecarts(carts: &[Minecart], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {

@@ -93,6 +93,9 @@ pub const ITEM_SALAD: u16 = 324;
 pub const ITEM_SOUP: u16 = 325;
 pub const ITEM_TOWER_SHIELD: u16 = 326;
 pub const ITEM_SPIKED_CLUB: u16 = 327;
+pub const ITEM_METEOR_SHARD: u16 = 328;
+pub const ITEM_METEOR_BLADE: u16 = 329;
+pub const METEOR_BLADE_DUR: u16 = 800;
 pub const STEEL_SWORD_DUR: u16 = 500;
 pub const GEM_SWORD_DUR: u16 = 750;
 pub const HALBERD_DUR: u16 = 450;
@@ -259,6 +262,7 @@ impl ItemStack {
         } else if id == ITEM_STAFF { STAFF_DUR
         } else if id == ITEM_TOWER_SHIELD { TOWER_SHIELD_DUR
         } else if id == ITEM_SPIKED_CLUB { SPIKED_CLUB_DUR
+        } else if id == ITEM_METEOR_BLADE { METEOR_BLADE_DUR
         } else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
@@ -430,6 +434,8 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_SOUP => ItemProps { name: "SOUP", tile: t::FOOD_BASE + 5, max_stack: 64, tool: None, food: Some((8.0, false)) },
         ITEM_TOWER_SHIELD => ItemProps { name: "TOWER SHIELD", tile: t::SHIELD, max_stack: 1, tool: None, food: None },
         ITEM_SPIKED_CLUB => ItemProps { name: "SPIKED CLUB", tile: t::OBSIDIAN_TOOL_BASE + 1, max_stack: 1, tool: None, food: None },
+        ITEM_METEOR_SHARD => ItemProps { name: "METEOR SHARD", tile: t::AMETHYST_BLOCK, max_stack: 64, tool: None, food: None },
+        ITEM_METEOR_BLADE => ItemProps { name: "METEOR BLADE", tile: t::OBSIDIAN_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -523,6 +529,7 @@ pub fn attack_damage(held: Option<ItemStack>) -> f32 {
         Some(ITEM_RAPIER) => 7.0,
         Some(ITEM_STAFF) => 5.5,
         Some(ITEM_SPIKED_CLUB) => 7.0,
+        Some(ITEM_METEOR_BLADE) => 10.5,
         _ => match held.and_then(|s| tool_info(s.id)) {
             Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
             Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
@@ -548,6 +555,7 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
         Some(ITEM_RAPIER) => 0.26,
         Some(ITEM_STAFF) => 0.7,
         Some(ITEM_SPIKED_CLUB) => 0.65,
+        Some(ITEM_METEOR_BLADE) => 0.38,
         _ => 0.42,
     }
 }
@@ -570,7 +578,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -1229,6 +1237,11 @@ pub fn recipes() -> &'static [Recipe] {
         v.push(Recipe { result: ItemStack::new(armor_item(3, 1), 1), pattern: &["M M", "MMM", "MMM"], key: key(steel.clone()) });
         v.push(Recipe { result: ItemStack::new(armor_item(3, 2), 1), pattern: &["MMM", "M M", "M M"], key: key(steel.clone()) });
         v.push(Recipe { result: ItemStack::new(armor_item(3, 3), 1), pattern: &["M M", "M M"], key: key(steel) });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_METEOR_BLADE, 1),
+            pattern: &["SS", "ST"],
+            key: key(vec![('S', Item(ITEM_METEOR_SHARD)), ('T', Item(ITEM_STICK))]),
+        });
         crate::mods::append_recipes(&mut v);
         v
     })

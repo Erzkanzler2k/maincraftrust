@@ -93,6 +93,10 @@ pub const RUINED_PORTAL_CELL: i32 = 224;
 pub const CATACOMB_CELL: i32 = 128;
 pub const WATER_VILLAGE_CELL: i32 = 208;
 pub const SUNKEN_CITY_CELL: i32 = 320;
+pub const CHERRY_SHRINE_CELL: i32 = 256;
+pub const AUTUMN_CABIN_CELL: i32 = 256;
+pub const MUSHROOM_HUT_CELL: i32 = 224;
+pub const BANDIT_CAMP_CELL: i32 = 192;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -2393,6 +2397,46 @@ impl World {
                 }
             }
         }
+        // cherry shrines in cherry groves (7x7: padding 5)
+        let (gx0, gx1) = ((x0 - 5).div_euclid(CHERRY_SHRINE_CELL), (x1 + 5).div_euclid(CHERRY_SHRINE_CELL));
+        let (gz0, gz1) = ((z0 - 5).div_euclid(CHERRY_SHRINE_CELL), (z1 + 5).div_euclid(CHERRY_SHRINE_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.cherry_shrine_site(gx, gz) {
+                    self.build_cherry_shrine(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // autumn cabins in autumn forests (7x5: padding 6)
+        let (gx0, gx1) = ((x0 - 6).div_euclid(AUTUMN_CABIN_CELL), (x1 + 6).div_euclid(AUTUMN_CABIN_CELL));
+        let (gz0, gz1) = ((z0 - 6).div_euclid(AUTUMN_CABIN_CELL), (z1 + 6).div_euclid(AUTUMN_CABIN_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.autumn_cabin_site(gx, gz) {
+                    self.build_autumn_cabin(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // giant mushroom huts in mushroom fields (9x9: padding 6)
+        let (gx0, gx1) = ((x0 - 6).div_euclid(MUSHROOM_HUT_CELL), (x1 + 6).div_euclid(MUSHROOM_HUT_CELL));
+        let (gz0, gz1) = ((z0 - 6).div_euclid(MUSHROOM_HUT_CELL), (z1 + 6).div_euclid(MUSHROOM_HUT_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.mushroom_hut_site(gx, gz) {
+                    self.build_mushroom_hut(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // bandit camps (14x14: padding 9)
+        let (gx0, gx1) = ((x0 - 9).div_euclid(BANDIT_CAMP_CELL), (x1 + 9).div_euclid(BANDIT_CAMP_CELL));
+        let (gz0, gz1) = ((z0 - 9).div_euclid(BANDIT_CAMP_CELL), (z1 + 9).div_euclid(BANDIT_CAMP_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.bandit_camp_site(gx, gz) {
+                    self.build_bandit_camp(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
         // natural rock arches (13 along the span, 3 deep: padding 8)
         let (gx0, gx1) = ((x0 - 8).div_euclid(ROCK_ARCH_CELL), (x1 + 8).div_euclid(ROCK_ARCH_CELL));
         let (gz0, gz1) = ((z0 - 8).div_euclid(ROCK_ARCH_CELL), (z1 + 8).div_euclid(ROCK_ARCH_CELL));
@@ -3088,6 +3132,261 @@ impl World {
         self.stamp(blocks, cx, cz, wx, gy + 1, wz, CHEST, true);
     }
 
+    /// Cherry shrine site: a small grove shrine among cherry trees.
+    pub fn cherry_shrine_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(15000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * CHERRY_SHRINE_CELL + 32 + ((hv % 160) as i32);
+        let wz = gz * CHERRY_SHRINE_CELL + 32 + (((hv >> 8) % 160) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::CherryGrove || c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 14 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_cherry_shrine(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        for dz in -3..=3i32 { for dx in -3..=3i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, COBBLE, true);
+            }
+            let edge = dx.abs() == 3 || dz.abs() == 3;
+            self.stamp(blocks, cx, cz, gx, y0, gz, if edge { COBBLE } else { OAK_PLANKS }, true);
+            for y in 1..=6 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+        }}
+        for (dx, dz) in [(-2i32, -2i32), (2, -2), (-2, 2), (2, 2)] {
+            for y in 1..=4 { self.stamp(blocks, cx, cz, wx + dx, y0 + y, wz + dz, CHERRY_LOG, true); }
+        }
+        for dz in -3..=3i32 { for dx in -3..=3i32 {
+            let roof = if dx.abs() <= 1 && dz.abs() <= 1 { CHERRY_LEAVES } else { OAK_PLANKS };
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 5, wz + dz, roof, true);
+            if dx.abs() <= 2 && dz.abs() <= 2 && !(dx.abs() == 2 && dz.abs() == 2) {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + 6, wz + dz, CHERRY_LEAVES, true);
+            }
+        }}
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz - 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz + 1, TORCH, true);
+        for &(dx, dz) in &[(-3i32, 0i32), (3, 0), (0, -3), (-2, 3), (2, -3)] {
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 1, wz + dz, BLUE_FLOWER, false);
+        }
+    }
+
+    /// Autumn cabin site: a cabin standing in an autumn forest.
+    pub fn autumn_cabin_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(16000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * AUTUMN_CABIN_CELL + 32 + ((hv % 160) as i32);
+        let wz = gz * AUTUMN_CABIN_CELL + 32 + (((hv >> 8) % 160) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::AutumnForest || c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 14 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_autumn_cabin(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        for dz in -3..=3i32 { for dx in -4..=4i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, DIRT, true);
+            }
+            self.stamp(blocks, cx, cz, gx, y0, gz, if dx.abs() <= 3 && dz.abs() <= 2 { OAK_PLANKS } else { PODZOL }, true);
+            for y in 1..=5 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+        }}
+        for dz in -2..=2i32 { for dx in -3..=3i32 {
+            let edge = dx.abs() == 3 || dz.abs() == 2;
+            let corner = dx.abs() == 3 && dz.abs() == 2;
+            let door = dx == 0 && dz == 2;
+            let window = !corner && !door && ((dx == 0 && dz.abs() == 2) || (dz == 0 && dx.abs() == 3));
+            let (gx, gz) = (wx + dx, wz + dz);
+            for h in 1..=3 {
+                let id = if !edge {
+                    AIR
+                } else if corner {
+                    AUTUMN_LOG
+                } else if door && h <= 2 {
+                    AIR
+                } else if window && h == 2 {
+                    GLASS
+                } else {
+                    OAK_PLANKS
+                };
+                self.stamp(blocks, cx, cz, gx, y0 + h, gz, id, true);
+            }
+            // roof: overhang layer of autumn leaves above the room
+            if dx.abs() <= 2 || dz == 0 {
+                self.stamp(blocks, cx, cz, gx, y0 + 4, gz, AUTUMN_LEAVES, true);
+            }
+        }}
+        for dz in -3..=3i32 { for dx in -4..=4i32 {
+            if dx.abs() == 4 && dz.abs() == 3 { continue; }
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 5, wz + dz, OAK_PLANKS, true);
+        }}
+        self.stamp(blocks, cx, cz, wx, y0 + 6, wz, AUTUMN_LEAVES, true);
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 1, wz - 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz - 1, CRAFTING_TABLE, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz + 1, FURNACE, true);
+        self.stamp(blocks, cx, cz, wx - 1, y0 + 1, wz + 1, TORCH, true);
+        // porch lantern posts
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 1, wz + 3, OAK_FENCE, true);
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 2, wz + 3, TORCH, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz + 3, OAK_FENCE, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 2, wz + 3, TORCH, true);
+    }
+
+    /// Giant mushroom hut site in mushroom fields.
+    pub fn mushroom_hut_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(17000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * MUSHROOM_HUT_CELL + 28 + ((hv % 160) as i32);
+        let wz = gz * MUSHROOM_HUT_CELL + 28 + (((hv >> 8) % 160) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::MushroomFields || c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 14 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_mushroom_hut(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, MYCELIUM, true);
+            }
+            for y in 1..=7 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+        }}
+        // floor and stem walls in a circle of radius 4
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let d2 = dx * dx + dz * dz;
+            if d2 > 16 { continue; }
+            let (gx, gz) = (wx + dx, wz + dz);
+            self.stamp(blocks, cx, cz, gx, y0, gz, MYCELIUM, true);
+            if d2 >= 9 {
+                let door = (dx == 0 && dz == 3) || (dx == 0 && dz == 4);
+                for h in 1..=4 {
+                    let id = if door && h <= 2 { AIR } else { MUSHROOM_STEM };
+                    self.stamp(blocks, cx, cz, gx, y0 + h, gz, id, true);
+                }
+            }
+        }}
+        // red cap dome with pale spots
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let d2 = dx * dx + dz * dz;
+            if d2 > 25 { continue; }
+            let (gx, gz) = (wx + dx, wz + dz);
+            let cap = if hash3(gx, 7, gz, self.seed.wrapping_add(17001)) % 9 == 0 { WOOL_WHITE } else { MUSHROOM_CAP_RED };
+            self.stamp(blocks, cx, cz, gx, y0 + 5, gz, cap, true);
+            if d2 <= 16 {
+                self.stamp(blocks, cx, cz, gx, y0 + 6, gz, cap, true);
+            }
+            if d2 <= 5 {
+                self.stamp(blocks, cx, cz, gx, y0 + 7, gz, MUSHROOM_CAP_RED, true);
+            }
+        }}
+        self.stamp(blocks, cx, cz, wx, y0 + 8, wz, MUSHROOM_CAP_RED, true);
+        // interior: chest, brown cap table, torch
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 1, wz - 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 1, y0 + 1, wz - 2, MUSHROOM_CAP_BROWN, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz + 1, TORCH, true);
+        // porch path
+        for z in 5..=7i32 {
+            let c = self.column_info(wx, wz + z);
+            self.stamp(blocks, cx, cz, wx, c.height, wz + z, MYCELIUM, true);
+        }
+    }
+
+    /// Bandit camp site on dry forest/plains/savanna/autumn ground.
+    pub fn bandit_camp_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(18000));
+        if (hv >> 24) % 2 != 0 { return None; }
+        let wx = gx * BANDIT_CAMP_CELL + 32 + ((hv % 128) as i32);
+        let wz = gz * BANDIT_CAMP_CELL + 32 + (((hv >> 8) % 128) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -8..=8i32 { for dx in -8..=8i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if !matches!(c.biome, Biome::Plains | Biome::Forest | Biome::Savanna | Biome::AutumnForest | Biome::FlowerMeadow)
+                || c.height <= SEA_LEVEL + 1
+                || c.height > WORLD_HEIGHT as i32 - 16
+            {
+                return None;
+            }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_bandit_camp(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        // flatten the camp floor with dirt/grass stubs
+        for dz in -6..=6i32 { for dx in -6..=6i32 {
+            if dx * dx + dz * dz > 36 { continue; }
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 { self.stamp(blocks, cx, cz, gx, y, gz, DIRT, true); }
+            for y in 1..=4 { self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true); }
+            self.stamp(blocks, cx, cz, gx, y0, gz, GRASS, true);
+        }}
+        // central fire pit: cobble ring, log and torch (campfire)
+        for (dx, dz) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+            self.stamp(blocks, cx, cz, wx + dx, y0, wz + dz, COBBLE, true);
+        }
+        self.stamp(blocks, cx, cz, wx, y0, wz, OAK_LOG, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz, TORCH, true);
+        // two wool tents (3x3 with stepped roofs) and one smaller one
+        let tents: [(i32, i32, u8); 3] = [(-5, -4, WOOL_RED), (4, -3, WOOL_WHITE), (3, 4, WOOL_ORANGE)];
+        for &(tx, tz, wool) in &tents {
+            let (bx, bz) = (wx + tx, wz + tz);
+            for dz in 0..3i32 { for dx in 0..3i32 {
+                for h in 1..=2 {
+                    let wall = dx == 0 || dx == 2 || dz == 0 || dz == 2;
+                    let door = dz == 2 && dx == 1 && h <= 2;
+                    if wall && !door {
+                        self.stamp(blocks, cx, cz, bx + dx, y0 + h, bz + dz, wool, true);
+                    }
+                }
+                self.stamp(blocks, cx, cz, bx + dx, y0 + 3, bz + dz, if dx == 1 && dz == 1 { OAK_LOG } else { wool }, true);
+                if dx == 1 && dz == 1 {
+                    self.stamp(blocks, cx, cz, bx + dx, y0 + 4, bz + dz, wool, true);
+                }
+            }}
+            self.stamp(blocks, cx, cz, bx + 1, y0 + 1, bz + 1, TORCH, true);
+        }
+        // crate stack and loot chest
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 1, wz + 1, BARREL, true);
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 2, wz + 1, BARREL, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz - 1, CHEST, true);
+        // palisade posts along the south edge with a gap
+        for dx in -6..=6i32 {
+            if dx == 0 || dx == -1 { continue; }
+            let (gx, gz) = (wx + dx, wz + 6);
+            self.stamp(blocks, cx, cz, gx, y0 + 1, gz, OAK_FENCE, true);
+            self.stamp(blocks, cx, cz, gx, y0 + 2, gz, OAK_FENCE, true);
+        }
+        for dz in -6..=6i32 {
+            for dx in [-6i32, 6] {
+                if dx == 6 && dz > 2 { continue; }
+                self.stamp(blocks, cx, cz, wx + dx, y0 + 1, wz + dz, OAK_FENCE, true);
+            }
+        }
+    }
+
     fn place_structures(&self, blocks: &mut [u8], cx: i32, cz: i32, x0: i32, z0: i32) {
         let s = self.seed;
         // wide padding: villages reach ~22 blocks out from their center
@@ -3244,7 +3543,17 @@ impl World {
             if c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 24 {
                 return None;
             }
-            if !matches!(c.biome, Biome::Plains | Biome::Savanna | Biome::Taiga | Biome::Snowy | Biome::Desert) {
+            if !matches!(
+                c.biome,
+                Biome::Plains
+                    | Biome::Savanna
+                    | Biome::Taiga
+                    | Biome::Snowy
+                    | Biome::Desert
+                    | Biome::FlowerMeadow
+                    | Biome::CherryGrove
+                    | Biome::AutumnForest
+            ) {
                 return None;
             }
         }
