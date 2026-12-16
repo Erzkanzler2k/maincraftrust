@@ -2954,6 +2954,11 @@ impl Renderer {
             for v in &self.villagers {
                 occupied.push((v.pos.x.floor() as i32, v.pos.y.floor() as i32, v.pos.z.floor() as i32));
             }
+            self.world.tick_observers(dt);
+            let tnt_blasts = self.world.tick_tnt(dt);
+            for bp in tnt_blasts {
+                self.apply_tnt_blast(bp);
+            }
             self.world.update_pressure_plates(&occupied);
             self.world.tick_redstone(dt);
             self.world.resolve_redstone_if_dirty();
@@ -3177,7 +3182,11 @@ impl Renderer {
                     rclick_used = true;
                 } else if held.map(|s| s.id) == Some(items::ITEM_IGNITER) {
                     let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5);
-                    if h.id == OBSIDIAN && self.world.try_ignite_portal(h.block.x, h.block.y, h.block.z) {
+                    if h.id == TNT {
+                        if self.world.arm_tnt((h.block.x, h.block.y, h.block.z), 2.5) {
+                            self.audio.play(Sfx::FireCrackle, Some(c));
+                        }
+                    } else if h.id == OBSIDIAN && self.world.try_ignite_portal(h.block.x, h.block.y, h.block.z) {
                         self.audio.play(Sfx::Craft, Some(c));
                     } else {
                         let t = h.block + h.normal;
@@ -3365,7 +3374,7 @@ impl Renderer {
                         }
                         if allowed && self.world.set_block(target.x, target.y, target.z, sel) {
                             self.world.notify_fluid(target.x, target.y, target.z);
-                            if matches!(sel, PISTON | STICKY_PISTON | REPEATER_OFF) {
+                            if matches!(sel, PISTON | STICKY_PISTON | REPEATER_OFF | OBSERVER) {
                                 let look = self.player.forward();
                                 let (ax, ay, az) = (look.x.abs(), look.y.abs(), look.z.abs());
                                 let dir_idx = if sel == REPEATER_OFF {
@@ -4786,6 +4795,50 @@ impl Renderer {
         self.player.vel = Vec3::ZERO;
         self.portal_cooldown = 2.0;
         self.fade = 1.0;
+    }
+
+    /// Explosion consequences for a TNT block: sound, dust, damage and knockback to nearby
+    /// entities (block destruction and chain-arming already happened inside World::tick_tnt).
+    fn apply_tnt_blast(&mut self, pos: (i32, i32, i32)) {
+        let c = Vec3::new(pos.0 as f32 + 0.5, pos.1 as f32 + 0.5, pos.2 as f32 + 0.5);
+        self.audio.play(Sfx::Explosion, Some(c));
+        self.spawn_particles_at(c, atlas::t::STONE, 26);
+        let pp = self.player.pos + Vec3::new(0.0, 0.9, 0.0);
+        let dp = pp.distance(c);
+        if dp < 8.0 {
+            let k = 1.0 - dp / 8.0;
+            self.player.damage(k * 20.0);
+            let away = Vec3::new(pp.x - c.x, 0.0, pp.z - c.z).normalize_or_zero();
+            self.player.vel += away * (12.0 * k) + Vec3::new(0.0, 7.0 * k, 0.0);
+        }
+        for m in self.mobs.iter_mut() {
+            if m.health <= 0.0 {
+                continue;
+            }
+            let mp = m.pos + Vec3::new(0.0, 0.7, 0.0);
+            let dm = mp.distance(c);
+            if dm < 8.0 {
+                let k = 1.0 - dm / 8.0;
+                m.health -= k * 25.0;
+                m.hurt_timer = 0.35;
+                let away = Vec3::new(mp.x - c.x, 0.0, mp.z - c.z).normalize_or_zero();
+                m.vel += away * (10.0 * k) + Vec3::new(0.0, 5.0 * k, 0.0);
+            }
+        }
+        for v in self.villagers.iter_mut() {
+            if v.health <= 0.0 {
+                continue;
+            }
+            let vp = v.pos + Vec3::new(0.0, 0.9, 0.0);
+            let dv = vp.distance(c);
+            if dv < 8.0 {
+                let k = 1.0 - dv / 8.0;
+                v.health -= k * 25.0;
+                v.hurt_timer = 0.35;
+                let away = Vec3::new(vp.x - c.x, 0.0, vp.z - c.z).normalize_or_zero();
+                v.vel += away * (10.0 * k) + Vec3::new(0.0, 5.0 * k, 0.0);
+            }
+        }
     }
 
     fn click_trade_offer(&mut self, offer_idx: usize) {

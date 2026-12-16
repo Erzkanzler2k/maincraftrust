@@ -150,6 +150,14 @@ pub struct PistonState {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct ObserverState {
+    /// direction the observer faces (detected side); output goes to the opposite cell
+    pub dir: u8,
+    /// remaining pulse time in seconds (active while > 0)
+    pub pulse: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct RepeaterState {
     /// horizontal facing index into HORIZ_FACING
     pub facing: u8,
@@ -196,6 +204,10 @@ pub struct World {
     pub reputation: HashMap<(i32, i32), i32>,
     /// persisted villager trade states: (rx, rz, villager index, offer index) -> (uses, demand)
     pub trade_states: HashMap<(i32, i32, u8, u8), (u8, u8)>,
+    /// observers: facing direction and remaining pulse timer
+    pub observers: HashMap<(i32, i32, i32), ObserverState>,
+    /// armed TNT fuses (seconds remaining)
+    pub tnt_fuses: HashMap<(i32, i32, i32), f32>,
     /// piston facing + extended state, keyed by base position
     pub pistons: HashMap<(i32, i32, i32), PistonState>,
     /// repeaters: facing, delay, output and pending delay timer
@@ -236,6 +248,8 @@ impl World {
             fire_tick_count: 0,
             reputation: HashMap::new(),
             trade_states: HashMap::new(),
+            observers: HashMap::new(),
+            tnt_fuses: HashMap::new(),
             pistons: HashMap::new(),
             repeaters: HashMap::new(),
             furnaces: HashMap::new(),
@@ -2206,6 +2220,29 @@ impl World {
         if (old == REPEATER_OFF || old == REPEATER_ON) && id != REPEATER_OFF && id != REPEATER_ON {
             self.repeaters.remove(&(x, y, z));
         }
+        if (old == OBSERVER || old == OBSERVER_ON) && id != OBSERVER && id != OBSERVER_ON {
+            self.observers.remove(&(x, y, z));
+        }
+        if (id == OBSERVER || id == OBSERVER_ON) && !self.observers.contains_key(&(x, y, z)) {
+            self.observers.insert((x, y, z), ObserverState { dir: 0, pulse: 0.0 });
+        }
+        if old == TNT_ARMED && id != TNT_ARMED {
+            self.tnt_fuses.remove(&(x, y, z));
+        }
+        // observers watching this cell pulse for 0.2 s (they face the changed cell)
+        for d in DIRS6 {
+            let n = (x + d.0, y + d.1, z + d.2);
+            let nid = self.get_block(n.0, n.1, n.2);
+            if nid == OBSERVER || nid == OBSERVER_ON {
+                if let Some(st) = self.observers.get_mut(&n) {
+                    let od = DIRS6[st.dir as usize % 6];
+                    if (n.0 + od.0, n.1 + od.1, n.2 + od.2) == (x, y, z) {
+                        st.pulse = 0.2;
+                        self.redstone_dirty = true;
+                    }
+                }
+            }
+        }
         if (old == PISTON || old == STICKY_PISTON) && id != PISTON && id != STICKY_PISTON {
             self.pistons.remove(&(x, y, z));
         }
@@ -2663,7 +2700,7 @@ impl World {
         let is_receiver = |id: u8| {
             matches!(
                 id,
-                REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON | DOOR_CLOSED | DOOR_OPEN | PISTON | STICKY_PISTON
+                REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON | DOOR_CLOSED | DOOR_OPEN | PISTON | STICKY_PISTON | TNT
             )
         };
         let cells: Vec<(i32, i32, i32)> = self.redstone_cells.iter().copied().collect();
@@ -2697,6 +2734,13 @@ impl World {
                         if st.output {
                             let d = HORIZ_FACING[st.facing as usize % 4];
                             seed(self, &mut power, &mut powered, &mut queue, (p.0 + d.0, p.1, p.2 + d.1));
+                        }
+                    }
+                } else if id == OBSERVER_ON {
+                    if let Some(st) = self.observers.get(&p) {
+                        if st.pulse > 0.0 {
+                            let d = DIRS6[st.dir as usize % 6];
+                            seed(self, &mut power, &mut powered, &mut queue, (p.0 - d.0, p.1 - d.1, p.2 - d.2));
                         }
                     }
                 }
@@ -2796,6 +2840,11 @@ impl World {
                         }
                     }
                 }
+                TNT => {
+                    if powered.contains(&p) {
+                        self.arm_tnt(p, 2.5);
+                    }
+                }
                 _ => {}
             }
         }
@@ -2843,6 +2892,10 @@ impl World {
             PISTON | STICKY_PISTON => {
                 let d = dir % 6;
                 self.pistons.insert(pos, PistonState { dir: d, extended: false });
+                self.redstone_dirty = true;
+            }
+            OBSERVER | OBSERVER_ON => {
+                self.observers.insert(pos, ObserverState { dir: dir % 6, pulse: 0.0 });
                 self.redstone_dirty = true;
             }
             REPEATER_OFF | REPEATER_ON => {
@@ -3067,6 +3120,126 @@ impl World {
             self.fire_timer = 0.0;
         }
         ignited
+    }
+
+    /// Arm a TNT block: swap to TNT_ARMED and start (or shorten) its fuse.
+    pub fn arm_tnt(&mut self, pos: (i32, i32, i32), fuse: f32) -> bool {
+        if self.get_block(pos.0, pos.1, pos.2) != TNT {
+            return false;
+        }
+        let f = fuse.max(0.05);
+        self.tnt_fuses.insert(pos, f);
+        self.set_block(pos.0, pos.1, pos.2, TNT_ARMED);
+        true
+    }
+
+    /// Advance observers: pulses count down and swap OBSERVER_ON/OBSERVER block ids.
+    pub fn tick_observers(&mut self, dt: f32) {
+        if self.observers.is_empty() {
+            return;
+        }
+        let keys: Vec<(i32, i32, i32)> = self.observers.keys().copied().collect();
+        for p in keys {
+            if !self.is_loaded(p.0, p.2) {
+                continue;
+            }
+            let id = self.get_block(p.0, p.1, p.2);
+            if id != OBSERVER && id != OBSERVER_ON {
+                self.observers.remove(&p);
+                continue;
+            }
+            let Some(mut st) = self.observers.get(&p).copied() else { continue };
+            if st.pulse > 0.0 {
+                st.pulse = (st.pulse - dt).max(0.0);
+            }
+            let want = if st.pulse > 0.0 { OBSERVER_ON } else { OBSERVER };
+            self.observers.insert(p, st);
+            if id != want {
+                self.set_block(p.0, p.1, p.2, want);
+            }
+        }
+    }
+
+    /// Advance TNT fuses; exploding TNT removes blocks in a radius-4 blast, spares storage /
+    /// bedrock / obsidian / spawner / portals and chain-arms nearby TNT. Returns blast positions.
+    pub fn tick_tnt(&mut self, dt: f32) -> Vec<(i32, i32, i32)> {
+        let mut blasts: Vec<(i32, i32, i32)> = Vec::new();
+        if self.tnt_fuses.is_empty() {
+            return blasts;
+        }
+        let keys: Vec<(i32, i32, i32)> = self.tnt_fuses.keys().copied().collect();
+        let mut to_blow: Vec<(i32, i32, i32)> = Vec::new();
+        for p in keys {
+            if !self.is_loaded(p.0, p.2) {
+                continue;
+            }
+            if self.get_block(p.0, p.1, p.2) != TNT_ARMED {
+                self.tnt_fuses.remove(&p);
+                continue;
+            }
+            if let Some(f) = self.tnt_fuses.get_mut(&p) {
+                *f -= dt;
+                if *f <= 0.0 {
+                    to_blow.push(p);
+                }
+            }
+        }
+        for p in to_blow {
+            self.tnt_fuses.remove(&p);
+            self.explode_tnt(p, &mut blasts);
+        }
+        blasts
+    }
+
+    fn explode_tnt(&mut self, pos: (i32, i32, i32), blasts: &mut Vec<(i32, i32, i32)>) {
+        const R: f32 = 4.0;
+        let center = (pos.0 as f32 + 0.5, pos.1 as f32 + 0.5, pos.2 as f32 + 0.5);
+        let mut chain: Vec<((i32, i32, i32), f32)> = Vec::new();
+        for dy in -4..=4i32 {
+            for dz in -4..=4i32 {
+                for dx in -4..=4i32 {
+                    let p = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
+                    if p == pos {
+                        continue;
+                    }
+                    let c = (p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5);
+                    let dist = ((c.0 - center.0).powi(2) + (c.1 - center.1).powi(2) + (c.2 - center.2).powi(2)).sqrt();
+                    if dist > R {
+                        continue;
+                    }
+                    let id = self.get_block(p.0, p.1, p.2);
+                    if id == AIR || is_liquid(id) {
+                        continue;
+                    }
+                    if matches!(id, BEDROCK | OBSIDIAN | CHEST | FURNACE | CRAFTING_TABLE | SPAWNER | NETHER_PORTAL) {
+                        continue;
+                    }
+                    if id == TNT || id == TNT_ARMED {
+                        chain.push((p, 0.45 + dist * 0.08));
+                        continue;
+                    }
+                    self.set_block(p.0, p.1, p.2, AIR);
+                }
+            }
+        }
+        self.tnt_fuses.remove(&pos);
+        self.set_block(pos.0, pos.1, pos.2, AIR);
+        for (p, f) in chain {
+            match self.get_block(p.0, p.1, p.2) {
+                TNT => {
+                    self.arm_tnt(p, f);
+                }
+                TNT_ARMED => {
+                    if let Some(old) = self.tnt_fuses.get_mut(&p) {
+                        if *old > f {
+                            *old = f;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        blasts.push(pos);
     }
 
     /// Check whether an obsidian frame (outer 4 x 5, interior 2 x 3 air) sits at (x0, y0, z0).
@@ -3365,6 +3538,28 @@ impl World {
         }
     }
 
+    /// Write observer facing + armed TNT fuses for one world (MCR9 section).
+    fn encode_tnt_observer(w: &World, out: &mut Vec<u8>) {
+        let mut obs: Vec<(&(i32, i32, i32), &ObserverState)> = w.observers.iter().collect();
+        obs.sort_by_key(|(p, _)| **p);
+        out.extend_from_slice(&(obs.len() as u32).to_le_bytes());
+        for (&(x, y, z), st) in obs {
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+            out.extend_from_slice(&z.to_le_bytes());
+            out.push(st.dir % 6);
+        }
+        let mut fuses: Vec<(&(i32, i32, i32), &f32)> = w.tnt_fuses.iter().collect();
+        fuses.sort_by_key(|(p, _)| **p);
+        out.extend_from_slice(&(fuses.len() as u32).to_le_bytes());
+        for (&(x, y, z), &f) in fuses {
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+            out.extend_from_slice(&z.to_le_bytes());
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+    }
+
     /// Write piston/repeater state for one world into the save stream.
     fn encode_mechanics(w: &World, out: &mut Vec<u8>) {
         let mut pistons: Vec<(&(i32, i32, i32), &PistonState)> = w.pistons.iter().collect();
@@ -3392,7 +3587,7 @@ impl World {
 
     pub fn encode_save6(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave], other: Option<&World>) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"MCR8");
+        out.extend_from_slice(b"MCR9");
         out.push(self.dimension.index());
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.time.to_le_bytes());
@@ -3483,6 +3678,11 @@ impl World {
         if let Some(o) = other {
             Self::encode_trading(o, &mut out);
         }
+        // observer facing + armed TNT fuses (MCR9): main world then the other world
+        Self::encode_tnt_observer(self, &mut out);
+        if let Some(o) = other {
+            Self::encode_tnt_observer(o, &mut out);
+        }
         out
     }
 
@@ -3511,7 +3711,8 @@ impl World {
         fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
         let mut r = Cursor { data: &data, pos: 0 };
         let magic = r.take(4)?;
-        let is_mcr8 = magic == b"MCR8";
+        let is_mcr9 = magic == b"MCR9";
+        let is_mcr8 = magic == b"MCR8" || is_mcr9;
         let is_mcr7 = magic == b"MCR7" || is_mcr8;
         let is_mcr6 = magic == b"MCR6" || is_mcr7;
         let active_dim = if is_mcr6 { Dimension::from_index(r.u8()?) } else { Dimension::Overworld };
@@ -3702,6 +3903,31 @@ impl World {
             read_trading(&mut world, &mut r)?;
             if let Some(ow) = other.as_mut() {
                 read_trading(ow, &mut r)?;
+            }
+        }
+        if is_mcr9 {
+            let mut read_tnt_observer = |w: &mut World, r: &mut Cursor| -> Option<()> {
+                let ocount = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                for _ in 0..ocount.min(4096) {
+                    let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let dir = r.u8()? % 6;
+                    w.observers.insert((x, y, z), ObserverState { dir, pulse: 0.0 });
+                }
+                let fcount = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                for _ in 0..fcount.min(4096) {
+                    let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let fuse = f32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    w.tnt_fuses.insert((x, y, z), fuse.clamp(0.05, 60.0));
+                }
+                Some(())
+            };
+            read_tnt_observer(&mut world, &mut r)?;
+            if let Some(ow) = other.as_mut() {
+                read_tnt_observer(ow, &mut r)?;
             }
         }
         Some((world, player, mobs, other))
@@ -4714,7 +4940,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save(&path, &ps, &[]).expect("save MCR5");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR8", "save uses MCR8 magic");
+        assert_eq!(&bytes[0..4], b"MCR9", "save uses MCR9 magic");
         let (mut w2, _ps2, _mobs) = World::load(&path).expect("load MCR5");
         assert!(w2.levers_on.contains(&(1, y, 4)), "lever state restored");
         assert!(!w2.redstone_cells.is_empty(), "redstone cells rebuilt from edits");
@@ -4927,7 +5153,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         ow.save_with_nether(&path, &ps, &[], Some(&nether)).expect("save MCR6");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR8");
+        assert_eq!(&bytes[0..4], b"MCR9");
         assert_eq!(bytes[4], 0, "active dimension overworld");
         let (mut w, _p, _m, other) = World::load_full(&path).expect("load MCR6");
         assert_eq!(w.dimension, Dimension::Overworld);
@@ -5145,7 +5371,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save_with_nether(&path, &ps, &[], None).expect("save MCR7");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR8");
+        assert_eq!(&bytes[0..4], b"MCR9");
         let (mut w2, _p2, _m2, _other) = World::load_full(&path).expect("load MCR7");
         w2.ensure_chunk(0, 0);
         let pist = w2.pistons.get(&(2, y, 4)).copied().expect("piston state restored");
@@ -5283,11 +5509,11 @@ mod tests {
         assert!(w.trade_states.get(&(9, 9, 0, 0)).is_none());
         let p = Player::new(Vec3::new(4.5, py as f32 + 3.0, 4.5));
         let ps = PlayerSave::from_player(&p);
-        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr8.mcr", std::process::id()));
+        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr9.mcr", std::process::id()));
         let path = path_buf.to_str().unwrap().to_string();
         w.save_with_nether(&path, &ps, &[], None).expect("save MCR8");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR8");
+        assert_eq!(&bytes[0..4], b"MCR9");
         let (mut w2, _p, _m, _o) = World::load_full(&path).expect("load MCR8");
         assert_eq!(w2.reputation_of((1, -2)), crate::villagers::REP_CAP);
         assert_eq!(w2.reputation_of((3, 4)), -crate::villagers::REP_CAP);
@@ -5298,6 +5524,105 @@ mod tests {
         w2.clear_trade_state_for((1, -2), 0);
         assert_eq!(w2.trade_state((1, -2), 0, 1), (0, 0));
         assert_eq!(w2.trade_state((1, -2), 4, 2), (7, 4));
+        let _ = std::fs::remove_file(&path);
+    }
+
+
+    #[test]
+    fn observer_pulses_on_block_change_and_powers_only_its_back() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        // observer at (4) facing +X: detects (5), outputs into (3) behind it
+        w.set_block(4, y, 4, OBSERVER);
+        w.set_component_facing(4, y, 4, 0);
+        assert_eq!(w.observers.get(&(4, y, 4)).map(|s| s.dir), Some(0));
+        w.set_block(3, y, 4, REDSTONE_WIRE);
+        w.set_block(2, y, 4, REDSTONE_LAMP_OFF);
+        w.set_block(4, y, 5, REDSTONE_LAMP_OFF); // side lamp must never be powered
+        w.resolve_redstone();
+        assert_eq!(w.get_block(2, y, 4), REDSTONE_LAMP_OFF, "idle observer emits nothing");
+
+        // changing the watched cell (the one it faces) triggers a 0.2 s pulse
+        w.set_block(5, y, 4, STONE);
+        assert!(w.observers.get(&(4, y, 4)).map(|s| s.pulse > 0.0).unwrap_or(false), "pulse armed");
+        w.tick_observers(0.05);
+        assert_eq!(w.get_block(4, y, 4), OBSERVER_ON, "pulsing observer swaps to the lit variant");
+        w.resolve_redstone();
+        assert_eq!(w.dust_power_at(3, y, 4), 15, "observer powers its back cell");
+        assert_eq!(w.get_block(2, y, 4), REDSTONE_LAMP_ON, "lamp behind lights up");
+        assert_eq!(w.get_block(4, y, 5), REDSTONE_LAMP_OFF, "observer does not power its sides");
+
+        // pulse expires after 0.2 s
+        w.tick_observers(0.3);
+        assert_eq!(w.get_block(4, y, 4), OBSERVER, "observer returns to idle");
+        w.resolve_redstone();
+        assert_eq!(w.get_block(2, y, 4), REDSTONE_LAMP_OFF);
+        assert_eq!(w.dust_power_at(3, y, 4), 0);
+
+        // changing a block it does NOT face does not trigger a pulse
+        w.set_block(3, y, 5, STONE);
+        assert!(!w.observers.get(&(4, y, 4)).map(|s| s.pulse > 0.0).unwrap_or(true), "behind/side changes ignored");
+    }
+
+    #[test]
+    fn tnt_arms_from_redstone_explodes_spares_protected_and_chains() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, TNT);
+        w.set_block(5, y, 4, DIRT);
+        w.set_block(6, y, 4, STONE);
+        w.set_block(3, y, 4, OBSIDIAN);
+        w.set_block(4, y, 2, CHEST);
+        w.set_block(7, y, 4, TNT); // will be chain-armed
+        w.set_block(4, y, 5, LEVER);
+        w.toggle_lever(4, y, 5);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(4, y, 4), TNT_ARMED, "powered TNT arms");
+        let fuse = w.tnt_fuses.get(&(4, y, 4)).copied().unwrap_or(0.0);
+        assert!((fuse - 2.5).abs() < 1e-3, "fuse is 2.5 s, got {}", fuse);
+        assert!(w.tick_tnt(1.0).is_empty(), "not yet");
+        let blasts = w.tick_tnt(1.6);
+        assert_eq!(blasts, vec![(4, y, 4)], "TNT detonates");
+        assert_eq!(w.get_block(4, y, 4), AIR);
+        assert_eq!(w.get_block(5, y, 4), AIR, "dirt in radius is blown up");
+        assert_eq!(w.get_block(6, y, 4), AIR, "stone in radius is blown up");
+        assert_eq!(w.get_block(3, y, 4), OBSIDIAN, "obsidian survives");
+        assert_eq!(w.get_block(4, y, 2), CHEST, "chests survive (no loot loss)");
+        assert_eq!(w.get_block(7, y, 4), TNT_ARMED, "neighbouring TNT is chain-armed");
+        let chain_fuse = w.tnt_fuses.get(&(7, y, 4)).copied().unwrap_or(0.0);
+        assert!((0.45..=0.9).contains(&chain_fuse), "short chain fuse: {}", chain_fuse);
+        // the chain reaction goes off barely a second later
+        let more = w.tick_tnt(0.95);
+        assert_eq!(more, vec![(7, y, 4)]);
+        // arm_tnt only works on idle TNT
+        assert!(!w.arm_tnt((7, y, 4), 1.0));
+    }
+
+    #[test]
+    fn mcr9_persists_observer_facing_and_tnt_fuses() {
+        use crate::player::{Player, PlayerSave};
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, OBSERVER);
+        w.set_component_facing(4, y, 4, 5); // -Z
+        w.set_block(6, y, 4, TNT);
+        assert!(w.arm_tnt((6, y, 4), 1.5));
+        let p = Player::new(Vec3::new(2.5, py as f32 + 3.0, 4.5));
+        let ps = PlayerSave::from_player(&p);
+        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_tnt.mcr", std::process::id()));
+        let path = path_buf.to_str().unwrap().to_string();
+        w.save_with_nether(&path, &ps, &[], None).expect("save MCR9");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], b"MCR9");
+        let (mut w2, _p, _m, _o) = World::load_full(&path).expect("load MCR9");
+        w2.ensure_chunk(0, 0);
+        assert_eq!(w2.observers.get(&(4, y, 4)).map(|s| s.dir), Some(5), "observer facing restored");
+        let fuse = w2.tnt_fuses.get(&(6, y, 4)).copied().unwrap_or(0.0);
+        assert!((fuse - 1.5).abs() < 1e-3, "armed fuse restored: {}", fuse);
+        assert_eq!(w2.get_block(6, y, 4), TNT_ARMED);
+        w2.tick_redstone(0.0);
+        let blasts = w2.tick_tnt(1.6);
+        assert_eq!(blasts, vec![(6, y, 4)], "restored TNT still detonates");
         let _ = std::fs::remove_file(&path);
     }
 

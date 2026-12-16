@@ -137,6 +137,11 @@ pub const REPEATER_OFF: u8 = 100;
 pub const REPEATER_ON: u8 = 101;
 /// burning fire block (ignited with the portal igniter, spreads over flammable blocks)
 pub const FIRE: u8 = 102;
+// TNT (idle/armed) and observer (idle/pulsing)
+pub const TNT: u8 = 103;
+pub const TNT_ARMED: u8 = 104;
+pub const OBSERVER: u8 = 105;
+pub const OBSERVER_ON: u8 = 106;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -163,7 +168,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 103;
+pub const BLOCK_COUNT: usize = 107;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -307,6 +312,10 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
         drop: AIR,
         replaceable: false,
     }, // 102
+    BlockDef { drop: TNT, ..cube("TNT", t::TNT, t::TNT, t::TNT, true, 0.1) },                                       // 103
+    BlockDef { drop: TNT, ..cube("TNT", t::TNT_ARMED, t::TNT_ARMED, t::TNT_ARMED, true, 0.1) },                     // 104
+    BlockDef { drop: OBSERVER, ..cube("Observer", t::OBSERVER, t::OBSERVER, t::OBSERVER, true, 1.2) },              // 105
+    BlockDef { drop: OBSERVER, ..cube("Observer", t::OBSERVER_ON, t::OBSERVER_ON, t::OBSERVER_ON, true, 1.2) },     // 106
 ];
 
 #[inline]
@@ -425,6 +434,10 @@ pub fn is_redstone_component(id: u8) -> bool {
             | PRESSURE_PLATE_ON
             | REPEATER_OFF
             | REPEATER_ON
+            | TNT
+            | TNT_ARMED
+            | OBSERVER
+            | OBSERVER_ON
     )
 }
 
@@ -439,6 +452,8 @@ pub fn placeable() -> Vec<u8> {
                 && id != NETHER_PORTAL
                 && id != PISTON_HEAD
                 && id != FIRE
+                && id != TNT_ARMED
+                && id != OBSERVER_ON
                 && def(id).kind != BlockKind::Liquid
         })
         .collect()

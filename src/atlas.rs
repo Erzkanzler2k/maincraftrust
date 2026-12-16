@@ -162,6 +162,10 @@ pub mod t {
     pub const BUCKET: u8 = 177;
     pub const WATER_BUCKET: u8 = 178;
     pub const LAVA_BUCKET: u8 = 179;
+    pub const TNT: u8 = 180;
+    pub const TNT_ARMED: u8 = 181;
+    pub const OBSERVER: u8 = 182;
+    pub const OBSERVER_ON: u8 = 183;
 }
 
 pub type Rgba = [u8; 4];
@@ -1501,6 +1505,77 @@ pub fn build_atlas() -> Vec<u8> {
             p.put(12, y, [168, 172, 180, 255]);
         }
     }
+    // 180/181 TNT: bundle of red dynamite sticks with a pale band; armed is hotter/brighter
+    for (tile, armed) in [(t::TNT, false), (t::TNT_ARMED, true)] {
+        let mut p = Painter { buf: &mut buf, tile };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let stick = x % 4;
+                let seam = stick == 3;
+                let band = (5..=9).contains(&y);
+                let n = (p.noise(x, y, 210) - 0.5) * 14.0;
+                let c = if band {
+                    if armed { [255, 244, 210] } else { [226, 216, 196] }
+                } else if seam {
+                    [92, 26, 24]
+                } else if armed && (x + y) % 3 == 0 {
+                    [255, 122, 70]
+                } else if armed {
+                    [226, 66, 48]
+                } else {
+                    [182, 42, 36]
+                };
+                p.put(x, y, shade(c, n));
+            }
+        }
+        // fuse stub on top
+        for x in 7..9 {
+            for y in 0..3 {
+                p.put(x, y, if armed { [255, 210, 110, 255] } else { [210, 190, 150, 255] });
+            }
+        }
+    }
+    // 182/183 observer: dark casing with a red eye; lit variant has a glowing red eye
+    for (tile, lit) in [(t::OBSERVER, false), (t::OBSERVER_ON, true)] {
+        let mut p = Painter { buf: &mut buf, tile };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let border = x < 2 || y < 2 || x > 13 || y > 13;
+                let n = (p.noise(x, y, 211) - 0.5) * 10.0;
+                let c = if border {
+                    [58, 60, 66]
+                } else if p.noise(x / 2, y / 2, 212) > 0.55 {
+                    [76, 78, 86]
+                } else {
+                    [66, 68, 74]
+                };
+                p.put(x, y, shade(c, n));
+            }
+        }
+        // eye (center) and direction chevron
+        for y in 5..11 {
+            for x in 5..11 {
+                let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+                if d <= 2.6 {
+                    let c = if lit {
+                        if d < 1.2 { [255, 220, 190, 255] } else { [255, 70, 54, 255] }
+                    } else if d < 1.2 {
+                        [60, 18, 16, 255]
+                    } else {
+                        [150, 36, 30, 255]
+                    };
+                    p.put(x, y, c);
+                }
+            }
+        }
+        for x in 3..6 {
+            let h = 3 - x;
+            if h >= 0 {
+                p.put(x, 7 - h, [120, 122, 130, 255]);
+                p.put(x, 8 + h, [120, 122, 130, 255]);
+            }
+        }
+    }
     // 32 bookshelf
     {
         let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
@@ -2247,6 +2322,11 @@ mod tests {
         let plate_off = tile_avg(&buf, t::PRESSURE_PLATE_OFF);
         let plate_on = tile_avg(&buf, t::PRESSURE_PLATE_ON);
         assert!(plate_on[0] > plate_off[0], "lit pressure plate should be redder/brighter");
+        let tnt = tile_avg(&buf, t::TNT);
+        assert!(tnt[0] > tnt[1] * 1.6, "TNT tile should be red: {tnt:?}");
+        let obs_on = tile_avg(&buf, t::OBSERVER_ON);
+        let obs_off = tile_avg(&buf, t::OBSERVER);
+        assert!(obs_on[0] > obs_off[0], "lit observer eye should be brighter red than idle");
         // fire is warm and has transparent pixels (cross sprite)
         let fx = t::FIRE as usize % COLS;
         let fy = t::FIRE as usize / COLS;

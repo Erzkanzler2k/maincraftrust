@@ -163,7 +163,7 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
         DIAMOND_ORE | REDSTONE_ORE => (Some(ToolKind::Pickaxe), Some(2)),
         NETHER_QUARTZ_ORE => (Some(ToolKind::Pickaxe), Some(0)),
         NETHER_BRICK => (Some(ToolKind::Pickaxe), Some(0)),
-        PISTON | STICKY_PISTON | PISTON_HEAD => (Some(ToolKind::Pickaxe), Some(0)),
+        PISTON | STICKY_PISTON | PISTON_HEAD | OBSERVER | OBSERVER_ON => (Some(ToolKind::Pickaxe), Some(0)),
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
@@ -234,6 +234,8 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
         DOOR_OPEN => Some(ItemStack::new(DOOR_CLOSED as u16, 1)),
         PRESSURE_PLATE_ON => Some(ItemStack::new(PRESSURE_PLATE_OFF as u16, 1)),
         REPEATER_ON => Some(ItemStack::new(REPEATER_OFF as u16, 1)),
+        TNT_ARMED => Some(ItemStack::new(TNT as u16, 1)),
+        OBSERVER_ON => Some(ItemStack::new(OBSERVER as u16, 1)),
         _ => {
             // AIR (e.g. spawner) and liquids drop nothing; every solid placeable block drops itself
             let d = def(block).drop;
@@ -524,6 +526,17 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(REPEATER_OFF as u16, 1),
             pattern: &["SRS"],
             key: key(vec![('S', Item(STONE as u16)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        // TNT = sand + coal checker; observer = cobble/quartz over redstone
+        v.push(Recipe {
+            result: ItemStack::new(TNT as u16, 1),
+            pattern: &["SCS", "CSC", "SCS"],
+            key: key(vec![('S', Item(SAND as u16)), ('C', Item(ITEM_COAL))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(OBSERVER as u16, 1),
+            pattern: &["CQC", "RRR"],
+            key: key(vec![('C', Item(COBBLE as u16)), ('Q', Item(ITEM_QUARTZ)), ('R', Item(ITEM_REDSTONE_DUST))]),
         });
         let materials: [(u16, u8); 4] = [(plank, 0), (COBBLE as u16, 1), (ITEM_IRON_INGOT, 2), (ITEM_DIAMOND, 3)];
         for (mat, tier) in materials {
@@ -1374,6 +1387,38 @@ mod tests {
         assert!(block_drop(FIRE).is_none());
         assert!(!placeable().contains(&FIRE));
         assert_eq!(item_props(FIRE as u16).name, "Fire");
+    }
+
+
+    #[test]
+    fn tnt_and_observer_recipes_and_drops() {
+        use crate::block::{OBSERVER, OBSERVER_ON, TNT, TNT_ARMED};
+        // TNT: sand/coal checker
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        for row in 0..3 {
+            for col in 0..3 {
+                let id = if (row + col) % 2 == 0 { SAND as u16 } else { ITEM_COAL };
+                g[row * 3 + col] = Some(ItemStack::new(id, 1));
+            }
+        }
+        assert_eq!(recipes()[match_recipe(&g, 3).expect("TNT recipe")].result.id, TNT as u16);
+        // observer: CQC / RRR
+        let mut g: [Option<ItemStack>; 9] = [None; 9];
+        g[0] = Some(ItemStack::new(COBBLE as u16, 1));
+        g[1] = Some(ItemStack::new(ITEM_QUARTZ, 1));
+        g[2] = Some(ItemStack::new(COBBLE as u16, 1));
+        for k in 3..6 {
+            g[k] = Some(ItemStack::new(ITEM_REDSTONE_DUST, 1));
+        }
+        assert_eq!(recipes()[match_recipe(&g, 3).expect("observer recipe")].result.id, OBSERVER as u16);
+        // drops and placeable exclusions
+        assert_eq!(block_drop(TNT_ARMED).map(|s| s.id), Some(TNT as u16));
+        assert_eq!(block_drop(OBSERVER_ON).map(|s| s.id), Some(OBSERVER as u16));
+        assert_eq!(block_drop(TNT).map(|s| s.id), Some(TNT as u16));
+        let cat = placeable();
+        assert!(cat.contains(&TNT) && cat.contains(&OBSERVER));
+        assert!(!cat.contains(&TNT_ARMED) && !cat.contains(&OBSERVER_ON));
+        assert!(break_time(OBSERVER, Some(ItemStack::new(tool_item(0, ToolKind::Pickaxe), 1))).is_some());
     }
 
 }
