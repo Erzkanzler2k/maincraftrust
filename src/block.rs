@@ -522,6 +522,10 @@ pub fn placeable() -> Vec<u8> {
     let mod_ids = MOD_BLOCK_BASE..MOD_BLOCK_BASE + MOD_BLOCK_COUNT;
     (1..BLOCK_COUNT as u8).chain(mod_ids)
         .filter(|&id| {
+            // mod block slots only exist when a mod actually registered a block there
+            if id >= MOD_BLOCK_BASE && crate::mods::mod_block_def(id).is_none() {
+                return false;
+            }
             id != BEDROCK
                 && id != SPAWNER
                 && id != REDSTONE_LAMP_ON

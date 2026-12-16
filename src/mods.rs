@@ -645,20 +645,28 @@ pub fn append_recipes(v: &mut Vec<Recipe>) {
 pub fn roll_loot(target: &str, rng: &mut Rng) -> Vec<ItemStack> {
     let mut out = Vec::new();
     let t = norm(target);
-    let st = match state().lock() {
-        Ok(s) => s,
+    // copy the matching loot rows and release the state lock BEFORE building ItemStack values
+    // (ItemStack::new checks mod item durability, which locks the same mutex again)
+    let rows: Vec<(u16, u8, u8, f32)> = match state().lock() {
+        Ok(st) => st
+            .loot
+            .iter()
+            .filter(|l| {
+                l.target == "all"
+                    || l.target == t
+                    || (l.target == "all_mobs" && t != "chest")
+                    || (l.target == "all_chests" && t == "chest")
+            })
+            .map(|l| (l.item, l.min, l.max, l.chance))
+            .collect(),
         Err(_) => return out,
     };
-    for l in &st.loot {
-        let matches = l.target == "all"
-            || l.target == t
-            || (l.target == "all_mobs" && t != "chest")
-            || (l.target == "all_chests" && t == "chest");
-        if !matches || rng.f32() >= l.chance {
+    for (item, min, max, chance) in rows {
+        if rng.f32() >= chance {
             continue;
         }
-        let count = if l.max <= l.min { l.min } else { l.min + rng.int((l.max - l.min) as i32 + 1) as u8 };
-        out.push(ItemStack::new(l.item, count.max(1)));
+        let count = if max <= min { min } else { min + rng.int((max - min) as i32 + 1) as u8 };
+        out.push(ItemStack::new(item, count.max(1)));
     }
     out
 }

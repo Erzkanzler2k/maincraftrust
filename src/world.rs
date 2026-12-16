@@ -2819,6 +2819,7 @@ impl World {
         if sea_cols == 0 && max_h >= SEA_LEVEL { return None; }
         if max_h >= SEA_LEVEL || min_h < SEA_LEVEL - 11 { return None; }
         if max_h - min_h > 7 { return None; }
+        if self.near_monument(wx, wz, 6) { return None; }
         Some((wx, wz, SEA_LEVEL + 1))
     }
 
@@ -2878,6 +2879,7 @@ impl World {
             max_h = max_h.max(cc.height);
         }}
         if max_h > SEA_LEVEL - 6 { return None; }
+        if self.near_monument(wx, wz, 7) { return None; }
         Some((wx, wz, max_h + 1))
     }
 
@@ -2989,6 +2991,27 @@ impl World {
                 }
             }
         }
+    }
+
+    /// True when (wx, wz) is within `clearance` blocks of any ocean monument footprint (the
+    /// monument spans radius 8 around its center); ocean structures use this to avoid
+    /// generating on top of a monument.
+    fn near_monument(&self, wx: i32, wz: i32, clearance: i32) -> bool {
+        let r = clearance + 8;
+        let gx0 = (wx - r).div_euclid(MONUMENT_CELL);
+        let gx1 = (wx + r).div_euclid(MONUMENT_CELL);
+        let gz0 = (wz - r).div_euclid(MONUMENT_CELL);
+        let gz1 = (wz + r).div_euclid(MONUMENT_CELL);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((mx, mz)) = self.monument_site(gx, gz) {
+                    if (mx - wx).abs() <= r && (mz - wz).abs() <= r {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Deterministic ocean monument site for cell (gx, gz) of the 448-block grid: half the cells
@@ -3973,6 +3996,9 @@ impl World {
             if c.biome != Biome::Ocean || (c.height - base.height).abs() > 2 {
                 return None;
             }
+        }
+        if self.near_monument(wx, wz, 6) {
+            return None;
         }
         Some((wx, base.height, wz))
     }
