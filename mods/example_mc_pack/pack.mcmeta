@@ -1,0 +1,6 @@
+{
+  "pack": {
+    "pack_format": 15,
+    "description": "Example Minecraft-style data pack: 4 oak logs -> 4 planks, chest loot"
+  }
+}

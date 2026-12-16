@@ -1,0 +1,17 @@
+{
+  "id": "vivid",
+  "name": "VIVID",
+  "description": "Punchy saturated colours, crisp pixels, mild warmth",
+  "bloom": 1.05,
+  "godrays": 1.0,
+  "saturation": 1.35,
+  "contrast": 1.12,
+  "exposure": 1.03,
+  "vignette": 0.7,
+  "grain": 0.6,
+  "sharpen": 1.4,
+  "caustics": 1.15,
+  "warmth": 0.12,
+  "wind": 1.15,
+  "waves": 1.15
+}

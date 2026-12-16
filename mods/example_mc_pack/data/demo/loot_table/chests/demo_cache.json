@@ -1,0 +1,8 @@
+{
+  "pools": [
+    { "rolls": 1, "entries": [
+      { "type": "minecraft:item", "name": "minecraft:iron_ingot" },
+      { "type": "minecraft:item", "name": "minecraft:diamond" }
+    ]}
+  ]
+}

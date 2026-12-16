@@ -328,6 +328,38 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   Shift+клик работают как раньше (действие применяется на отпускании кнопки, если не было
   протягивания).
 
+## Моды и шейдеры из Minecraft (совместимость)
+
+Полноценные Java-моды (Forge/Fabric) и GLSL-шейдеры выполнить в Rust/wgpu-движке нельзя,
+поэтому добавлен слой совместимости для их **данных и ресурсов**:
+
+**Моды / датапаки / ресурспаки** (`mods/`, поддерживаются папки и `.zip`/`.jar`)
+- **Рецепты**: `data/<ns>/recipe(s)/*.json` — `minecraft:crafting_shaped` и
+  `crafting_shapeless`; ванильные имена (`minecraft:oak_planks`, `cobblestone`, `oak_log`,
+  `iron_ingot`, инструменты/броня `diamond_sword`, `iron_chestplate`, теги `#planks`,
+  `#logs`, `#coals` …) переводятся в наши предметы. Бесформенные рецепты свёртываются
+  в каноничную раскладку 1×1/1×2/1×3/2×2.
+- **Лут-таблицы**: `data/<ns>/loot_table(s)/...json` — пулы предметов добавляются в сундуки
+  или мобам (по пути `entities/<mob>`).
+- **Текстуры**: `assets/<ns>/textures/block(s|item(s))/*.png` — PNG любого размера
+  декодируется и заменяет 16×16 тайл атласа (для ванильных блоков/предметов или
+  `<modid>:<name>` ваших модовых предметов/блоков).
+- **JAR-моды**: если внутри `.jar` есть `mod.json`, `data/` или `assets/` — они
+  импортируются; Java-код пропускается, это пишется в описании мода в экране MODS.
+- **Свой `mod.json`** можно положить в тот же zip/папку, что и MC-данные — мод получит
+  и предметы/блоки, и рецепты/лут/текстуры из пакета.
+- Примеры: `mods/example_mod/` (нативный мод) и `mods/example_mc_pack/` (MC-датапак).
+
+**Шейдерпаки** (`shaderpacks/`, папки и `.zip`, клавиша `K` — переключение, выбор
+сохраняется в `shaderpacks/active.txt`, env `MCR_SHADER_PACK` / `MCR_SHADERS_DIR`)
+- `pack.json` задаёт параметры рендера: `bloom`, `godrays`, `saturation`, `contrast`,
+  `exposure`, `vignette`, `grain`, `sharpen`, `caustics`, `warmth` (−1 холодный … +1 тёплый),
+  `wind`, `waves`. Все они теперь реально управляют постобработкой, небом, водой и ветром.
+- Glsl-шейдерпаки Minecraft (`shaders/*.vsh/.fsh/.glsl`, `shaders.properties`) определяются,
+  но их GLSL-код не исполняется в WGSL-рендере; при выборе показывается
+  `(GLSL NOT SUPPORTED)`, а приблизить вид можно через `pack.json` в той же папке/zip.
+- Примеры: `shaderpacks/cinematic`, `vivid`, `cold`.
+
 ## Графический апгрейд
 
 **Постобработка и свет**
@@ -1244,8 +1276,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat)
 ```
 
 ## Чего пока нет

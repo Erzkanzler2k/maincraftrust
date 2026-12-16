@@ -12,6 +12,9 @@ struct Globals {
     fx: vec4<f32>,     // underwater, damage flash, fade, shadow enabled
     shadow_vp: mat4x4<f32>,
     dim: vec4<f32>,    // x = 1 in the Nether, y = precipitation, z = lightning flash
+    shader0: vec4<f32>, // bloom, godrays, saturation, contrast
+    shader1: vec4<f32>, // exposure, vignette, grain, sharpen
+    shader2: vec4<f32>, // caustics, warmth, wind, waves
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -42,16 +45,18 @@ struct VOut {
 fn vs_terrain(v: VIn) -> VOut {
     var p = v.pos;
     let t = g.params.x;
+    let wind = clamp(g.shader2.z, 0.0, 2.5);
+    let waves = clamp(g.shader2.w, 0.0, 2.5);
     if (v.wave > 0.5 && v.wave < 1.5) {
         // water surface swell (kept small so the pixelated texture stays the star)
-        p.y += sin(t * 1.4 + p.x * 0.7 + p.z * 0.55) * 0.03
-             + sin(t * 0.9 - p.x * 0.3 + p.z * 1.1) * 0.02 - 0.085;
+        p.y += (sin(t * 1.4 + p.x * 0.7 + p.z * 0.55) * 0.03
+             + sin(t * 0.9 - p.x * 0.3 + p.z * 1.1) * 0.02) * waves - 0.085;
     } else if (v.wave >= 1.9) {
         // wind: 2.0 = pinned base, 3.0 = top of a plant, ~2.3 = leaves
         let amt = v.wave - 2.0;
         let sway = sin(t * 1.9 + p.x * 0.8 + p.z * 0.55) + 0.35 * sin(t * 3.3 + p.x * 1.9 + p.z * 1.3);
-        p.x += sway * 0.085 * amt;
-        p.z += sway * 0.055 * amt;
+        p.x += sway * 0.085 * amt * wind;
+        p.z += sway * 0.055 * amt * wind;
     }
     var o: VOut;
     o.clip = g.view_proj * vec4<f32>(p, 1.0);
@@ -604,6 +609,11 @@ struct Globals {
     params: vec4<f32>,
     screen: vec4<f32>,
     fx: vec4<f32>,
+    shadow_vp: mat4x4<f32>,
+    dim: vec4<f32>,
+    shader0: vec4<f32>,
+    shader1: vec4<f32>,
+    shader2: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var scene_tex: texture_2d<f32>;
@@ -662,6 +672,7 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
         textureSample(scene_tex, scene_sampler, uv).g,
         textureSample(scene_tex, scene_sampler, uv - d * ca).b
     );
+    col *= clamp(g.shader1.x, 0.2, 3.0);
     if (underwater > 0.5) {
         col = mix(col, col * vec3<f32>(0.55, 0.86, 1.15) + vec3<f32>(0.0, 0.02, 0.07), 0.7);
         // animated caustic light patterns on the underwater view
@@ -669,7 +680,8 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
         let n1 = vnoise(uv2 + vec2<f32>(t * 0.6, t * 0.4));
         let n2 = vnoise(uv2 * 1.9 - vec2<f32>(t * 0.5, -t * 0.7));
         let caust = pow(clamp(n1 * n2 * 2.4, 0.0, 1.0), 3.0);
-        col += vec3<f32>(0.35, 0.65, 0.85) * caust * 0.12 * (0.4 + 0.6 * clamp(g.params.w, 0.0, 1.0));
+        col += vec3<f32>(0.35, 0.65, 0.85) * caust * 0.12 * (0.4 + 0.6 * clamp(g.params.w, 0.0, 1.0))
+            * clamp(g.shader2.x, 0.0, 2.5);
     }
     // night vision potion: brighten the whole frame softly (g.screen.z)
     if (g.screen.z > 0.01) {
@@ -679,6 +691,7 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     // the cheap in-shader ring gather
     let texel = vec2<f32>(1.0 / max(g.screen.x, 1.0), 1.0 / max(g.screen.y, 1.0));
     let quality = clamp(g.screen.w, 0.0, 1.0);
+    let bm = clamp(g.shader0.x, 0.0, 2.5);
     if (quality > 0.5) {
         let b0 = textureSample(bloom_tex, scene_sampler, uv).rgb;
         let b1 = (textureSample(bloom_tex, scene_sampler, uv + vec2<f32>(3.0, 2.0) * texel).rgb
@@ -686,7 +699,7 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
         let bl = min(b0 * 0.55 + b1 * 0.35, vec3<f32>(0.55));
         // roll bloom off where the pixel is already bright so the sun never clips to flat white
         let base_lum = dot(col, vec3<f32>(0.299, 0.587, 0.114));
-        col = min(col + bl * (0.38 * (1.0 - 0.55 * clamp(base_lum, 0.0, 1.0))), vec3<f32>(1.0));
+        col = min(col + bl * (0.38 * (1.0 - 0.55 * clamp(base_lum, 0.0, 1.0))) * bm, vec3<f32>(1.0));
     } else {
         var bloom = vec3<f32>(0.0);
         for (var k = 0; k < 6; k = k + 1) {
@@ -698,12 +711,13 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
             bloom += s * smoothstep(0.80, 1.08, lum);
         }
         bloom /= 6.0;
-        col = min(col + bloom * 0.26, vec3<f32>(1.0));
+        col = min(col + bloom * 0.26 * bm, vec3<f32>(1.0));
     }
 
     // screen-space sun shafts: march from the fragment toward the sun's screen position and
     // gather bright sky/sun samples for warm volumetric light
-    if (quality > 0.5 && g.fx.x < 0.5) {
+    let gm = clamp(g.shader0.y, 0.0, 2.5);
+    if (quality > 0.5 && gm > 0.01 && g.fx.x < 0.5) {
         let sun_w = normalize(g.sun_dir.xyz);
         let sun_world = g.cam_pos.xyz + sun_w * 400.0;
         let sc = g.view_proj * vec4<f32>(sun_world, 1.0);
@@ -730,7 +744,7 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
                 let base_lum = dot(col, vec3<f32>(0.299, 0.587, 0.114));
                 let sun_fade = 1.0 - 0.6 * clamp(base_lum, 0.0, 1.0);
                 col += (acc * (0.9 / max(wsum, 1.0)) * 0.15 * near_sun
-                    + vec3<f32>(1.0, 0.86, 0.62) * vis_sun * near_sun * 0.018) * sun_fade;
+                    + vec3<f32>(1.0, 0.86, 0.62) * vis_sun * near_sun * 0.018) * sun_fade * gm;
             }
         }
     }
@@ -739,13 +753,21 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
         + textureSample(scene_tex, scene_sampler, uv - vec2<f32>(texel.x, 0.0)).rgb
         + textureSample(scene_tex, scene_sampler, uv + vec2<f32>(0.0, texel.y)).rgb
         + textureSample(scene_tex, scene_sampler, uv - vec2<f32>(0.0, texel.y)).rgb) * 0.25;
-    col = clamp(col + (col - blur) * 0.30, vec3<f32>(0.0), vec3<f32>(1.0));
+    col = clamp(col + (col - blur) * 0.30 * clamp(g.shader1.w, 0.0, 3.0), vec3<f32>(0.0), vec3<f32>(1.0));
     // saturation + gentle contrast
     let lum = dot(col, vec3<f32>(0.299, 0.587, 0.114));
-    col = mix(vec3<f32>(lum), col, 1.14);
-    col = clamp((col - vec3<f32>(0.5)) * 1.05 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+    col = mix(vec3<f32>(lum), col, clamp(g.shader0.z, 0.0, 2.5));
+    let con = clamp(g.shader0.w, 0.0, 2.5);
+    col = clamp((col - vec3<f32>(0.5)) * con + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
     // warm days, cool nights
     col *= mix(vec3<f32>(0.93, 0.97, 1.07), vec3<f32>(1.03, 1.0, 0.96), g.params.w);
+    // shaderpack warmth: positive golden, negative cool blue
+    let warmth = clamp(g.shader2.y, -1.0, 1.0);
+    if (warmth > 0.001) {
+        col *= mix(vec3<f32>(1.0), vec3<f32>(1.12, 1.0, 0.84), warmth);
+    } else if (warmth < -0.001) {
+        col *= mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.98, 1.14), -warmth);
+    }
     // gentle filmic tonemap (ACES fit) for richer highlights and contrast
     let film = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
     col = mix(col, film, 0.52);
@@ -754,7 +776,7 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     col += mix(vec3<f32>(-0.012, 0.002, 0.02), vec3<f32>(0.022, 0.012, -0.014), lum_s) * 0.7;
     // vignette
     let v = smoothstep(1.02, 0.38, length(d * vec2<f32>(1.08, 1.0)));
-    col *= mix(0.70, 1.0, v);
+    col *= mix(1.0, mix(0.70, 1.0, v), clamp(g.shader1.y, 0.0, 2.0));
     // damage pulse from the edges
     let dmg = g.fx.y;
     col = mix(col, vec3<f32>(0.62, 0.04, 0.04), dmg * 0.45 * smoothstep(0.25, 0.9, length(d) * 1.35));
@@ -762,7 +784,7 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     col = mix(col, vec3<f32>(0.0), clamp(g.fx.z, 0.0, 1.0));
     // fine film grain
     let n = hash21(i.clip.xy + vec2<f32>(fract(t * 7.0) * 113.0, fract(t * 3.0) * 57.0));
-    col += vec3<f32>((n - 0.5) * 0.018);
+    col += vec3<f32>((n - 0.5) * 0.018 * clamp(g.shader1.z, 0.0, 3.0));
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 "#;

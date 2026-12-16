@@ -1,0 +1,17 @@
+{
+  "id": "cinematic",
+  "name": "CINEMATIC",
+  "description": "Warm golden grade, stronger sun shafts, soft vignette",
+  "bloom": 1.15,
+  "godrays": 1.25,
+  "saturation": 1.12,
+  "contrast": 1.08,
+  "exposure": 1.0,
+  "vignette": 1.25,
+  "grain": 0.8,
+  "sharpen": 1.0,
+  "caustics": 1.0,
+  "warmth": 0.35,
+  "wind": 1.0,
+  "waves": 1.0
+}

@@ -2924,6 +2924,23 @@ pub fn skin_palette(row: usize) -> &'static [[u8; 3]] {
 
 /// Paint the six player-skin tiles into an atlas buffer (called at startup and by the editor).
 /// Paint registered mod item tiles (235..) with each item's colour.
+/// Override atlas tiles with 16x16 RGBA textures imported from Minecraft resource packs.
+pub fn apply_mod_textures(buf: &mut [u8]) {
+    for (tile, px) in crate::mods::texture_patches() {
+        let col = (tile as usize) % 16;
+        let row = (tile as usize) / 16;
+        for y in 0..16 {
+            for x in 0..16 {
+                let dst = (((row * 16 + y) * (TILE * COLS)) + col * 16 + x) * 4;
+                let src = (y * 16 + x) * 4;
+                if dst + 4 <= buf.len() {
+                    buf[dst..dst + 4].copy_from_slice(&px[src..src + 4]);
+                }
+            }
+        }
+    }
+}
+
 pub fn paint_mod_tiles(buf: &mut [u8]) {
     for (tile, col) in crate::mods::painted_tiles() {
         let mut p = Painter { buf, tile };

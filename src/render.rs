@@ -44,6 +44,9 @@ struct Globals {
     fx: [f32; 4],
     shadow_vp: [[f32; 4]; 4],
     dim: [f32; 4],
+    shader0: [f32; 4],
+    shader1: [f32; 4],
+    shader2: [f32; 4],
 }
 
 #[repr(C)]
@@ -312,6 +315,11 @@ pub struct Renderer {
     creative_scroll: usize,
     /// item currently placed on the anvil
     anvil_item: Option<ItemStack>,
+    /// shaderpack state (K cycles through packs in the shaderpacks/ folder)
+    shader_dir: String,
+    shader_packs: Vec<crate::shaderpacks::ShaderPack>,
+    shader_pack_idx: usize,
+    shader_params: crate::shaderpacks::PostParams,
     /// active click-drag across inventory slots
     drag: Option<DragState>,
     /// chunk streaming scan throttle + last player chunk
@@ -515,6 +523,8 @@ impl Renderer {
             _ => wgpu::PresentMode::Fifo,
         };
         let start_settings = crate::sound::SoundSettings::load(crate::sound::SETTINGS_FILE);
+        let shader_dir = crate::shaderpacks::default_dir();
+        let (shader_packs, shader_pack_idx, shader_params) = crate::shaderpacks::init(&shader_dir);
         let start_scale = std::env::var("MCR_SCALE")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
@@ -632,6 +642,7 @@ impl Renderer {
         let mut atlas_data = atlas::build_atlas();
         atlas::paint_mod_tiles(&mut atlas_data);
         atlas::paint_player_tiles(&mut atlas_data, &skin_loaded);
+        atlas::apply_mod_textures(&mut atlas_data);
         let atlas_tex_owned = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
             size: wgpu::Extent3d { width: atlas::SIZE as u32, height: atlas::SIZE as u32, depth_or_array_layers: 1 },
@@ -1245,6 +1256,10 @@ impl Renderer {
             debug_target: None,
             debug_mob: None,
             loaded_from_save,
+            shader_dir,
+            shader_packs,
+            shader_pack_idx,
+            shader_params,
             break_particles_pending: None,
             audio: crate::sound::AudioEngine::new(),
             prev_health: 20.0,
@@ -3339,6 +3354,24 @@ impl Renderer {
                 KeyCode::KeyR => {
                     if self.inventory_open {
                         self.player.inv.sort_slots();
+                        self.audio.play(Sfx::UiClick, None);
+                    }
+                }
+                KeyCode::KeyK => {
+                    if self.playing && !self.inventory_open && self.shader_packs.len() > 1 {
+                        self.shader_pack_idx = (self.shader_pack_idx + 1) % self.shader_packs.len();
+                        let (id, name, glsl, params) = {
+                            let p = &self.shader_packs[self.shader_pack_idx];
+                            (p.id.clone(), p.name.clone(), p.glsl, p.params)
+                        };
+                        self.shader_params = params;
+                        let msg = if glsl {
+                            format!("SHADER PACK: {} (GLSL NOT SUPPORTED)", name)
+                        } else {
+                            format!("SHADER PACK: {}", name)
+                        };
+                        crate::shaderpacks::save_active(&self.shader_dir, &id);
+                        self.toast = Some((msg, 2.0));
                         self.audio.play(Sfx::UiClick, None);
                     }
                 }
@@ -5922,6 +5955,7 @@ impl Renderer {
         }
 
         let fancy = self.audio.settings().preset >= 2;
+        let sp = self.shader_params;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
@@ -5943,6 +5977,9 @@ impl Renderer {
                 flash,
                 if self.player.held().map_or(false, |s| s.id == items::ITEM_LANTERN) { 1.0 } else { 0.0 },
             ],
+            shader0: [sp.bloom, sp.godrays, sp.saturation, sp.contrast],
+            shader1: [sp.exposure, sp.vignette, sp.grain, sp.sharpen],
+            shader2: [sp.caustics, sp.warmth, sp.wind, sp.waves],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
         // sun shadow camera: orthographic box around the player, snapped to whole blocks to avoid shimmer
@@ -5957,6 +5994,9 @@ impl Renderer {
             fx: [0.0; 4],
             shadow_vp: shadow_vp.to_cols_array_2d(),
             dim: [0.0; 4],
+            shader0: [1.0, 1.0, 1.14, 1.05],
+            shader1: [1.0; 4],
+            shader2: [self.shader_params.caustics, self.shader_params.warmth, self.shader_params.wind, self.shader_params.waves],
         };
         self.queue.write_buffer(&self.shadow_globals_buf, 0, bytemuck::bytes_of(&sg));
 
@@ -6195,6 +6235,9 @@ impl Renderer {
                         fx: [0.0; 4],
                         shadow_vp: [[0.0; 4]; 4],
                         dim: [0.0; 4],
+                        shader0: [1.0, 1.0, 1.14, 1.05],
+                        shader1: [1.0; 4],
+                        shader2: [1.0, 0.0, 1.0, 1.0],
                     };
                     self.queue.write_buffer(&self.model_globals_buf, 0, bytemuck::bytes_of(&mg));
                     {
@@ -6818,7 +6861,7 @@ impl Renderer {
         let lines = [
             "WASD MOVE   SPACE JUMP   DOUBLE SPACE / F FLY   SHIFT SNEAK   CTRL SPRINT   C FLY DOWN",
             "LMB BREAK   RMB PLACE   MMB PICK BLOCK   E INVENTORY   1-9 / WHEEL HOTBAR   F3 DEBUG",
-            "ESC RESUME   M MUTE   WORLD IS SAVED AUTOMATICALLY",
+            "ESC RESUME   M MUTE   K SHADER PACK   WORLD IS SAVED AUTOMATICALLY",
         ];
         for (i, line) in lines.iter().enumerate() {
             self.hud.text_centered(w * 0.5, y + 22.0 * u + i as f32 * 20.0 * u, line, 1.15 * u, rgba(0.86, 0.88, 0.92, 0.95));
