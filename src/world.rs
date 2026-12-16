@@ -169,6 +169,8 @@ pub struct ColumnInfo {
     pub ocean: OceanFeature,
     /// true for land islands raised inside the open ocean (archipelagos)
     pub island: bool,
+    /// 0..1 narrow deep ravine (fissure) carving strength at this column
+    pub ravine: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -497,6 +499,77 @@ impl World {
         }
     }
 
+    /// Ravine corridor influence 0..1: narrow, very deep fissures cut into dry terrain.
+    pub fn ravine_strength(&self, x: i32, z: i32) -> f32 {
+        let s = self.seed;
+        let fx = x as f32;
+        let fz = z as f32;
+        let wfx = fx + perlin2(fx * 0.011, fz * 0.011, s.wrapping_add(5300)) * 30.0
+            + perlin2(fx * 0.037, fz * 0.037, s.wrapping_add(5301)) * 8.0;
+        let wfz = fz + perlin2(fx * 0.011, fz * 0.011, s.wrapping_add(5302)) * 30.0
+            + perlin2(fx * 0.037, fz * 0.037, s.wrapping_add(5303)) * 8.0;
+        let n = fbm2(wfx * 0.0016, wfz * 0.0016, 2, s.wrapping_add(5310))
+            + perlin2(fx * 0.009, fz * 0.009, s.wrapping_add(5311)) * 0.010;
+        let w = 0.016f32;
+        let d = n.abs();
+        if d >= w {
+            0.0
+        } else {
+            let t = 1.0 - d / w;
+            t * t * (3.0 - 2.0 * t)
+        }
+    }
+
+    /// True where a natural rock bridge layer spans a ravine.
+    pub fn ravine_bridge_at(&self, x: i32, z: i32) -> bool {
+        self.ravine_strength(x, z) > 0.35
+            && perlin2(x as f32 * 0.02, z as f32 * 0.02, self.seed.wrapping_add(5410)) > 0.42
+    }
+
+    /// Underground lava tube network: winding 3D tube cells (with lava pooled at the bottom).
+    pub fn lava_tube_at(&self, x: i32, y: i32, z: i32) -> bool {
+        if !(6..=38).contains(&y) {
+            return false;
+        }
+        let n = perlin3(x as f32 * 0.032, y as f32 * 0.085, z as f32 * 0.032, self.seed.wrapping_add(7100));
+        n.abs() < 0.055
+    }
+
+    /// Underground cave biome zone: 0 ordinary, 1 crystal caves (amethyst), 2 mushroom grotto.
+    pub fn cave_biome_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        if !(6..=44).contains(&y) {
+            return 0;
+        }
+        let n = perlin2(x as f32 * 0.0065, z as f32 * 0.0065, self.seed.wrapping_add(7200))
+            + perlin2(x as f32 * 0.019, z as f32 * 0.019, self.seed.wrapping_add(7201)) * 0.25;
+        if n > 0.34 {
+            1
+        } else if n < -0.34 {
+            2
+        } else {
+            0
+        }
+    }
+
+    /// Underground river corridor influence 0..1 (channels carved below safe crust).
+    pub fn underground_river_strength(&self, x: i32, z: i32) -> f32 {
+        let s = self.seed;
+        let fx = x as f32;
+        let fz = z as f32;
+        let wfx = fx + perlin2(fx * 0.012, fz * 0.012, s.wrapping_add(7420)) * 26.0;
+        let wfz = fz + perlin2(fx * 0.012, fz * 0.012, s.wrapping_add(7421)) * 26.0;
+        let n = fbm2(wfx * 0.0018, wfz * 0.0018, 2, s.wrapping_add(7430))
+            + perlin2(fx * 0.01, fz * 0.01, s.wrapping_add(7431)) * 0.010;
+        let w = 0.032f32;
+        let d = n.abs();
+        if d >= w {
+            0.0
+        } else {
+            let t = 1.0 - d / w;
+            t * t * (3.0 - 2.0 * t)
+        }
+    }
+
     pub fn column_info(&self, x: i32, z: i32) -> ColumnInfo {
         let s = self.seed;
         let fx = x as f32;
@@ -596,6 +669,25 @@ impl World {
                 let stepped = (q.floor() + smoothstep(0.55, 0.95, q.fract())) * 4.0;
                 let inner = stepped * (1.0 - cs) + carved * cs;
                 let edge = smoothstep(0.0, 0.3, cs);
+                hf += (inner - hf) * edge;
+            }
+        }
+
+        // ravines: narrow, very deep fissures with steep 2-block stepped walls
+        let mut ravine = 0.0f32;
+        if canyon <= 0.05
+            && !matches!(biome, Biome::Ocean | Biome::Beach | Biome::Swamp)
+            && raw > SEA_LEVEL as f32 + 8.0
+        {
+            let rs = self.ravine_strength(x, z);
+            if rs > 0.0 {
+                ravine = rs;
+                let depth = 26.0 + (perlin2(fx * 0.006, fz * 0.006, s.wrapping_add(5312)) * 0.5 + 0.5) * 20.0;
+                let carved = (hf - depth * rs).max(10.0);
+                let q = carved / 2.0;
+                let stepped = (q.floor() + smoothstep(0.45, 0.9, q.fract())) * 2.0;
+                let inner = stepped * (1.0 - rs) + carved * rs;
+                let edge = smoothstep(0.0, 0.25, rs);
                 hf += (inner - hf) * edge;
             }
         }
@@ -713,6 +805,7 @@ impl World {
             ocean_feat = OceanFeature::None;
         }
         let canyon = if biome != Biome::Ocean && biome != Biome::Beach && height > SEA_LEVEL { canyon } else { 0.0 };
+        let ravine = if biome != Biome::Ocean && biome != Biome::Beach && height > 4 { ravine } else { 0.0 };
         ColumnInfo {
             height,
             biome,
@@ -722,6 +815,7 @@ impl World {
             plateau,
             ocean: ocean_feat,
             island,
+            ravine,
         }
     }
 
@@ -820,7 +914,7 @@ impl World {
                     sub_id = GRAVEL;
                 }
 
-                let canyon_col = col.canyon > 0.25 && col.height > SEA_LEVEL;
+                let canyon_col = (col.canyon > 0.25 && col.height > SEA_LEVEL) || col.ravine > 0.25;
                 let strata_floor = (h - 44).max(3);
                 for y in 0..=h {
                     let id = if y == 0 {
@@ -864,7 +958,10 @@ impl World {
                             + perlin3(fx * 0.061, fy * 0.11, fz * 0.061, s.wrapping_add(506)) * 0.35;
                         // rare huge connected chambers: extra low-frequency 3D noise
                         let mega = perlin3(fx * 0.0085, fy * 0.021, fz * 0.0085, s.wrapping_add(606));
-                        if n1 > 0.36 || n2 > 0.5 || cav > 0.52 || mega > 0.60 {
+                        // winding worm tunnels connect caves; lava tubes add a hot network lower down
+                        let worm = perlin3(fx * 0.031, fy * 0.06, fz * 0.031, s.wrapping_add(515)).abs() < 0.05;
+                        let tube = self.lava_tube_at(wx, y, wz);
+                        if n1 > 0.36 || n2 > 0.5 || cav > 0.52 || mega > 0.60 || worm || tube {
                             let i = chunk_idx(lx, y as usize, lz);
                             if blocks[i] != BEDROCK {
                                 blocks[i] = AIR;
@@ -886,12 +983,67 @@ impl World {
                         let pocket = perlin3(fx * 0.09, y as f32 * 0.18, fz * 0.09, s.wrapping_add(777)) > 0.42;
                         if y <= 8 || pocket {
                             blocks[i] = LAVA;
+                        } else if y <= 12 && self.lava_tube_at(wx, y, wz) {
+                            blocks[i] = LAVA;
                         }
                     }
                 }
 
-                // water and ice
-                if col.height < SEA_LEVEL {
+                // ravine bottom lava stream and occasional natural rock bridge layer
+                if col.ravine > 0.4 && h < 48 {
+                    let lt = (h + 2).min(SEA_LEVEL - 1).min(WORLD_HEIGHT as i32 - 2);
+                    for y in (h + 1)..=lt {
+                        if y > 3 {
+                            blocks[chunk_idx(lx, y as usize, lz)] = LAVA;
+                        }
+                    }
+                }
+                if col.ravine > 0.35 && self.ravine_bridge_at(wx, wz) {
+                    for y in (h + 7)..=(h + 9).min(WORLD_HEIGHT as i32 - 2) {
+                        blocks[chunk_idx(lx, y as usize, lz)] = canyon_block(y, wx, wz, s);
+                    }
+                }
+
+                // underground river channel (with occasional waterfall column)
+                let urs = if col.height > SEA_LEVEL + 14
+                    && !matches!(col.biome, Biome::Ocean)
+                    && col.canyon < 0.1
+                    && col.ravine < 0.2
+                {
+                    self.underground_river_strength(wx, wz)
+                } else {
+                    0.0
+                };
+                if urs > 0.15 {
+                    let core = smoothstep(0.15, 0.75, urs);
+                    let half = (2.0 + core * 2.5).round() as i32;
+                    let cy = 21i32;
+                    let ylo = (cy - half).max(4);
+                    let yhi = (cy + half).min(h - 5).min(WORLD_HEIGHT as i32 - 8);
+                    if yhi > ylo + 2 {
+                        for y in ylo..=yhi {
+                            let i = chunk_idx(lx, y as usize, lz);
+                            if blocks[i] == BEDROCK {
+                                continue;
+                            }
+                            blocks[i] = if y <= ylo + 2 { WATER } else { AIR };
+                        }
+                        if core > 0.55 && perlin2(wx as f32 * 0.045, wz as f32 * 0.045, s.wrapping_add(7410)) > 0.5 {
+                            let top = (h - 5).min(44);
+                            for y in (yhi + 1)..=top {
+                                if y > 3 && y < WORLD_HEIGHT as i32 - 1 {
+                                    let i = chunk_idx(lx, y as usize, lz);
+                                    if blocks[i] != BEDROCK {
+                                        blocks[i] = WATER;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // water and ice (ravine fissures stay open/dry with lava at the bottom)
+                if col.height < SEA_LEVEL && col.ravine < 0.25 {
                     for y in col.height + 1..=SEA_LEVEL {
                         blocks[chunk_idx(lx, y as usize, lz)] = WATER;
                     }
@@ -944,6 +1096,7 @@ impl World {
         self.place_underground_lakes(blocks, cx, cz, x0, z0, s);
         self.place_lava_falls(blocks, cx, cz, x0, z0, s);
         self.place_cave_decor(blocks, cx, cz, x0, z0, &cols, s);
+        self.place_underground_biomes(blocks, cx, cz, x0, z0, &cols, s);
 
         // ---- underground structures: dungeons and abandoned mineshafts ----
         self.place_dungeons(blocks, cx, cz, x0, z0);
@@ -1083,7 +1236,7 @@ impl World {
                 let wx = gx * 4 + (hv % 3) as i32;
                 let wz = gz * 4 + ((hv >> 3) % 3) as i32;
                 let col = self.column_info(wx, wz);
-                if col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 14 || col.canyon > 0.3 {
+                if col.height <= SEA_LEVEL + 1 || col.height > WORLD_HEIGHT as i32 - 14 || col.canyon > 0.3 || col.ravine > 0.25 {
                     continue;
                 }
                 // low-frequency density field: dense woods alternate with glades and meadows
@@ -2024,7 +2177,7 @@ impl World {
                 if c.height <= SEA_LEVEL + 2 || c.height > WORLD_HEIGHT as i32 - 22 || (c.height - center.height).abs() > 6 {
                     return None;
                 }
-                if matches!(c.biome, Biome::Ocean | Biome::Beach | Biome::Swamp) || c.canyon > 0.4 {
+                if matches!(c.biome, Biome::Ocean | Biome::Beach | Biome::Swamp) || c.canyon > 0.4 || c.ravine > 0.2 {
                     return None;
                 }
             }
@@ -2748,6 +2901,62 @@ impl World {
                 if !trench && lx != 2 && (lx + lz) % 2 == 0 {
                     let crop = if savanna { DRY_GRASS } else { DANDELION };
                     self.stamp(blocks, cx, cz, gx, fy + 1, gz, crop, false);
+                }
+            }
+        }
+    }
+
+    /// Crystal caves (amethyst crystals + geode shell growths) and mushroom grottoes
+    /// (glowing and cave mushrooms, moss, hanging stalactites) decorating cave spaces.
+    fn place_underground_biomes(
+        &self,
+        blocks: &mut [u8],
+        cx: i32,
+        cz: i32,
+        x0: i32,
+        z0: i32,
+        cols: &[(i32, Biome, f32); CHUNK_SIZE * CHUNK_SIZE],
+        s: u32,
+    ) {
+        let _ = (cx, cz);
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let (col_h, _, _) = cols[lz * CHUNK_SIZE + lx];
+                let wx = x0 + lx as i32;
+                let wz = z0 + lz as i32;
+                let zone = self.cave_biome_at(wx, 20, wz);
+                if zone == 0 {
+                    continue;
+                }
+                let ymax = (col_h - 4).min(44);
+                let mut y = 8i32;
+                while y <= ymax {
+                    let i = chunk_idx(lx, y as usize, lz);
+                    if blocks[i] != AIR {
+                        y += 1;
+                        continue;
+                    }
+                    let below = blocks[chunk_idx(lx, (y - 1) as usize, lz)];
+                    let above = if y + 1 < WORLD_HEIGHT as i32 { blocks[chunk_idx(lx, (y + 1) as usize, lz)] } else { STONE };
+                    let floor_solid = is_solid(below) && !is_liquid(below) && !is_plant(above);
+                    let ceil_solid = is_solid(above) && !is_liquid(above);
+                    let h = hash3(wx, y, wz, s.wrapping_add(7300));
+                    if zone == 1 {
+                        if floor_solid && h % 100 < 7 {
+                            blocks[i] = AMETHYST_BLOCK;
+                        } else if ceil_solid && h % 1000 < 12 {
+                            blocks[i] = GEODE_SHELL;
+                        }
+                    } else {
+                        if floor_solid && h % 100 < 12 {
+                            blocks[i] = if h & 1 == 0 { GLOW_MUSHROOM } else { CAVE_MUSHROOM };
+                        } else if floor_solid && h % 100 < 18 {
+                            blocks[i] = CAVE_MOSS;
+                        } else if ceil_solid && h % 100 < 4 {
+                            blocks[i] = STALACTITE;
+                        }
+                    }
+                    y += 1;
                 }
             }
         }
@@ -5645,7 +5854,8 @@ mod tests {
                     // only mesa <-> normal land borders; ignore coast/steep mountains there
                     let pair_ok = (a.biome == Biome::Badlands && matches!(b.biome, Biome::Plains | Biome::Forest | Biome::Savanna | Biome::Desert | Biome::Jungle | Biome::CherryGrove | Biome::Taiga))
                         || (b.biome == Biome::Badlands && matches!(a.biome, Biome::Plains | Biome::Forest | Biome::Savanna | Biome::Desert | Biome::Jungle | Biome::CherryGrove | Biome::Taiga));
-                    if !pair_ok {
+                    // cliffs created by new ravines cutting across a border are not mesa edges
+                    if !pair_ok || a.ravine > 0.05 || b.ravine > 0.05 {
                         continue;
                     }
                     checked += 1;
@@ -8108,6 +8318,227 @@ mod tests {
         }
         assert!(arch_blocks > 60, "rock arch should have a solid span, got {} blocks", arch_blocks);
         assert_eq!(w.canyon_strength(cx, cz), w.canyon_strength(cx, cz));
+    }
+
+
+    #[test]
+    fn ravines_lava_tubes_underground_biomes_and_rivers_generate() {
+        use crate::block::{is_solid, LAVA, WATER};
+        let seeds = [42u32, 1, 777, 20261214, 31337, 99, 123, 2024];
+
+        // ---- ravine with a bottom lava stream and a natural rock bridge ----
+        let mut ravine = None;
+        let mut bridge_col = None;
+        'rave: for &seed in &seeds {
+            let w = World::new(seed);
+            for z in (-1200..=1200).step_by(20) {
+                for x in (-1200..=1200).step_by(20) {
+                    let c = w.column_info(x, z);
+                    if ravine.is_none() && c.ravine > 0.75 && c.height < 44 && c.height > 4 {
+                        let mut wall = false;
+                        for (dx, dz) in [(20, 0), (-20, 0), (0, 20), (0, -20)] {
+                            let c2 = w.column_info(x + dx, z + dz);
+                            if c2.ravine == 0.0 && c2.height > c.height + 15 {
+                                wall = true;
+                                break;
+                            }
+                        }
+                        if wall {
+                            ravine = Some((seed, x, z));
+                        }
+                    }
+                    if bridge_col.is_none() && c.ravine > 0.45 && w.ravine_bridge_at(x, z) {
+                        bridge_col = Some((seed, x, z));
+                    }
+                    if ravine.is_some() && bridge_col.is_some() {
+                        break 'rave;
+                    }
+                }
+            }
+        }
+        let (rseed, rx, rz) = ravine.expect("no deep ravine with lava-bottom column found");
+        let mut rw = World::new(rseed);
+        rw.ensure_chunk(rx >> 4, rz >> 4);
+        let rc = rw.column_info(rx, rz);
+        assert!(rc.ravine > 0.75 && rc.height < 44);
+        let floor = rw.get_block(rx, rc.height, rz);
+        assert!(
+            matches!(floor, STONE | SANDSTONE | GRAVEL | TERRA_ORANGE | TERRA_RED | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | REDSTONE_ORE),
+            "ravine bottom should be layered rock, got {} ({})",
+            floor,
+            def(floor).name
+        );
+        assert_eq!(rw.get_block(rx, rc.height + 1, rz), LAVA, "ravine bottom should hold a lava stream");
+        assert!(rw.get_block(rx, rc.height + 5, rz) == AIR || is_plant(rw.get_block(rx, rc.height + 5, rz)), "ravine shaft should be open above the lava");
+
+        let (bseed, bx, bz) = bridge_col.expect("no ravine bridge column found");
+        let mut bw = World::new(bseed);
+        bw.ensure_chunk(bx >> 4, bz >> 4);
+        let bc = bw.column_info(bx, bz);
+        let deck = bw.get_block(bx, bc.height + 8, bz);
+        assert!(
+            matches!(deck, STONE | SANDSTONE | GRAVEL | TERRA_ORANGE | TERRA_RED | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | REDSTONE_ORE),
+            "rock bridge deck should be stone-like at floor+8, got {} ({})",
+            deck,
+            def(deck).name
+        );
+        assert_eq!(bw.get_block(bx, bc.height + 4, bz), AIR, "there should be open space below the rock bridge");
+
+        // ---- lava tubes: carved air passage and pooled lava at the bottom ----
+        let mut tube_air = 0;
+        let mut tube_lava = 0;
+        'tube: for &seed in &seeds {
+            let w0 = World::new(seed);
+            let mut base = None;
+            'findland: for z in (-240..=240).step_by(16) {
+                for x in (-240..=240).step_by(16) {
+                    let c = w0.column_info(x, z);
+                    if c.height > SEA_LEVEL + 14 && !matches!(c.biome, Biome::Ocean | Biome::Beach) {
+                        base = Some((x, z));
+                        break 'findland;
+                    }
+                }
+            }
+            let Some((fx, fz)) = base else { continue };
+            let mut w = World::new(seed);
+            let (c0x, c0z) = (fx >> 4, fz >> 4);
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    w.ensure_chunk(c0x + dx, c0z + dz);
+                }
+            }
+            for (&(cx, cz), ch) in &w.chunks {
+                for y in 6..=36usize {
+                    for lz in 0..CHUNK_SIZE {
+                        for lx in 0..CHUNK_SIZE {
+                            let wx = cx * 16 + lx as i32;
+                            let wz = cz * 16 + lz as i32;
+                            if !w.lava_tube_at(wx, y as i32, wz) {
+                                continue;
+                            }
+                            let b = ch.blocks[chunk_idx(lx, y, lz)];
+                            if y >= 14 && b == AIR {
+                                tube_air += 1;
+                            }
+                            if y <= 12 && b == LAVA {
+                                tube_lava += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if tube_air > 20 && tube_lava > 5 {
+                break 'tube;
+            }
+        }
+        assert!(tube_air > 20, "lava tube network should carve open tunnels (found {} air cells)", tube_air);
+        assert!(tube_lava > 5, "lava tubes should pool lava at the bottom (found {} lava cells)", tube_lava);
+
+        // ---- underground biomes: crystal caves and mushroom grottoes ----
+        let mut crystal = None;
+        let mut mushroom = None;
+        'biomes: for &seed in &seeds {
+            let w = World::new(seed);
+            for z in (-1200..=1200).step_by(24) {
+                for x in (-1200..=1200).step_by(24) {
+                    let c = w.column_info(x, z);
+                    if c.height <= SEA_LEVEL + 10 || matches!(c.biome, Biome::Ocean | Biome::Beach) {
+                        continue;
+                    }
+                    let zone = w.cave_biome_at(x, 20, z);
+                    if zone == 1 && crystal.is_none() {
+                        crystal = Some((seed, x, z));
+                    }
+                    if zone == 2 && mushroom.is_none() {
+                        mushroom = Some((seed, x, z));
+                    }
+                    if crystal.is_some() && mushroom.is_some() {
+                        break 'biomes;
+                    }
+                }
+            }
+        }
+        let (cseed, cx0, cz0) = crystal.expect("no crystal cave zone found");
+        let mut cw = World::new(cseed);
+        let (ccx, ccz) = (cx0 >> 4, cz0 >> 4);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                cw.ensure_chunk(ccx + dx, ccz + dz);
+            }
+        }
+        let mut crystal_blocks = 0;
+        for (&(cx, cz), ch) in &cw.chunks {
+            for y in 8..=44usize {
+                for lz in 0..CHUNK_SIZE {
+                    for lx in 0..CHUNK_SIZE {
+                        let wx = cx * 16 + lx as i32;
+                        let wz = cz * 16 + lz as i32;
+                        if cw.cave_biome_at(wx, y as i32, wz) == 1 && ch.blocks[chunk_idx(lx, y, lz)] == AMETHYST_BLOCK {
+                            crystal_blocks += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(crystal_blocks > 0, "crystal caves should grow amethyst blocks (found {})", crystal_blocks);
+
+        let (mseed, mx0, mz0) = mushroom.expect("no mushroom grotto zone found");
+        let mut mw = World::new(mseed);
+        let (mcx, mcz) = (mx0 >> 4, mz0 >> 4);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                mw.ensure_chunk(mcx + dx, mcz + dz);
+            }
+        }
+        let mut shrooms = 0;
+        for (&(cx, cz), ch) in &mw.chunks {
+            for y in 8..=44usize {
+                for lz in 0..CHUNK_SIZE {
+                    for lx in 0..CHUNK_SIZE {
+                        let wx = cx * 16 + lx as i32;
+                        let wz = cz * 16 + lz as i32;
+                        let b = ch.blocks[chunk_idx(lx, y, lz)];
+                        if (b == GLOW_MUSHROOM || b == CAVE_MUSHROOM) && mw.cave_biome_at(wx, y as i32, wz) == 2 {
+                            shrooms += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shrooms > 0, "mushroom grottoes should grow glowing/cave mushrooms (found {})", shrooms);
+
+        // ---- underground river channel with water at the bottom and air above ----
+        let mut river = None;
+        'riv: for &seed in &seeds {
+            let w = World::new(seed);
+            for z in (-1200..=1200).step_by(24) {
+                for x in (-1200..=1200).step_by(24) {
+                    let c = w.column_info(x, z);
+                    if c.height > SEA_LEVEL + 16
+                        && !matches!(c.biome, Biome::Ocean | Biome::Beach)
+                        && c.canyon < 0.1
+                        && c.ravine < 0.2
+                    {
+                        let urs = w.underground_river_strength(x, z);
+                        if urs > 0.65 {
+                            river = Some((seed, x, z, urs));
+                            break 'riv;
+                        }
+                    }
+                }
+            }
+        }
+        let (rwseed, wx, wz, urs) = river.expect("no underground river column found");
+        let mut riverw = World::new(rwseed);
+        riverw.ensure_chunk(wx >> 4, wz >> 4);
+        let h = riverw.column_info(wx, wz).height;
+        let core = smoothstep(0.15, 0.75, urs);
+        let half = (2.0 + core * 2.5).round() as i32;
+        let ylo = (21 - half).max(4);
+        let yhi = (21 + half).min(h - 5).min(WORLD_HEIGHT as i32 - 8);
+        assert!(yhi > ylo + 2, "river channel should fit below the surface");
+        assert_eq!(riverw.get_block(wx, ylo, wz), WATER, "underground river should hold water at its bed");
+        assert_eq!(riverw.get_block(wx, 21, wz), AIR, "underground river should have an air tunnel above the water");
     }
 
 }
