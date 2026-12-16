@@ -131,6 +131,15 @@ enum UiSlot {
     GraphicsMsaaUp,
     GraphicsRdDown,
     GraphicsRdUp,
+    GraphicsPresetDown,
+    GraphicsPresetUp,
+    GraphicsScaleDown,
+    GraphicsScaleUp,
+    GraphicsShadows,
+    GraphicsParticlesDown,
+    GraphicsParticlesUp,
+    GraphicsFpsDown,
+    GraphicsFpsUp,
     ModToggle(usize),
     ModUp(usize),
     ModDown(usize),
@@ -338,6 +347,7 @@ pub struct Renderer {
     portal_timer: f32,
     portal_cooldown: f32,
     render_dist: i32,
+    render_scale: f32,
     prof_tex: f32,
     prof_enc: f32,
     prof_sub: f32,
@@ -408,11 +418,17 @@ impl Renderer {
             _ if supported(wgpu::PresentMode::Mailbox) => wgpu::PresentMode::Mailbox,
             _ => wgpu::PresentMode::Fifo,
         };
+        let start_settings = crate::sound::SoundSettings::load(crate::sound::SETTINGS_FILE);
+        let start_scale = std::env::var("MCR_SCALE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|v| v.clamp(0.4, 1.0))
+            .unwrap_or(start_settings.graphics_scale());
         let mut config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
-            width,
-            height,
+            width: ((width as f32 * start_scale) as u32).max(64),
+            height: ((height as f32 * start_scale) as u32).max(64),
             present_mode,
             desired_maximum_frame_latency: 1,
             alpha_mode: caps.alpha_modes[0],
@@ -420,11 +436,9 @@ impl Renderer {
         };
         // clamp to supported size
         let max_dim = device.limits().max_texture_dimension_2d;
-        config.width = width.min(max_dim);
-        config.height = height.min(max_dim);
+        config.width = config.width.min(max_dim);
+        config.height = config.height.min(max_dim);
         surface.configure(&device, &config);
-
-        let start_settings = crate::sound::SoundSettings::load(crate::sound::SETTINGS_FILE);
         let msaa_req = std::env::var("MCR_MSAA")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
@@ -1053,6 +1067,11 @@ impl Renderer {
                 .and_then(|v| v.parse::<i32>().ok())
                 .map(|v| v.clamp(2, 12))
                 .unwrap_or(start_settings.graphics_rd()),
+            render_scale: std::env::var("MCR_SCALE")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|v| v.clamp(0.4, 1.0))
+                .unwrap_or(start_settings.graphics_scale()),
             prof_tex: 0.0,
             prof_enc: 0.0,
             prof_sub: 0.0,
@@ -1485,18 +1504,31 @@ impl Renderer {
         }
     }
 
+    fn after_graphics_change(&mut self) {
+        let s = *self.audio.settings();
+        self.render_dist = s.graphics_rd();
+        let scale = s.graphics_scale();
+        if (scale - self.render_scale).abs() > 0.001 {
+            self.render_scale = scale;
+            let (w, h) = self.size;
+            if w > 0 && h > 0 {
+                self.resize(w, h);
+            }
+        }
+    }
+
+    fn apply_graphics_preset(&mut self, p: u8) {
+        self.audio.with_settings(|s| s.apply_preset(p));
+        self.audio.save_settings();
+        self.after_graphics_change();
+    }
+
     fn click_pause_slot(&mut self, slot: UiSlot) {
-        let msaa = self.audio.settings().graphics_msaa();
-        let rd = self.audio.settings().graphics_rd();
-        let prev = |x: u32| match x {
-            4 => 2,
-            _ => 1,
-        };
-        let next = |x: u32| match x {
-            1 => 2,
-            2 => 4,
-            _ => 4,
-        };
+        let s = *self.audio.settings();
+        let msaa = s.graphics_msaa();
+        let rd = s.graphics_rd();
+        let prev = |x: u32| match x { 4 => 2, _ => 1 };
+        let next = |x: u32| match x { 1 => 2, 2 => 4, _ => 4 };
         match slot {
             UiSlot::GraphicsMsaaDown => {
                 self.audio.set_graphics(prev(msaa), rd);
@@ -1509,17 +1541,74 @@ impl Renderer {
                 self.audio.play(Sfx::UiClick, None);
             }
             UiSlot::GraphicsRdDown => {
-                let nrd = (rd - 1).clamp(3, 10);
+                let nrd = (rd - 1).clamp(2, 12);
                 self.audio.set_graphics(msaa, nrd);
                 self.audio.save_settings();
-                self.render_dist = self.audio.settings().graphics_rd();
+                self.after_graphics_change();
                 self.audio.play(Sfx::UiClick, None);
             }
             UiSlot::GraphicsRdUp => {
-                let nrd = (rd + 1).clamp(3, 10);
+                let nrd = (rd + 1).clamp(2, 12);
                 self.audio.set_graphics(msaa, nrd);
                 self.audio.save_settings();
-                self.render_dist = self.audio.settings().graphics_rd();
+                self.after_graphics_change();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsPresetDown => {
+                self.audio.with_settings(|s| s.cycle_preset(-1));
+                self.audio.save_settings();
+                self.after_graphics_change();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsPresetUp => {
+                self.audio.with_settings(|s| s.cycle_preset(1));
+                self.audio.save_settings();
+                self.after_graphics_change();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsScaleDown => {
+                self.audio.with_settings(|s| { s.render_scale = (s.graphics_scale() - 0.1).clamp(0.4, 1.0); });
+                self.audio.save_settings();
+                self.after_graphics_change();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsScaleUp => {
+                self.audio.with_settings(|s| { s.render_scale = (s.graphics_scale() + 0.1).clamp(0.4, 1.0); });
+                self.audio.save_settings();
+                self.after_graphics_change();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsShadows => {
+                self.audio.with_settings(|s| { s.shadows = !s.shadows; });
+                self.audio.save_settings();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsParticlesDown => {
+                self.audio.with_settings(|s| { s.particles = s.particles.saturating_sub(20); });
+                self.audio.save_settings();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsParticlesUp => {
+                self.audio.with_settings(|s| { s.particles = (s.particles + 20).min(100); });
+                self.audio.save_settings();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsFpsDown => {
+                let steps = [0u16, 30, 60, 120, 240];
+                let cur = s.graphics_fps_limit();
+                let i = steps.iter().position(|&v| v == cur).unwrap_or(0);
+                let n = steps[i.saturating_sub(1)];
+                self.audio.with_settings(|st| st.fps_limit = n);
+                self.audio.save_settings();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            UiSlot::GraphicsFpsUp => {
+                let steps = [0u16, 30, 60, 120, 240];
+                let cur = s.graphics_fps_limit();
+                let i = steps.iter().position(|&v| v == cur).unwrap_or(0);
+                let n = steps[(i + 1).min(steps.len() - 1)];
+                self.audio.with_settings(|st| st.fps_limit = n);
+                self.audio.save_settings();
                 self.audio.play(Sfx::UiClick, None);
             }
             _ => {}
@@ -2210,12 +2299,15 @@ impl Renderer {
             return;
         }
         let max_dim = self.device.limits().max_texture_dimension_2d;
-        let w = width.min(max_dim);
-        let h = height.min(max_dim);
-        self.config.width = w;
-        self.config.height = h;
-        self.size = (w, h);
-        self.aspect = w as f32 / h as f32;
+        let ww = width.min(max_dim);
+        let wh = height.min(max_dim);
+        let scale = self.render_scale.clamp(0.4, 1.0);
+        let tw = ((ww as f32 * scale) as u32).max(64).min(max_dim);
+        let th = ((wh as f32 * scale) as u32).max(64).min(max_dim);
+        self.config.width = tw;
+        self.config.height = th;
+        self.size = (ww, wh);
+        self.aspect = ww as f32 / wh as f32;
         self.surface.configure(&self.device, &self.config);
         let (depth, msaa, resolve) = create_targets(&self.device, &self.config, self.sample_count);
         self.depth_view = depth;
@@ -2982,6 +3074,12 @@ impl Renderer {
             self.fps = self.fps_frames as f32 / self.fps_timer;
             self.fps_timer = 0.0;
             self.fps_frames = 0;
+            let s = *self.audio.settings();
+            if s.auto_perf && s.preset > 0 && self.fps > 1.0 && self.fps < 24.0 && self.loading.is_none() && !self.in_menu && self.playing {
+                let p = s.preset - 1;
+                self.apply_graphics_preset(p);
+                self.toast = Some((format!("AUTO PERF: {}", self.audio.settings().preset_name()), 2.0));
+            }
         }
         self.place_cooldown = (self.place_cooldown - dt).max(0.0);
         if let Some((_, t)) = &mut self.toast {
@@ -3412,8 +3510,11 @@ impl Renderer {
                             _ => {}
                         }
                     }
-                    if self.particles.len() > 400 {
-                        let excess = self.particles.len() - 400;
+                    let cap = (400 * self.audio.settings().graphics_particles() as usize / 100).max(20);
+                    if self.audio.settings().graphics_particles() == 0 {
+                        self.particles.clear();
+                    } else if self.particles.len() > cap {
+                        let excess = self.particles.len() - cap;
                         self.particles.drain(0..excess);
                     }
                 }
@@ -3485,17 +3586,17 @@ impl Renderer {
         }
         self.update_audio(dt);
         self.render();
-        if self.pace_mailbox {
-            // Mailbox displays the newest presented frame at each vblank, so rendering at 93% of
-            // the refresh period keeps every vblank fresh without spinning at 400 fps.
-            let target = self.frame_period * 0.90;
+        let limit = self.audio.settings().graphics_fps_limit();
+        if self.pace_mailbox || limit > 0 {
+            let mut target = if self.pace_mailbox { self.frame_period * 0.90 } else { 0.0 };
+            if limit > 0 {
+                target = target.max(1.0 / limit as f32);
+            }
             loop {
                 let left = target - frame_start.elapsed().as_secs_f32();
                 if left <= 0.0 {
                     break;
                 }
-                // Windows sleep wakes 1-2 ms late, so sleep only the bulk and spin the last few ms;
-                // overshooting the refresh period here would miss a vblank and bring the judder back
                 if left > 0.003 {
                     std::thread::sleep(std::time::Duration::from_secs_f32(left - 0.0025));
                 } else {
@@ -4047,6 +4148,9 @@ impl Renderer {
     }
 
     fn spawn_particles_at(&mut self, center: Vec3, tile: u8, count: usize) {
+        let pct = self.audio.settings().graphics_particles() as usize;
+        let count = if pct == 0 { 0 } else { (count * pct / 100).max(1) };
+        let cap = (400 * pct / 100).max(20);
         let base = self.tile_colors[(tile as usize).min(self.tile_colors.len() - 1)];
         let mut seed = (center.x.to_bits()).wrapping_mul(73856093) ^ (center.y.to_bits()).wrapping_mul(19349663) ^ (center.z.to_bits()).wrapping_mul(83492791) ^ (self.tick * 1000.0) as u32;
         for _ in 0..count {
@@ -4064,8 +4168,8 @@ impl Renderer {
                 color: [base[0] * jitter, base[1] * jitter, base[2] * jitter, 1.0],
             });
         }
-        if self.particles.len() > 400 {
-            let excess = self.particles.len() - 400;
+        if self.particles.len() > cap {
+            let excess = self.particles.len() - cap;
             self.particles.drain(0..excess);
         }
     }
@@ -4308,9 +4412,10 @@ impl Renderer {
         let precip = if nether { 0.0 } else { self.world.precipitation_intensity() };
         let flash = if nether { 0.0 } else { self.lightning_flash.clamp(0.0, 1.0) };
         let daylight_sh = (daylight * (1.0 - 0.35 * precip) + flash * 0.55).clamp(0.0, 1.4);
+        let shadows_on = self.audio.settings().graphics_shadows();
         let shadow_vp = {
             let ldir = sun_dir.normalize_or_zero();
-            if !nether && ldir.y > 0.03 {
+            if shadows_on && !nether && ldir.y > 0.03 {
                 let c = Vec3::new(self.player.pos.x.floor(), self.player.pos.y.floor(), self.player.pos.z.floor());
                 let up = if ldir.y.abs() > 0.98 { Vec3::Z } else { Vec3::Y };
                 let eye_l = c + ldir * 100.0;
@@ -4352,7 +4457,7 @@ impl Renderer {
                 if underwater { 1.0 } else { 0.0 },
                 if cinematic { 0.0 } else { (self.player.damage_flash / 0.5).clamp(0.0, 1.0) },
                 self.fade,
-                if nether { 0.0 } else { 1.0 }, // shadow map enabled
+                if nether || !shadows_on { 0.0 } else { 1.0 }, // shadow map enabled
             ],
             shadow_vp: shadow_vp.to_cols_array_2d(),
             dim: [
@@ -4483,7 +4588,7 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if sun_up {
+            if sun_up && shadows_on {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_bind_group, &[]);
                 for g in self.gpu_chunks.values() {
@@ -5049,12 +5154,12 @@ impl Renderer {
 
     fn build_pause_hud(&mut self, w: f32, h: f32, u: f32) {
         self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.05, 0.55));
-        self.draw_logo(w * 0.5, h * 0.14, "PAUSED", 4.6 * u);
-        let bw = 340.0 * u;
-        let bh = 46.0 * u;
-        let gap = 12.0 * u;
+        self.draw_logo(w * 0.5, h * 0.10, "PAUSED", 4.2 * u);
+        let bw = 360.0 * u;
+        let bh = 38.0 * u;
+        let gap = 8.0 * u;
         let bx = w * 0.5 - bw * 0.5;
-        let mut by = h * 0.36;
+        let mut by = h * 0.24;
         self.ui_button(bx, by, bw, bh, "RESUME", UiAction::Resume, u, true);
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "SAVE & QUIT TO MENU", UiAction::SaveToMenu, u, false);
@@ -5076,22 +5181,49 @@ impl Renderer {
             self.hud.text_centered(w * 0.5, y + 6.0 * u, "MUTED - PRESS M TO UNMUTE", 1.15 * u, rgba(1.0, 0.55, 0.45, 0.95));
             y += 16.0 * u;
         }
-        // graphics: render distance (live) and MSAA (next launch)
-        let gy = y + 6.0 * u;
-        self.hud.text_centered(w * 0.5, gy, "GRAPHICS", 1.15 * u, rgba(0.85, 0.90, 0.97, 0.9));
-        let gbh = 22.0 * u;
-        let mut grow = gy + 18.0 * u;
+        // graphics: presets + live performance controls
+        let gy = y + 4.0 * u;
+        self.hud.text_centered(w * 0.5, gy, "GRAPHICS  -  POTATO MODE FOR OLD PCs", 1.1 * u, rgba(0.85, 0.90, 0.97, 0.9));
+        let gbh = 19.0 * u;
+        let mut grow = gy + 16.0 * u;
         let gtxt = rgba(0.92, 0.95, 1.0, 0.95);
-        self.hud.text(bx, grow + 5.0 * u, "DISTANCE", 1.1 * u, gtxt);
-        self.pause_mini(bx + 116.0 * u, grow, 26.0 * u, gbh, "-", UiSlot::GraphicsRdDown, u);
-        self.hud.text_centered(bx + 187.0 * u, grow + 5.0 * u, &format!("{} CHUNKS", self.render_dist), 1.1 * u, gtxt);
-        self.pause_mini(bx + 232.0 * u, grow, 26.0 * u, gbh, "+", UiSlot::GraphicsRdUp, u);
-        grow += gbh + 4.0 * u;
-        self.hud.text(bx, grow + 5.0 * u, "MSAA", 1.1 * u, gtxt);
-        self.pause_mini(bx + 116.0 * u, grow, 26.0 * u, gbh, "-", UiSlot::GraphicsMsaaDown, u);
-        self.hud.text_centered(bx + 187.0 * u, grow + 5.0 * u, &format!("{}X", self.audio.settings().graphics_msaa()), 1.1 * u, gtxt);
-        self.pause_mini(bx + 232.0 * u, grow, 26.0 * u, gbh, "+", UiSlot::GraphicsMsaaUp, u);
-        self.hud.text(bx + 264.0 * u, grow + 5.0 * u, "NEXT RUN", 0.75 * u, rgba(0.65, 0.68, 0.74, 0.9));
+        let s = *self.audio.settings();
+        self.hud.text(bx, grow + 4.0 * u, "PRESET", 1.0 * u, rgba(1.0, 0.92, 0.6, 0.95));
+        self.pause_mini(bx + 116.0 * u, grow, 24.0 * u, gbh, "-", UiSlot::GraphicsPresetDown, u);
+        self.hud.text_centered(bx + 190.0 * u, grow + 4.0 * u, s.preset_name(), 1.0 * u, rgba(1.0, 0.92, 0.6, 0.95));
+        self.pause_mini(bx + 260.0 * u, grow, 24.0 * u, gbh, "+", UiSlot::GraphicsPresetUp, u);
+        grow += gbh + 2.0 * u;
+        self.hud.text(bx, grow + 4.0 * u, "DISTANCE", 1.0 * u, gtxt);
+        self.pause_mini(bx + 116.0 * u, grow, 24.0 * u, gbh, "-", UiSlot::GraphicsRdDown, u);
+        self.hud.text_centered(bx + 187.0 * u, grow + 4.0 * u, &format!("{} CHUNKS", self.render_dist), 1.0 * u, gtxt);
+        self.pause_mini(bx + 232.0 * u, grow, 24.0 * u, gbh, "+", UiSlot::GraphicsRdUp, u);
+        grow += gbh + 2.0 * u;
+        self.hud.text(bx, grow + 4.0 * u, "SCALE", 1.0 * u, gtxt);
+        self.pause_mini(bx + 116.0 * u, grow, 24.0 * u, gbh, "-", UiSlot::GraphicsScaleDown, u);
+        self.hud.text_centered(bx + 187.0 * u, grow + 4.0 * u, &format!("{:.0}%", s.graphics_scale() * 100.0), 1.0 * u, gtxt);
+        self.pause_mini(bx + 232.0 * u, grow, 24.0 * u, gbh, "+", UiSlot::GraphicsScaleUp, u);
+        grow += gbh + 2.0 * u;
+        self.hud.text(bx, grow + 4.0 * u, "MSAA", 1.0 * u, gtxt);
+        self.pause_mini(bx + 116.0 * u, grow, 24.0 * u, gbh, "-", UiSlot::GraphicsMsaaDown, u);
+        self.hud.text_centered(bx + 187.0 * u, grow + 4.0 * u, &format!("{}X", s.graphics_msaa()), 1.0 * u, gtxt);
+        self.pause_mini(bx + 232.0 * u, grow, 24.0 * u, gbh, "+", UiSlot::GraphicsMsaaUp, u);
+        self.hud.text(bx + 264.0 * u, grow + 4.0 * u, "NEXT RUN", 0.72 * u, rgba(0.65, 0.68, 0.74, 0.9));
+        grow += gbh + 2.0 * u;
+        self.hud.text(bx, grow + 4.0 * u, "SHADOWS", 1.0 * u, gtxt);
+        self.pause_mini(bx + 116.0 * u, grow, 44.0 * u, gbh, if s.shadows { "ON" } else { "OFF" }, UiSlot::GraphicsShadows, u);
+        self.hud.text(bx + 170.0 * u, grow + 4.0 * u, "PARTICLES", 1.0 * u, gtxt);
+        self.pause_mini(bx + 244.0 * u, grow, 24.0 * u, gbh, "-", UiSlot::GraphicsParticlesDown, u);
+        self.hud.text_centered(bx + 286.0 * u, grow + 4.0 * u, &format!("{}%", s.graphics_particles()), 1.0 * u, gtxt);
+        self.pause_mini(bx + 316.0 * u, grow, 24.0 * u, gbh, "+", UiSlot::GraphicsParticlesUp, u);
+        grow += gbh + 2.0 * u;
+        self.hud.text(bx, grow + 4.0 * u, "FPS LIMIT", 1.0 * u, gtxt);
+        self.pause_mini(bx + 116.0 * u, grow, 24.0 * u, gbh, "-", UiSlot::GraphicsFpsDown, u);
+        let fps_txt = if s.graphics_fps_limit() == 0 { "VSYNC".to_string() } else { format!("{} FPS", s.graphics_fps_limit()) };
+        self.hud.text_centered(bx + 190.0 * u, grow + 4.0 * u, &fps_txt, 1.0 * u, gtxt);
+        self.pause_mini(bx + 260.0 * u, grow, 24.0 * u, gbh, "+", UiSlot::GraphicsFpsUp, u);
+        if s.auto_perf {
+            self.hud.text(bx + 292.0 * u, grow + 4.0 * u, "AUTO-PERF", 0.72 * u, rgba(0.68, 0.95, 0.50, 0.9));
+        }
         y = grow + gbh;
         let lines = [
             "WASD MOVE   SPACE JUMP   DOUBLE SPACE / F FLY   SHIFT SNEAK   CTRL SPRINT   C FLY DOWN",

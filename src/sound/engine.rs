@@ -220,6 +220,10 @@ impl AudioEngine {
     pub fn set_graphics(&mut self, msaa: u32, rd: i32) {
         self.settings.set_graphics(msaa, rd);
     }
+
+    pub fn with_settings(&mut self, f: impl FnOnce(&mut crate::sound::SoundSettings)) {
+        f(&mut self.settings);
+    }
 }
 
 impl Default for AudioEngine {

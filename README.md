@@ -288,6 +288,14 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - **Рецепты**: медные/обсидиановые инструменты по стандартным формам; копьё — железный слиток
   и 2 палки по диагонали; молот — 3 железа + 3 палки; щит — планки + железо; компас — железо +
   редстоун; часы — золото + редстоун; фонарь — железо + факел; верёвочная лестница — 5 нитей → 4.
+- **POTATO-настройки графики**: 6 пресетов — **POTATO (2005), ULTRA LOW, LOW, MEDIUM, HIGH,
+  ULTRA** — одной кнопкой задают дальность, масштаб рендера, MSAA, тени, частицы и лимит FPS
+  (Potato: 3 чанка, 50% разрешение, без теней, 20% частиц, лимит 30 FPS, авто-снижение при
+  просадках). В паузе: пресет `[-/+]`, DISTANCE (2–12), SCALE (40–100%, живой апскейл
+  внутреннего рендера), MSAA (1/2/4, след. запуск), SHADOWS ON/OFF, PARTICLES (0–100%),
+  FPS LIMIT (VSYNC/30/60/120/240), AUTO-PERF (при FPS < 24 автоматически снижает пресет).
+  Все значения сохраняются в `settings.txt` (`preset`, `scale`, `shadows`, `particles`,
+  `fps_limit`, `auto_perf`); `MCR_SCALE` перекрывает масштаб при старте.
 - **Мебель и строительные блоки**: **Oak Stairs** (4 из 6 досок), **Oak Slab** (6 из 3 досок),
   **Oak Fence** (3 из 4 досок + 2 палок), **Oak Trapdoor** (2 из 6 досок), **Glass Pane** (16 из
   6 стекла), **Barrel** (из 8 досок — открывается как сундук, хранит предметы) и **Table**
@@ -824,7 +832,7 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 cargo test
 ```
 
-159 тестов: мебель и строительные блоки (рецепты и свойства лестницы, плиты, забора, люка, стеклянной панели, бочки и стола); рюкзак (рецепт, 9 слотов в сейве, сортировка инвентаря) и новые предметы/оружие/утилиты (медные и обсидиановые инструменты, ранги добычи,
+160 тестов: POTATO-пресеты и настройки графики (значения пресетов, roundtrip, зажимы, переключение пресетов); мебель и строительные блоки (рецепты и свойства лестницы, плиты, забора, люка, стеклянной панели, бочки и стола); рюкзак (рецепт, 9 слотов в сейве, сортировка инвентаря) и новые предметы/оружие/утилиты (медные и обсидиановые инструменты, ранги добычи,
 рецепты копья/молота/щита/компаса/часов/фонаря/лестницы, урон/замах/дальность, компас/часы,
 щит режет урон и ломается, лазание по верёвочной лестнице) и моды (загрузка предметов,
 рецептов и лута из mods/, ошибка парсинга, вкл/выкл с сохранением, перезагрузка); переходы бедлендов (бедленды граничат только с пустыней/саванной/берегом/океаном/горами, без прямой травы, и сохраняют сухую/каменистую поверхность на кромке); плавание (игрок выплывает из глубокого бассейна и выпрыгивает на берег высотой
@@ -934,8 +942,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics)
 ```
 
 ## Чего пока нет
