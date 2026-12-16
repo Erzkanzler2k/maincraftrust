@@ -593,30 +593,38 @@ impl World {
             + fbm2(wfx * 0.009, wfz * 0.009, 2, s.wrapping_add(252)) * 0.025;
         let weird = fbm2(wfx * 0.0031, wfz * 0.0031, 2, s.wrapping_add(303));
         temp -= ((raw - 70.0) * 0.006).max(-0.22).min(0.22);
+        // ragged small-scale climate jitter so biome borders interlock instead of a clean cut
+        let border = perlin2(fx * 0.09, fz * 0.09, s.wrapping_add(950)) * 0.018
+            + perlin2(fx * 0.27, fz * 0.27, s.wrapping_add(951)) * 0.009;
+        let temp_b = temp + border;
+        let humid_b = humid - border * 0.8;
 
-        // 0 exactly on the badlands climate boundary, 1 well inside
-        let bad_w = smoothstep(0.2, 0.34, temp) * (1.0 - smoothstep(-0.26, -0.12, humid));
+        // 0 at the badlands climate boundary, 1 well inside
+        let bad_w = smoothstep(0.16, 0.36, temp_b) * (1.0 - smoothstep(-0.30, -0.10, humid_b));
 
         let mut biome = if cont < -0.27 {
             Biome::Ocean
-        } else if temp > 0.2 {
-            if humid < -0.12 {
+        } else if temp_b > 0.2 {
+            if humid_b < -0.12 {
                 Biome::Badlands
-            } else if humid < 0.07 {
+            } else if humid_b < 0.07 {
                 Biome::Desert
             } else {
                 Biome::Savanna
             }
-        } else if temp < -0.2 {
-            if humid > 0.08 { Biome::Taiga } else { Biome::Snowy }
-        } else if temp > 0.04 && humid > 0.22 {
+        } else if temp_b > 0.09 && humid_b < 0.12 {
+            // warm dry belt around badlands/deserts: dry savanna and sand, never lush green
+            if humid_b < 0.02 { Biome::Desert } else { Biome::Savanna }
+        } else if temp_b < -0.2 {
+            if humid_b > 0.08 { Biome::Taiga } else { Biome::Snowy }
+        } else if temp_b > 0.04 && humid_b > 0.22 {
             if weird > 0.10 { Biome::BambooJungle } else { Biome::Jungle }
-        } else if humid > 0.20 && (-0.08..=0.20).contains(&temp) && weird < -0.03 {
+        } else if humid_b > 0.20 && (-0.08..=0.20).contains(&temp_b) && weird < -0.03 {
             Biome::Swamp
-        } else if humid > 0.07 {
-            if (-0.12..=0.13).contains(&temp) && weird > 0.02 {
+        } else if humid_b > 0.07 {
+            if (-0.12..=0.13).contains(&temp_b) && weird > 0.02 {
                 Biome::CherryGrove
-            } else if humid > 0.10 && temp <= 0.04 && weird < -0.03 {
+            } else if humid_b > 0.10 && temp_b <= 0.04 && weird < -0.03 {
                 Biome::DarkForest
             } else {
                 Biome::Forest
@@ -774,14 +782,16 @@ impl World {
         if was_ocean {
             if height > SEA_LEVEL + 1 {
                 island = true;
-                biome = if temp > 0.2 {
-                    if humid < -0.1 { Biome::Desert } else { Biome::Savanna }
-                } else if temp < -0.2 {
-                    if humid > 0.05 { Biome::Taiga } else { Biome::Snowy }
-                } else if temp > 0.04 && humid > 0.2 {
+                biome = if temp_b > 0.2 {
+                    if humid_b < -0.1 { Biome::Desert } else { Biome::Savanna }
+                } else if temp_b > 0.09 && humid_b < 0.12 {
+                    if humid_b < 0.02 { Biome::Desert } else { Biome::Savanna }
+                } else if temp_b < -0.2 {
+                    if humid_b > 0.05 { Biome::Taiga } else { Biome::Snowy }
+                } else if temp_b > 0.04 && humid_b > 0.2 {
                     if weird > 0.1 { Biome::BambooJungle } else { Biome::Jungle }
-                } else if humid > 0.1 {
-                    if temp <= 0.04 && weird < -0.03 { Biome::DarkForest } else { Biome::Forest }
+                } else if humid_b > 0.1 {
+                    if temp_b <= 0.04 && weird < -0.03 { Biome::DarkForest } else { Biome::Forest }
                 } else {
                     Biome::Plains
                 };
@@ -867,11 +877,7 @@ impl World {
                 let wx = x0 + lx as i32;
                 let wz = z0 + lz as i32;
                 let col = self.column_info(wx, wz);
-                // near the badlands edge the surface dithers into grass in clumps instead of switching abruptly
-                let dither_n = perlin2(wx as f32 * 0.12, wz as f32 * 0.12, s.wrapping_add(939)) * 0.5 + 0.5;
-                let dither = dither_n * 0.65 + frand(hash2(wx, wz, s.wrapping_add(940))) * 0.35;
-                let surf_bad = col.biome == Biome::Badlands && dither < (col.blend / 0.6).min(1.0);
-                let surf_biome = if col.biome == Biome::Badlands && !surf_bad { Biome::Plains } else { col.biome };
+                let surf_biome = col.biome;
                 cols[lz * CHUNK_SIZE + lx] = (col.height, surf_biome, col.temp);
                 let h = col.height.min(WORLD_HEIGHT as i32 - 1);
                 let snowy = matches!(col.biome, Biome::Snowy | Biome::Taiga);
@@ -8543,6 +8549,76 @@ mod tests {
         assert!(yhi > ylo + 2, "river channel should fit below the surface");
         assert_eq!(riverw.get_block(wx, ylo, wz), WATER, "underground river should hold water at its bed");
         assert_eq!(riverw.get_block(wx, 21, wz), AIR, "underground river should have an air tunnel above the water");
+    }
+
+
+    #[test]
+    fn badlands_transitions_through_dry_biomes_without_green_gap() {
+        let seeds = [42u32, 1, 777, 20261214, 31337, 99, 123, 2024, 555];
+        let mut checked = 0;
+        let mut dry_border = 0;
+        let mut edge_sample = None;
+        for &seed in &seeds {
+            let w = World::new(seed);
+            let mut centre = None;
+            'find: for z in (-2500..=2500).step_by(24) {
+                for x in (-2500..=2500).step_by(24) {
+                    if w.column_info(x, z).biome == Biome::Badlands {
+                        centre = Some((x, z));
+                        break 'find;
+                    }
+                }
+            }
+            let Some((cx, cz)) = centre else { continue };
+            for z in (cz - 90)..=(cz + 90) {
+                for x in (cx - 90)..=(cx + 90) {
+                    let a = w.column_info(x, z);
+                    if a.biome == Biome::Badlands && edge_sample.is_none() && a.blend > 0.02 && a.blend < 0.6 {
+                        edge_sample = Some((seed, x, z));
+                    }
+                    for (dx, dz) in [(1, 0), (0, 1)] {
+                        let b = w.column_info(x + dx, z + dz);
+                        if a.ravine > 0.05 || b.ravine > 0.05 || a.canyon > 0.05 || b.canyon > 0.05 {
+                            continue;
+                        }
+                        if a.biome == b.biome {
+                            continue;
+                        }
+                        let bad_first = a.biome == Biome::Badlands;
+                        let bad_second = b.biome == Biome::Badlands;
+                        if !bad_first && !bad_second {
+                            continue;
+                        }
+                        let other = if bad_first { b.biome } else { a.biome };
+                        checked += 1;
+                        match other {
+                            Biome::Desert | Biome::Savanna => dry_border += 1,
+                            Biome::Beach | Biome::Ocean | Biome::Mountains => {}
+                            _ => panic!(
+                                "seed {seed}: badlands directly borders {:?} at ({x},{z})",
+                                other
+                            ),
+                        }
+                    }
+                }
+            }
+            if checked > 0 {
+                break;
+            }
+        }
+        assert!(checked > 0, "no badlands border found");
+        assert!(dry_border > 0, "badlands should transition through desert/savanna (dry borders {dry_border}/{checked})");
+        let (eseed, ex, ez) = edge_sample.expect("no badlands edge column sampled");
+        let mut ew = World::new(eseed);
+        ew.ensure_chunk(ex >> 4, ez >> 4);
+        let ec = ew.column_info(ex, ez);
+        let top = ew.get_block(ex, ec.height, ez);
+        assert!(
+            matches!(top, RED_SAND | TERRA_WHITE | TERRA_ORANGE | TERRA_YELLOW | TERRA_RED | TERRA_BROWN | SAND | SANDSTONE),
+            "badlands edge surface must stay dry/rocky, got {} ({})",
+            top,
+            def(top).name
+        );
     }
 
 }
