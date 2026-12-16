@@ -89,6 +89,10 @@ pub const LAVA_FALL_CELL: i32 = 40;
 pub const MONUMENT_CELL: i32 = 448;
 pub const BRIDGE_CELL: i32 = 96;
 pub const ROCK_ARCH_CELL: i32 = 160;
+pub const RUINED_PORTAL_CELL: i32 = 224;
+pub const CATACOMB_CELL: i32 = 128;
+pub const WATER_VILLAGE_CELL: i32 = 208;
+pub const SUNKEN_CITY_CELL: i32 = 320;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -2349,6 +2353,46 @@ impl World {
                 }
             }
         }
+        // ruined nether portals (5x5 footprint: padding 5)
+        let (gx0, gx1) = ((x0 - 5).div_euclid(RUINED_PORTAL_CELL), (x1 + 5).div_euclid(RUINED_PORTAL_CELL));
+        let (gz0, gz1) = ((z0 - 5).div_euclid(RUINED_PORTAL_CELL), (z1 + 5).div_euclid(RUINED_PORTAL_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.ruined_portal_site(gx, gz) {
+                    self.build_ruined_portal(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // underground catacombs (corridors reach ~14 blocks: padding 16)
+        let (gx0, gx1) = ((x0 - 16).div_euclid(CATACOMB_CELL), (x1 + 16).div_euclid(CATACOMB_CELL));
+        let (gz0, gz1) = ((z0 - 16).div_euclid(CATACOMB_CELL), (z1 + 16).div_euclid(CATACOMB_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, wy)) = self.catacomb_site(gx, gz) {
+                    self.build_catacomb(blocks, cx, cz, wx, wz, wy);
+                }
+            }
+        }
+        // stilt villages on shallow water (9x9: padding 8)
+        let (gx0, gx1) = ((x0 - 8).div_euclid(WATER_VILLAGE_CELL), (x1 + 8).div_euclid(WATER_VILLAGE_CELL));
+        let (gz0, gz1) = ((z0 - 8).div_euclid(WATER_VILLAGE_CELL), (z1 + 8).div_euclid(WATER_VILLAGE_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, fy)) = self.water_village_site(gx, gz) {
+                    self.build_water_village(blocks, cx, cz, wx, wz, fy);
+                }
+            }
+        }
+        // sunken cities on the deep ocean floor (15x15: padding 9)
+        let (gx0, gx1) = ((x0 - 9).div_euclid(SUNKEN_CITY_CELL), (x1 + 9).div_euclid(SUNKEN_CITY_CELL));
+        let (gz0, gz1) = ((z0 - 9).div_euclid(SUNKEN_CITY_CELL), (z1 + 9).div_euclid(SUNKEN_CITY_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.sunken_city_site(gx, gz) {
+                    self.build_sunken_city(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
         // natural rock arches (13 along the span, 3 deep: padding 8)
         let (gx0, gx1) = ((x0 - 8).div_euclid(ROCK_ARCH_CELL), (x1 + 8).div_euclid(ROCK_ARCH_CELL));
         let (gz0, gz1) = ((z0 - 8).div_euclid(ROCK_ARCH_CELL), (z1 + 8).div_euclid(ROCK_ARCH_CELL));
@@ -2381,6 +2425,228 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Ruined portal site: one cell in four on dry land.
+    pub fn ruined_portal_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(12000));
+        if (hv >> 24) % 4 != 0 { return None; }
+        let wx = gx * RUINED_PORTAL_CELL + 24 + ((hv % 160) as i32);
+        let wz = gz * RUINED_PORTAL_CELL + 24 + (((hv >> 8) % 160) as i32);
+        let c = self.column_info(wx, wz);
+        if matches!(c.biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach) || c.height <= SEA_LEVEL + 2 || c.height > WORLD_HEIGHT as i32 - 22 {
+            return None;
+        }
+        let mut gy = c.height;
+        for dz in -2..=2i32 { for dx in -2..=2i32 {
+            let cc = self.column_info(wx + dx, wz + dz);
+            if cc.height <= SEA_LEVEL + 1 || (cc.height - c.height).abs() > 5 || cc.ravine > 0.2 { return None; }
+            gy = gy.max(cc.height);
+        }}
+        Some((wx, wz, gy))
+    }
+
+    fn build_ruined_portal(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, gy: i32) {
+        let s = self.seed.wrapping_add(12010);
+        let hv = hash2(wx, wz, s);
+        // low ruined platform
+        for dz in -2..=2i32 { for dx in -2..=2i32 {
+            self.stamp(blocks, cx, cz, wx + dx, gy, wz + dz, if hash3(wx + dx, gy, wz + dz, s) % 5 == 0 { OBSIDIAN } else { NETHERRACK }, true);
+        }}
+        // 4x5 obsidian frame along X at z=wz with random holes
+        for iy in 0..5i32 {
+            for ix in 0..4i32 {
+                let edge = iy == 0 || iy == 4 || ix == 0 || ix == 3;
+                if !edge { continue; }
+                if hash3(wx + ix, gy + iy, wz, s.wrapping_add(1)) % 10 < 3 { continue; }
+                self.stamp(blocks, cx, cz, wx - 2 + ix, gy + 1 + iy, wz, OBSIDIAN, true);
+            }
+        }
+        if hv & 1 == 0 { self.stamp(blocks, cx, cz, wx - 1, gy + 1, wz, GOLD_BLOCK, true); }
+        if hv & 2 == 0 { self.stamp(blocks, cx, cz, wx, gy + 1, wz, CHEST, true); }
+        for _ in 0..6 {
+            let dx = (hash3(wx, gy, wz, s.wrapping_add(2)) % 5) as i32 - 2;
+            let dz = (hash3(wz, gy, wx, s.wrapping_add(3)) % 5) as i32 - 2;
+            self.stamp(blocks, cx, cz, wx + dx, gy + 1, wz + dz, NETHERRACK, false);
+        }
+        self.stamp(blocks, cx, cz, wx + 2, gy + 1, wz + 1, TORCH, true);
+    }
+
+    /// Underground catacomb site: a brick complex below the surface.
+    pub fn catacomb_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(13000));
+        if (hv >> 24) % 4 != 0 { return None; }
+        let wx = gx * CATACOMB_CELL + 24 + ((hv % 72) as i32);
+        let wz = gz * CATACOMB_CELL + 24 + (((hv >> 8) % 72) as i32);
+        let wy = 20 + ((hv >> 16) % 12) as i32;
+        let c = self.column_info(wx, wz);
+        if matches!(c.biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach) || c.height < wy + 18 || c.height > WORLD_HEIGHT as i32 - 10 {
+            return None;
+        }
+        for (dx, dz) in [(-12, 0), (12, 0), (0, -12), (0, 12), (-8, -8), (8, 8)] {
+            let cc = self.column_info(wx + dx, wz + dz);
+            if matches!(cc.biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach) || cc.height < wy + 12 || cc.height > WORLD_HEIGHT as i32 - 10 {
+                return None;
+            }
+        }
+        Some((wx, wz, wy))
+    }
+
+    fn build_catacomb(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, wy: i32) {
+        let s = self.seed.wrapping_add(13010);
+        let brick = |x: i32, y: i32, z: i32| -> u8 {
+            if hash3(x, y, z, s) % 100 < 34 { MOSSY_COBBLE } else { STONE_BRICKS }
+        };
+        // 9x9 room, 4 high interior
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let edge = dx.abs() == 5 || dz.abs() == 5;
+            self.stamp(blocks, cx, cz, wx + dx, wy - 1, wz + dz, if edge { brick(wx+dx,wy-1,wz+dz) } else { STONE_BRICKS }, true);
+            for y in wy..=(wy + 4) {
+                let id = if edge { brick(wx+dx,y,wz+dz) } else if y == wy + 4 { brick(wx+dx,y,wz+dz) } else { AIR };
+                self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, id, true);
+            }
+        }}
+        // 4 interior pillars
+        for &(px, pz) in &[(-2i32, -2i32), (2, -2), (-2, 2), (2, 2)] {
+            for y in wy..=(wy + 4) {
+                self.stamp(blocks, cx, cz, wx + px, y, wz + pz, brick(wx + px, y, wz + pz), true);
+            }
+        }
+        // corridors N/S/E/W, 3 wide, length 9
+        let dirs: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        for (di, &(dx, dz)) in dirs.iter().enumerate() {
+            if (hash3(wx, wy, wz, s.wrapping_add(di as u32)) & 1) == 1 { continue; }
+            for step in 5..=14i32 {
+                for side in -1..=1i32 {
+                    let (x, z) = if dx != 0 { (wx + dx * step, wz + side) } else { (wx + side, wz + dz * step) };
+                    for y in wy..=(wy + 3) {
+                        let id = if y == wy + 3 || side != 0 { brick(x, y, z) } else { AIR };
+                        self.stamp(blocks, cx, cz, x, y, z, id, true);
+                    }
+                    self.stamp(blocks, cx, cz, x, wy - 1, z, brick(x, wy - 1, z), true);
+                }
+            }
+        }
+        // spawner, chests and torches
+        self.stamp(blocks, cx, cz, wx, wy, wz, SPAWNER, true);
+        self.stamp(blocks, cx, cz, wx - 3, wy, wz + 3, CHEST, true);
+        if (hash2(wx, wz, s) & 1) == 0 { self.stamp(blocks, cx, cz, wx + 3, wy, wz - 3, CHEST, true); }
+        for &(tx, tz) in &[(-4i32, 0i32), (4, 0), (0, -4), (0, 4)] {
+            self.stamp(blocks, cx, cz, wx + tx, wy + 2, wz + tz, TORCH, true);
+        }
+    }
+
+    /// Stilt village site on shallow ocean water.
+    pub fn water_village_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(14000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * WATER_VILLAGE_CELL + 20 + ((hv % 96) as i32);
+        let wz = gz * WATER_VILLAGE_CELL + 20 + (((hv >> 8) % 96) as i32);
+        let mut sea_cols = 0;
+        let mut min_h = i32::MAX;
+        let mut max_h = i32::MIN;
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome == Biome::Ocean || c.biome == Biome::Beach { sea_cols += 1; }
+            min_h = min_h.min(c.height);
+            max_h = max_h.max(c.height);
+        }}
+        if sea_cols == 0 && max_h >= SEA_LEVEL { return None; }
+        if max_h >= SEA_LEVEL || min_h < SEA_LEVEL - 11 { return None; }
+        if max_h - min_h > 7 { return None; }
+        Some((wx, wz, SEA_LEVEL + 1))
+    }
+
+    fn build_water_village(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, fy: i32) {
+        let s = self.seed.wrapping_add(14010);
+        // platform 11x11 planks
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            self.stamp(blocks, cx, cz, wx + dx, fy, wz + dz, OAK_PLANKS, true);
+            self.stamp(blocks, cx, cz, wx + dx, fy + 1, wz + dz, AIR, true);
+            self.stamp(blocks, cx, cz, wx + dx, fy + 2, wz + dz, AIR, true);
+            self.stamp(blocks, cx, cz, wx + dx, fy + 3, wz + dz, AIR, true);
+        }}
+        // stilts under the platform edges
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            if dx.abs() == 5 || dz.abs() == 5 {
+                if (dx + dz).rem_euclid(3) != 0 { continue; }
+                let g = self.column_info(wx + dx, wz + dz).height;
+                for y in (g + 1)..fy {
+                    self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, OAK_LOG, true);
+                }
+            }
+        }}
+        // three small huts
+        let huts = [(0i32, 0i32), (-4, 4), (4, -6)];
+        for (hi, &(ox, oz)) in huts.iter().enumerate() {
+            let hx = wx + ox;
+            let hz = wz + oz;
+            if hx < wx - 5 || hx > wx + 5 || hz < wz - 5 || hz > wz + 5 { continue; }
+            for dz in 0..=4i32 { for dx in 0..=4i32 {
+                let edge = dx == 0 || dx == 4 || dz == 0 || dz == 4;
+                let corner = (dx == 0 || dx == 4) && (dz == 0 || dz == 4);
+                let door = dx == 0 && dz == 2;
+                for ly in 1..=2i32 {
+                    let id = if !edge || door { AIR } else if corner { OAK_LOG } else { OAK_PLANKS };
+                    self.stamp(blocks, cx, cz, hx + dx, fy + ly, hz + dz, id, true);
+                }
+                if edge { self.stamp(blocks, cx, cz, hx + dx, fy + 3, hz + dz, BRICKS, true); }
+            }}
+            self.stamp(blocks, cx, cz, hx + 3, fy + 1, hz + 3, if hi == 0 { CHEST } else { CRAFTING_TABLE }, true);
+            self.stamp(blocks, cx, cz, hx + 2, fy + 2, hz + 1, TORCH, true);
+        }
+        let _ = (s, hash2(wx, wz, s));
+    }
+
+    /// Sunken city site on the deep ocean floor.
+    pub fn sunken_city_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(15000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * SUNKEN_CITY_CELL + 40 + ((hv % 160) as i32);
+        let wz = gz * SUNKEN_CITY_CELL + 40 + (((hv >> 8) % 160) as i32);
+        let c = self.column_info(wx, wz);
+        if c.biome != Biome::Ocean || c.height > SEA_LEVEL - 8 { return None; }
+        let mut max_h = c.height;
+        for dz in -7..=7i32 { for dx in -7..=7i32 {
+            let cc = self.column_info(wx + dx, wz + dz);
+            if cc.biome != Biome::Ocean { return None; }
+            max_h = max_h.max(cc.height);
+        }}
+        if max_h > SEA_LEVEL - 6 { return None; }
+        Some((wx, wz, max_h + 1))
+    }
+
+    fn build_sunken_city(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, gy: i32) {
+        let s = self.seed.wrapping_add(15010);
+        let brick = |x: i32, y: i32, z: i32| -> u8 {
+            if hash3(x, y, z, s) % 100 < 40 { MOSSY_COBBLE } else { STONE_BRICKS }
+        };
+        // ruined floor 13x13
+        for dz in -6..=6i32 { for dx in -6..=6i32 {
+            if (dx + dz).rem_euclid(5) != 0 {
+                self.stamp(blocks, cx, cz, wx + dx, gy, wz + dz, brick(wx + dx, gy, wz + dz), true);
+            }
+        }}
+        // perimeter walls 2-5 high with gaps
+        for dz in -6..=6i32 { for dx in -6..=6i32 {
+            if dx.abs() != 6 && dz.abs() != 6 { continue; }
+            let h = 2 + (hash3(wx + dx, gy, wz + dz, s.wrapping_add(1)) % 4) as i32;
+            for y in (gy + 1)..=(gy + h) {
+                if hash3(wx + dx, y, wz + dz, s.wrapping_add(2)) % 7 == 0 { continue; }
+                self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, brick(wx + dx, y, wz + dz), true);
+            }
+        }}
+        // four tall columns with sea lanterns on top
+        for &(dx, dz) in &[(-4i32, -4i32), (4, -4), (-4, 4), (4, 4)] {
+            for y in (gy + 1)..=(gy + 6) {
+                self.stamp(blocks, cx, cz, wx + dx, y, wz + dz, brick(wx + dx, y, wz + dz), true);
+            }
+            self.stamp(blocks, cx, cz, wx + dx, gy + 7, wz + dz, SEA_LANTERN, true);
+        }
+        // central altar with chests
+        self.stamp(blocks, cx, cz, wx, gy + 1, wz, GOLD_BLOCK, true);
+        self.stamp(blocks, cx, cz, wx - 1, gy + 1, wz, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 1, gy + 1, wz, CHEST, true);
     }
 
     /// Deterministic natural rock arch site for cell (gx, gz) of the 160-block grid: one cell in
