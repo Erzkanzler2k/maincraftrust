@@ -6554,6 +6554,81 @@ impl World {
         for a in ach {
             out.extend_from_slice(&a.to_le_bytes());
         }
+        // enchantments (optional trailing section tagged 0xEC; omitted when nothing is enchanted)
+        let mut pe: Vec<(u8, u16)> = Vec::new();
+        for (i, s) in player.inv.slots.iter().enumerate() {
+            if let Some(st) = s {
+                if st.ench != 0 {
+                    pe.push((i as u8, st.ench));
+                }
+            }
+        }
+        for (i, s) in player.inv.armor.iter().enumerate() {
+            if let Some(st) = s {
+                if st.ench != 0 {
+                    pe.push(((36 + i) as u8, st.ench));
+                }
+            }
+        }
+        let mut be: Vec<(u8, u16)> = Vec::new();
+        for (i, s) in player.backpack.iter().enumerate() {
+            if let Some(st) = s {
+                if st.ench != 0 {
+                    be.push((i as u8, st.ench));
+                }
+            }
+        }
+        let mut ce: Vec<((i32, i32, i32), u8, u16)> = Vec::new();
+        for (&(x, y, z), c) in &self.chests {
+            for (i, s) in c.slots.iter().enumerate() {
+                if let Some(st) = s {
+                    if st.ench != 0 {
+                        ce.push(((x, y, z), i as u8, st.ench));
+                    }
+                }
+            }
+        }
+        ce.sort_by_key(|&(p, i, _)| (p, i));
+        let mut fe: Vec<((i32, i32, i32), u8, u16)> = Vec::new();
+        for (&(x, y, z), f) in &self.furnaces {
+            for (i, s) in [f.input, f.fuel, f.output].iter().enumerate() {
+                if let Some(st) = s {
+                    if st.ench != 0 {
+                        fe.push(((x, y, z), i as u8, st.ench));
+                    }
+                }
+            }
+        }
+        fe.sort_by_key(|&(p, i, _)| (p, i));
+        if !pe.is_empty() || !be.is_empty() || !ce.is_empty() || !fe.is_empty() {
+            out.push(0xEC);
+            out.extend_from_slice(&(pe.len() as u16).to_le_bytes());
+            for (i, e) in pe {
+                out.push(i);
+                out.extend_from_slice(&e.to_le_bytes());
+            }
+            out.extend_from_slice(&(be.len() as u16).to_le_bytes());
+            for (i, e) in be {
+                out.push(i);
+                out.extend_from_slice(&e.to_le_bytes());
+            }
+            out.extend_from_slice(&(ce.len() as u32).to_le_bytes());
+            for ((x, y, z), i, e) in ce {
+                out.extend_from_slice(&x.to_le_bytes());
+                out.extend_from_slice(&y.to_le_bytes());
+                out.extend_from_slice(&z.to_le_bytes());
+                out.push(i);
+                out.extend_from_slice(&e.to_le_bytes());
+            }
+            out.extend_from_slice(&(fe.len() as u32).to_le_bytes());
+            for ((x, y, z), i, e) in fe {
+                out.extend_from_slice(&x.to_le_bytes());
+                out.extend_from_slice(&y.to_le_bytes());
+                out.extend_from_slice(&z.to_le_bytes());
+                out.push(i);
+                out.extend_from_slice(&e.to_le_bytes());
+            }
+        }
         out
     }
 
@@ -6936,6 +7011,70 @@ impl World {
                         }
                     } else {
                         break;
+                    }
+                }
+            }
+        }
+        // optional trailing enchantments section (tag 0xEC); older saves simply end earlier
+        if r.pos < data.len() {
+            if let Some(tag) = r.take(1) {
+                if tag[0] == 0xEC {
+                    let pn = u16::from_le_bytes(r.take(2)?.try_into().ok()?) as usize;
+                    for _ in 0..pn.min(64) {
+                        let idx = r.take(1)?[0] as usize;
+                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0x3FFF;
+                        if idx < 36 {
+                            if let Some(st) = player.inv.slots[idx].as_mut() {
+                                st.ench = e;
+                            }
+                        } else if idx < 40 {
+                            if let Some(st) = player.inv.armor[idx - 36].as_mut() {
+                                st.ench = e;
+                            }
+                        }
+                    }
+                    let bn = u16::from_le_bytes(r.take(2)?.try_into().ok()?) as usize;
+                    for _ in 0..bn.min(16) {
+                        let idx = r.take(1)?[0] as usize;
+                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0x3FFF;
+                        if idx < 9 {
+                            if let Some(st) = player.backpack[idx].as_mut() {
+                                st.ench = e;
+                            }
+                        }
+                    }
+                    let cn = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    for _ in 0..cn.min(4096) {
+                        let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let idx = r.take(1)?[0] as usize;
+                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0x3FFF;
+                        if let Some(c) = world.chests.get_mut(&(x, y, z)) {
+                            if idx < 27 {
+                                if let Some(st) = c.slots[idx].as_mut() {
+                                    st.ench = e;
+                                }
+                            }
+                        }
+                    }
+                    let fn_ = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    for _ in 0..fn_.min(4096) {
+                        let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                        let idx = r.take(1)?[0] as usize;
+                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0x3FFF;
+                        if let Some(f) = world.furnaces.get_mut(&(x, y, z)) {
+                            let slot = match idx {
+                                0 => &mut f.input,
+                                1 => &mut f.fuel,
+                                _ => &mut f.output,
+                            };
+                            if let Some(st) = slot.as_mut() {
+                                st.ench = e;
+                            }
+                        }
                     }
                 }
             }

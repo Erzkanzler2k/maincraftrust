@@ -144,17 +144,22 @@ impl Player {
         }
         // armor mitigation: 4% per armor point, capped at 80%; every hit wears the pieces
         let mut points: u32 = 0;
+        let mut prot: u32 = 0;
         for (k, slot) in self.inv.armor.iter().enumerate() {
             if let Some(st) = slot {
                 if let Some((ak, tier)) = crate::items::armor_info(st.id) {
                     if ak as usize == k {
                         points += crate::items::armor_points(tier, ak) as u32;
+                        prot += crate::items::ench_level(st, crate::items::ENCH_PROTECTION) as u32;
                     }
                 }
             }
         }
         let reduction = ((points as f32) * 0.04).min(0.8);
         let mut amount = amount * (1.0 - reduction);
+        if prot > 0 {
+            amount *= 1.0 - ((prot as f32) * 0.06).min(0.5);
+        }
         if self.has_effect(crate::items::EFFECT_FIRE_RES) {
             amount *= 0.5;
         }
@@ -164,7 +169,9 @@ impl Player {
             amount *= if tower { 0.25 } else { 0.5 };
             let mut broke = false;
             if let Some(st) = self.inv.slots[si].as_mut() {
-                st.dur = st.dur.saturating_sub(1);
+                if crate::items::wears_down(st) {
+                    st.dur = st.dur.saturating_sub(1);
+                }
                 broke = st.dur == 0;
             }
             if broke {
@@ -174,7 +181,9 @@ impl Player {
         for slot in self.inv.armor.iter_mut() {
             if let Some(st) = slot {
                 if st.dur > 0 {
-                    st.dur = st.dur.saturating_sub(1);
+                    if crate::items::wears_down(st) {
+                        st.dur = st.dur.saturating_sub(1);
+                    }
                     if st.dur == 0 {
                         *slot = None;
                     }
@@ -800,7 +809,7 @@ mod tests {
         assert!((p.health - (20.0 - 10.0 * 0.76)).abs() < 1e-3, "hp={}", p.health);
         // breaking: last durability point removes the piece
         p.health = 20.0;
-        p.inv.armor[1] = Some(crate::items::ItemStack { id: armor_item(1, 1), count: 1, dur: 1 });
+        p.inv.armor[1] = Some(crate::items::ItemStack { id: armor_item(1, 1), count: 1, dur: 1, ench: 0 });
         p.damage(1.0);
         assert!(p.inv.armor[1].is_none(), "worn-out armor breaks and unequips");
         // wrong-kind piece in a slot gives no protection
@@ -824,7 +833,7 @@ mod tests {
         assert!((p.health - 15.0).abs() < 1e-4, "shield should halve damage, hp={}", p.health);
         assert_eq!(p.inv.slots[5].unwrap().dur, crate::items::SHIELD_DURABILITY - 1);
         // last point of durability breaks the shield; the hit is still halved then removed
-        p.inv.slots[5] = Some(crate::items::ItemStack { id: crate::items::ITEM_SHIELD, count: 1, dur: 1 });
+        p.inv.slots[5] = Some(crate::items::ItemStack { id: crate::items::ITEM_SHIELD, count: 1, dur: 1, ench: 0 });
         p.health = 20.0;
         p.damage(4.0);
         assert!((p.health - 18.0).abs() < 1e-4);

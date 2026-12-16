@@ -281,14 +281,34 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 
 ## Достижения
 
-- **24 достижения** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
+- **25 достижений** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
   первое бревно, верстак, камень, печь, первый инструмент, медный инструмент, железный слиток,
   алмаз, обсидиановый инструмент, убийство враждебного моба, вход в Незер, вход в Энд,
   победа над драконом, торговля с жителем, варка зелья, выпитое зелье, еда, поджог TNT,
   аметист, открытие рюкзака, торговля с караваном, добыча метеоритного осколка,
-  победа над Crystal Warden и над Frost Titan.
+  победа над Crystal Warden и над Frost Titan, зачарование предмета на наковальне.
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
+
+## Зачарования и наковальня
+
+- **Anvil** — новый блок (id 137, замешивается в меш как тёмный блок с каменными боками и
+  металлическим верхом); рецепт: 5 железных слитков + 3 доски (`III` / ` P ` / `PPP`).
+- **Amethyst Shard** — 1 аметистовый блок → 4 осколка; осколки — валюта зачарований.
+- ПКМ по наковальне открывает экран **ANVIL**: положите оружие/инструмент/броню в слот
+  (ЛКМ/ПКМ как в сундуке), выберите строку зачарования — уровень повышается на 1
+  (до III), стоимость — `3 × новый уровень` аметистовых осколков. Всё в креативе бесплатно.
+- **Зачарования** (уровни I–III, хранятся в предмете и сохраняются в сейве отдельной
+  секцией `0xEC`; старые сейвы читаются без неё):
+  - **Sharpness** (оружие): +1.5 урона за уровень;
+  - **Protection** (броня): −6% входящего урона за уровень (сумма по всем частям, максимум 50%);
+  - **Efficiency** (кирка/топор/лопата): +30% скорости копания за уровень;
+  - **Unbreaking** (инструменты/оружие/броня/щиты/лук): 25% шанс не тратить прочность за уровень;
+  - **Looting** (оружие): +1 к количеству дропа с мобов за уровень;
+  - **Fire Aspect** (оружие): поджигает цель на 2 + уровень секунд.
+- Зачарованные предметы помечены фиолетовой меткой в слоте, а в подсказке/тултипе
+  показывается список зачарований.
+- Слоты модовых блоков сдвинуты на 138–147 (до 10 блоков).
 
 ## Ещё 20+ предметов и крафтов (партия 2)
 
@@ -423,7 +443,7 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - **Езда**: W/A/S/D двигают вагонетку по рельсам (до 7.5 б/с, направление по взгляду
   выравнивается по оси), Shift — сойти. Вагонетка едет только пока впереди есть рельсы;
   модели — железный кузов. Вагонетки временные (не сохраняются в сейв).
-- Моды: слоты блоков сдвинуты на 137–147 (до 11 блоков), тайл 119 занят рельсами.
+- Моды: слоты блоков сдвинуты на 138–147 (до 10 блоков), тайл 119 занят рельсами.
 
 ## Новые структуры и подземелья
 
@@ -1150,8 +1170,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil)
 ```
 
 ## Чего пока нет

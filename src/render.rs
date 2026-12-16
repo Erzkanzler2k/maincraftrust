@@ -110,6 +110,8 @@ enum InvUi {
     Backpack,
     /// wandering caravan shop
     Caravan,
+    /// anvil: enchant an item with amethyst shards
+    Anvil,
 }
 
 /// Clickable regions inside the open inventory / furnace UI.
@@ -123,6 +125,8 @@ enum UiSlot {
     CreativeBlock(u8),
     CreativeUp,
     CreativeDown,
+    AnvilSlot,
+    AnvilEnchant(u8),
     TradeOffer(usize),
     CaravanOffer(usize),
     ArmorSlot(usize),
@@ -285,6 +289,8 @@ pub struct Renderer {
     meteor_spawn_timer: f32,
     /// creative catalog scroll offset (first visible row)
     creative_scroll: usize,
+    /// item currently placed on the anvil
+    anvil_item: Option<ItemStack>,
     /// chunk streaming scan throttle + last player chunk
     chunk_scan_timer: f32,
     last_chunk: Option<(i32, i32)>,
@@ -1040,6 +1046,7 @@ impl Renderer {
             meteor_shower_left: 0,
             meteor_spawn_timer: 0.0,
             creative_scroll: 0,
+            anvil_item: None,
             chunk_scan_timer: 0.0,
             last_chunk: None,
             plate_timer: 0.0,
@@ -1487,6 +1494,7 @@ impl Renderer {
         self.meteors.clear();
         self.meteor_shower_left = 0;
         self.creative_scroll = 0;
+        self.anvil_item = None;
         self.chunk_scan_timer = 0.0;
         self.last_chunk = None;
         self.plate_timer = 0.0;
@@ -1855,6 +1863,9 @@ impl Renderer {
         if let Some(hs) = self.held_stack.take() {
             self.give_or_drop(hs);
         }
+        if let Some(st) = self.anvil_item.take() {
+            self.give_or_drop(st);
+        }
         // return items left on the crafting grid so nothing is ever lost
         let grid = std::mem::replace(&mut self.craft_grid, [None; 9]);
         for st in grid.into_iter().flatten() {
@@ -1957,7 +1968,9 @@ impl Renderer {
         let mut broke = false;
         if let Some(s) = self.player.inv.slots[i].as_mut() {
             if items::is_durable_held(s.id) && s.dur > 0 {
-                s.dur = s.dur.saturating_sub(amount);
+                if items::wears_down(s) {
+                    s.dur = s.dur.saturating_sub(amount);
+                }
                 if s.dur == 0 {
                     broke = true;
                 }
@@ -2022,6 +2035,14 @@ impl Renderer {
             }
             UiSlot::CreativeDown => {
                 self.creative_scroll = self.creative_scroll.saturating_add(4);
+            }
+            UiSlot::AnvilSlot => {
+                slot_interact(&mut self.held_stack, &mut self.anvil_item, right);
+            }
+            UiSlot::AnvilEnchant(k) => {
+                if !right {
+                    self.apply_anvil_enchant(k);
+                }
             }
             UiSlot::InvSlot(i) => {
                 if !right {
@@ -2089,7 +2110,7 @@ impl Renderer {
                     // place exactly one item
                     match self.craft_grid[i].as_mut() {
                         None => {
-                            self.craft_grid[i] = Some(ItemStack { id: h.id, count: 1, dur: h.dur });
+                            self.craft_grid[i] = Some(ItemStack { id: h.id, count: 1, dur: h.dur, ench: h.ench });
                             h.count -= 1;
                             self.held_stack = if h.count == 0 { None } else { Some(h) };
                         }
@@ -2340,7 +2361,7 @@ impl Renderer {
                             if room > 0 {
                                 h.count += room as u8;
                                 let rest = out.count - room as u8;
-                                f.output = if rest == 0 { None } else { Some(ItemStack { id: out.id, count: rest, dur: out.dur }) };
+                                f.output = if rest == 0 { None } else { Some(ItemStack { id: out.id, count: rest, dur: out.dur, ench: out.ench }) };
                             }
                         }
                         _ => {}
@@ -3706,9 +3727,16 @@ impl Renderer {
                     self.spawn_particles_at(pos + Vec3::new(0.0, 0.7, 0.0), atlas::t::STONE, 30);
                     continue;
                 }
+                let looting = self.player.held().map_or(0, |s| items::ench_level(&s, items::ENCH_LOOTING));
                 let loot = items::mob_loot(kind, &mut self.mob_rng);
                 let drop_pos = pos + Vec3::new(0.0, 0.7, 0.0);
-                for st in loot {
+                for mut st in loot {
+                    if looting > 0 {
+                        let max = items::item_props(st.id).max_stack;
+                        if max > 1 {
+                            st.count = (st.count as u16 + looting as u16).min(max as u16) as u8;
+                        }
+                    }
                     self.scatter_item(drop_pos, st);
                 }
             }
@@ -4392,7 +4420,9 @@ impl Renderer {
                     let mut broke = false;
                     if let Some(s) = self.player.inv.slots[i].as_mut() {
                         if (s.id == items::ITEM_BOW || s.id == items::ITEM_CROSSBOW) && s.dur > 0 {
-                            s.dur -= 1;
+                            if items::wears_down(s) {
+                                s.dur -= 1;
+                            }
                             if s.dur == 0 {
                                 broke = true;
                             }
@@ -4676,6 +4706,10 @@ impl Renderer {
                         self.toast = Some(("NEED A 3x3 RING OF 8 FRAMES".into(), 1.8));
                     }
                     rclick_used = true;
+                } else if h.id == ANVIL {
+                    self.open_inventory(InvUi::Anvil);
+                    self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
+                    rclick_used = true;
                 } else if h.id == CRAFTING_TABLE {
                     self.open_inventory(InvUi::Survival { table: true });
                     self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
@@ -4777,6 +4811,10 @@ impl Renderer {
                     mob.vel.x += dirh.x * 5.0;
                     mob.vel.z += dirh.z * 5.0;
                     mob.vel.y = 4.5;
+                    let fire_lvl = held.map_or(0, |s| items::ench_level(&s, items::ENCH_FIRE_ASPECT));
+                    if fire_lvl > 0 && mob.health > 0.0 {
+                        mob.burning = mob.burning.max(2.0 + fire_lvl as f32);
+                    }
                     tile = mob.kind.body_color_tile();
                     mob_kind = mob.kind;
                     if mob_kind == mobs::MobKind::Enderman && mob.health > 0.0 {
@@ -6209,6 +6247,9 @@ impl Renderer {
         let p = items::item_props(st.id);
         let inset = 5.0 * u;
         self.hud.tile(x + inset, y + inset, slot - inset * 2.0, slot - inset * 2.0, p.tile, rgba(1.0, 1.0, 1.0, 1.0));
+        if st.ench != 0 {
+            self.hud.rect(x + inset + 1.0 * u, y + inset + 1.0 * u, 6.0 * u, 6.0 * u, rgba(0.72, 0.45, 1.0, 0.95));
+        }
         if !show_count {
             return;
         }
@@ -6285,6 +6326,9 @@ impl Renderer {
             s.push_str(&format!(" - DURABILITY {}/{}", st.dur, max));
         } else if st.id == items::ITEM_BOW {
             s.push_str(&format!(" - DURABILITY {}/{}", st.dur, items::BOW_DURABILITY));
+        }
+        if st.ench != 0 {
+            s.push_str(&format!(" - {}", items::enchant_summary(st.ench)));
         }
         s
     }
@@ -6681,6 +6725,7 @@ impl Renderer {
         self.meteors.clear();
         self.meteor_shower_left = 0;
         self.creative_scroll = 0;
+        self.anvil_item = None;
         self.chunk_scan_timer = 0.0;
         self.last_chunk = None;
         self.plate_timer = 0.0;
@@ -6830,14 +6875,14 @@ impl Renderer {
             (None, None) => {}
             (Some(h), None) => {
                 if fits(h.id) {
-                    self.player.inv.armor[k] = Some(ItemStack { id: h.id, count: 1, dur: h.dur });
+                    self.player.inv.armor[k] = Some(ItemStack { id: h.id, count: 1, dur: h.dur, ench: h.ench });
                     let rest = h.count.saturating_sub(1);
                     self.held_stack = if rest == 0 { None } else { Some(ItemStack { count: rest, ..h }) };
                 }
             }
             (Some(h), Some(s)) => {
                 if fits(h.id) {
-                    self.player.inv.armor[k] = Some(ItemStack { id: h.id, count: 1, dur: h.dur });
+                    self.player.inv.armor[k] = Some(ItemStack { id: h.id, count: 1, dur: h.dur, ench: h.ench });
                     self.held_stack = Some(s);
                 }
             }
@@ -6886,6 +6931,116 @@ impl Renderer {
                 v.vel += away * (10.0 * k) + Vec3::new(0.0, 5.0 * k, 0.0);
             }
         }
+    }
+
+    fn apply_anvil_enchant(&mut self, kind: u8) {
+        let Some(mut st) = self.anvil_item else { return };
+        if kind as usize >= items::ENCHANT_COUNT || !items::enchant_valid(st.id, kind) {
+            self.toast = Some(("CANNOT ENCHANT THIS".into(), 1.4));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        let cur = items::ench_level(&st, kind);
+        if cur >= items::ENCHANT_MAX {
+            self.toast = Some(("MAX LEVEL".into(), 1.2));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        let next = cur + 1;
+        let cost = items::enchant_cost(next);
+        if self.player.inv.count(items::ITEM_AMETHYST_SHARD) < cost {
+            self.toast = Some((format!("NEED {} AMETHYST SHARDS", cost), 1.5));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        if self.player.mode != GameMode::Creative {
+            self.player.inv.remove_item(items::ITEM_AMETHYST_SHARD, cost);
+        }
+        items::set_ench_level(&mut st, kind, next);
+        self.anvil_item = Some(st);
+        self.ach("enchant");
+        self.audio.play(Sfx::Craft, None);
+        self.toast = Some((format!("{} {}", items::ENCHANT_NAMES[kind as usize], items::roman(next)), 1.6));
+    }
+
+    fn build_anvil_ui(&mut self, w: f32, h: f32, u: f32) {
+        let pad = 16.0 * u;
+        let pw = 520.0 * u;
+        let row_h = 34.0 * u;
+        let row_gap = 4.0 * u;
+        let title_h = 30.0 * u;
+        let item_h = 62.0 * u;
+        let ph = pad + title_h + item_h + items::ENCHANT_COUNT as f32 * (row_h + row_gap) + 28.0 * u + pad;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(px0 + pad, py0 + 10.0 * u, "ANVIL", 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        let shards = self.player.inv.count(items::ITEM_AMETHYST_SHARD);
+        let stxt = format!("AMETHYST SHARDS: {}", shards);
+        let sw = Hud::text_width(&stxt, 1.0 * u) - 1.0 * u;
+        self.hud.text(px0 + pw - pad - sw, py0 + 14.0 * u, &stxt, 1.0 * u, rgba(0.30, 0.20, 0.44, 0.95));
+        let slot = 44.0 * u;
+        let sy = py0 + pad + title_h;
+        self.ui_slot(px0 + pad, sy, slot, slot, u, UiSlot::AnvilSlot, self.anvil_item, true);
+        let some = self.anvil_item;
+        if let Some(st) = some {
+            let label = self.stack_label(st);
+            self.hud.text(px0 + pad + slot + 12.0 * u, sy + 2.0 * u, &label, 1.05 * u, rgba(0.12, 0.12, 0.14, 0.95));
+            let ench = items::enchant_summary(st.ench);
+            if !ench.is_empty() {
+                self.hud.text(px0 + pad + slot + 12.0 * u, sy + 22.0 * u, &ench, 0.95 * u, rgba(0.34, 0.18, 0.48, 0.95));
+            }
+        } else {
+            self.hud.text(px0 + pad + slot + 12.0 * u, sy + 14.0 * u, "PLACE A WEAPON, TOOL OR ARMOR", 1.0 * u, rgba(0.30, 0.30, 0.34, 0.85));
+        }
+        let mut y = sy + slot + 10.0 * u;
+        let rw = pw - pad * 2.0;
+        let (mx, my) = self.cursor_pos;
+        for k in 0..items::ENCHANT_COUNT {
+            let kind = k as u8;
+            let valid = some.map_or(false, |st| items::enchant_valid(st.id, kind));
+            let lvl = some.map_or(0, |st| items::ench_level(&st, kind));
+            let maxed = lvl >= items::ENCHANT_MAX;
+            let next = lvl + 1;
+            let cost = items::enchant_cost(next);
+            let can = valid && !maxed && shards >= cost;
+            let x = px0 + pad;
+            let hovered = mx >= x && mx <= x + rw && my >= y && my <= y + row_h;
+            let fill = if hovered && can {
+                rgba(0.30, 0.50, 0.24, 0.32)
+            } else if valid && !maxed {
+                rgba(0.0, 0.0, 0.0, 0.16)
+            } else {
+                rgba(0.25, 0.25, 0.25, 0.14)
+            };
+            self.hud.rect(x, y, rw, row_h, fill);
+            self.hud.frame(x, y, rw, row_h, 1.0 * u, if hovered && can { rgba(0.2, 0.4, 0.15, 0.9) } else { rgba(0.0, 0.0, 0.0, 0.3) });
+            let name_col = if valid { rgba(0.12, 0.12, 0.16, 1.0) } else { rgba(0.42, 0.42, 0.46, 0.8) };
+            self.hud.text(x + 10.0 * u, y + 7.0 * u, items::ENCHANT_NAMES[k], 1.15 * u, name_col);
+            let pip = if lvl == 0 { "-".to_string() } else { items::roman(lvl).to_string() };
+            self.hud.text(x + 190.0 * u, y + 7.0 * u, &pip, 1.1 * u, if valid { rgba(0.34, 0.18, 0.48, 0.95) } else { rgba(0.45, 0.45, 0.48, 0.7) });
+            let status = if !valid {
+                "UNSUPPORTED".to_string()
+            } else if maxed {
+                "MAX LEVEL".to_string()
+            } else {
+                format!("{} >> {}   {} SHARDS", items::roman(lvl), items::roman(next), cost)
+            };
+            let scol = if can {
+                rgba(0.14, 0.42, 0.12, 0.95)
+            } else if valid && !maxed {
+                rgba(0.58, 0.16, 0.12, 0.9)
+            } else {
+                rgba(0.40, 0.40, 0.44, 0.8)
+            };
+            self.hud.text(x + 240.0 * u, y + 7.0 * u, &status, 1.0 * u, scol);
+            if valid && !maxed {
+                self.ui_slots.push((x, y, rw, row_h, UiSlot::AnvilEnchant(kind)));
+            }
+            y += row_h + row_gap;
+        }
+        let hint = "LMB: ENCHANT / TAKE ITEM   -   RMB: PLACE ONE   -   E / ESC: CLOSE";
+        self.hud.text_centered(w * 0.5, y + 10.0 * u, hint, 1.1 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
     fn click_caravan_offer(&mut self, idx: usize) {
@@ -7283,6 +7438,7 @@ impl Renderer {
                 InvUi::Trade(key) => self.build_trade_ui(w, h, u, key),
                 InvUi::Backpack => self.build_backpack_ui(w, h, u),
                 InvUi::Caravan => self.build_caravan_ui(w, h, u),
+                InvUi::Anvil => self.build_anvil_ui(w, h, u),
                 InvUi::None => {}
             }
             // the stack currently held at the cursor
@@ -7749,9 +7905,9 @@ fn slot_interact(held: &mut Option<ItemStack>, slot: &mut Option<ItemStack>, rig
         }
         (Some(h), None) => {
             if right {
-                *slot = Some(ItemStack { id: h.id, count: 1, dur: h.dur });
+                *slot = Some(ItemStack { id: h.id, count: 1, dur: h.dur, ench: h.ench });
                 let rest = h.count - 1;
-                *held = if rest == 0 { None } else { Some(ItemStack { id: h.id, count: rest, dur: h.dur }) };
+                *held = if rest == 0 { None } else { Some(ItemStack { id: h.id, count: rest, dur: h.dur, ench: h.ench }) };
             } else {
                 *slot = Some(h);
                 *held = None;
@@ -7759,7 +7915,7 @@ fn slot_interact(held: &mut Option<ItemStack>, slot: &mut Option<ItemStack>, rig
         }
         (Some(mut h), Some(mut cur)) => {
             let max = items::item_props(h.id).max_stack;
-            if h.id == cur.id && h.dur == cur.dur && max > 1 {
+            if h.id == cur.id && h.dur == cur.dur && h.ench == cur.ench && max > 1 {
                 let put = max.saturating_sub(cur.count).min(h.count);
                 cur.count += put;
                 h.count -= put;
@@ -7775,7 +7931,7 @@ fn slot_interact(held: &mut Option<ItemStack>, slot: &mut Option<ItemStack>, rig
 
 /// Stations (chests, furnaces, crafting tables) only stand on the solid top face of a block.
 fn placement_supported(block: u8, hit_id: u8, hit_normal: IVec3) -> bool {
-    if !matches!(block, CHEST | BARREL | FURNACE | CRAFTING_TABLE) {
+    if !matches!(block, CHEST | BARREL | FURNACE | CRAFTING_TABLE | ANVIL) {
         return true;
     }
     let support = def(hit_id);

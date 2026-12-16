@@ -116,7 +116,7 @@ fn family_of(id: u8) -> Family {
         GLASS | END_PORTAL => Family::Glass,
         ICE => Family::Ice,
         WOOL_WHITE..=WOOL_BLACK => Family::Wool,
-        GOLD_BLOCK => Family::Metal,
+        GOLD_BLOCK | ANVIL => Family::Metal,
         OBSIDIAN => Family::Obsidian,
         BRICKS => Family::Brick,
         TERRA_WHITE..=TERRA_BROWN => Family::Terracotta,

@@ -110,6 +110,18 @@ pub const ITEM_VENOM_BLADE: u16 = 345;
 pub const CRYSTAL_BLADE_DUR: u16 = 900;
 pub const FROST_CLEAVER_DUR: u16 = 950;
 pub const VENOM_BLADE_DUR: u16 = 420;
+pub const ITEM_AMETHYST_SHARD: u16 = 346;
+
+// ---- enchantments ----
+pub const ENCH_SHARPNESS: u8 = 0;
+pub const ENCH_PROTECTION: u8 = 1;
+pub const ENCH_EFFICIENCY: u8 = 2;
+pub const ENCH_UNBREAKING: u8 = 3;
+pub const ENCH_LOOTING: u8 = 4;
+pub const ENCH_FIRE_ASPECT: u8 = 5;
+pub const ENCHANT_COUNT: usize = 6;
+pub const ENCHANT_MAX: u8 = 3;
+pub const ENCHANT_NAMES: [&str; 6] = ["SHARPNESS", "PROTECTION", "EFFICIENCY", "UNBREAKING", "LOOTING", "FIRE ASPECT"];
 pub const STEEL_SWORD_DUR: u16 = 500;
 pub const GEM_SWORD_DUR: u16 = 750;
 pub const HALBERD_DUR: u16 = 450;
@@ -245,6 +257,93 @@ pub struct ItemStack {
     pub count: u8,
     /// remaining uses for tools (0 for everything else)
     pub dur: u16,
+    /// packed enchantment levels: 2 bits per enchantment (see ENCH_* constants)
+    pub ench: u16,
+}
+
+pub fn ench_level(st: &ItemStack, kind: u8) -> u8 {
+    ((st.ench >> (kind as u16 * 2)) & 3) as u8
+}
+
+pub fn set_ench_level(st: &mut ItemStack, kind: u8, level: u8) {
+    let shift = kind as u16 * 2;
+    st.ench = (st.ench & !(3u16 << shift)) | ((level.min(3) as u16) << shift);
+}
+
+pub fn roman(n: u8) -> &'static str {
+    match n {
+        1 => "I",
+        2 => "II",
+        3 => "III",
+        _ => "",
+    }
+}
+
+pub fn enchant_summary(ench: u16) -> String {
+    let mut parts = Vec::new();
+    for k in 0..ENCHANT_COUNT {
+        let lvl = ((ench >> (k as u16 * 2)) & 3) as u8;
+        if lvl > 0 {
+            parts.push(format!("{} {}", ENCHANT_NAMES[k], roman(lvl)));
+        }
+    }
+    parts.join(", ")
+}
+
+pub fn enchant_cost(next_level: u8) -> u32 {
+    next_level as u32 * 3
+}
+
+pub fn enchant_valid(id: u16, kind: u8) -> bool {
+    let tool = tool_info(id);
+    let mod_weapon = crate::mods::mod_item_damage(id).unwrap_or(0.0) > 0.0;
+    let is_melee = matches!(tool, Some((ToolKind::Sword, _)))
+        || matches!(
+            id,
+            ITEM_SPEAR
+                | ITEM_HAMMER
+                | ITEM_DAGGER
+                | ITEM_BATTLEAXE
+                | ITEM_GOLEM_HAMMER
+                | ITEM_STEEL_SWORD
+                | ITEM_GEM_SWORD
+                | ITEM_HALBERD
+                | ITEM_RAPIER
+                | ITEM_STAFF
+                | ITEM_SPIKED_CLUB
+                | ITEM_METEOR_BLADE
+                | ITEM_CRYSTAL_BLADE
+                | ITEM_FROST_CLEAVER
+                | ITEM_VENOM_BLADE
+        )
+        || mod_weapon;
+    let is_dig = matches!(tool, Some((ToolKind::Pickaxe | ToolKind::Axe | ToolKind::Shovel, _)));
+    let is_armor = armor_info(id).is_some();
+    let is_durable = tool.is_some()
+        || is_armor
+        || matches!(id, ITEM_BOW | ITEM_SHIELD | ITEM_TOWER_SHIELD)
+        || is_melee
+        || crate::mods::mod_item_durability(id).unwrap_or(0) > 0;
+    match kind {
+        ENCH_SHARPNESS | ENCH_LOOTING | ENCH_FIRE_ASPECT => is_melee,
+        ENCH_EFFICIENCY => is_dig,
+        ENCH_PROTECTION => is_armor,
+        ENCH_UNBREAKING => is_durable,
+        _ => false,
+    }
+}
+
+/// True when a use consumes one durability point (Unbreaking skips wear as a pseudo-random chance).
+pub fn wears_down(st: &ItemStack) -> bool {
+    let lvl = ench_level(st, ENCH_UNBREAKING);
+    if lvl == 0 {
+        return true;
+    }
+    let h = (st.dur as u32)
+        .wrapping_mul(2654435761)
+        ^ (st.id as u32).wrapping_mul(40503)
+        ^ (st.ench as u32).wrapping_mul(97);
+    (h % 100) >= lvl as u32 * 25
 }
 
 impl ItemStack {
@@ -285,7 +384,7 @@ impl ItemStack {
         } else {
             0
         };
-        Self { id, count, dur }
+        Self { id, count, dur, ench: 0 }
     }
     pub fn block(b: u8) -> Self {
         Self::new(b as u16, 1)
@@ -463,6 +562,7 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_CRYSTAL_BLADE => ItemProps { name: "CRYSTAL BLADE", tile: t::OBSIDIAN_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
         ITEM_FROST_CLEAVER => ItemProps { name: "FROST CLEAVER", tile: t::HAMMER, max_stack: 1, tool: None, food: None },
         ITEM_VENOM_BLADE => ItemProps { name: "VENOM BLADE", tile: t::COPPER_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_AMETHYST_SHARD => ItemProps { name: "AMETHYST SHARD", tile: t::AMETHYST_BLOCK, max_stack: 64, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -517,21 +617,22 @@ pub fn break_time(block: u8, held: Option<ItemStack>) -> Option<f32> {
     let base = hardness * 0.8;
     let (kind, min_tier) = block_mining(block);
     let tool = held.and_then(|s| tool_info(s.id));
+    let eff = 1.0 + 0.3 * held.map_or(0, |s| ench_level(&s, ENCH_EFFICIENCY)) as f32;
     match kind {
         Some(ToolKind::Pickaxe) => match min_tier {
             Some(req) => match tool {
-                Some((ToolKind::Pickaxe, t)) if tier_rank(t) >= tier_rank(req) => Some(base / TIER_SPEED[t as usize]),
+                Some((ToolKind::Pickaxe, t)) if tier_rank(t) >= tier_rank(req) => Some(base / (TIER_SPEED[t as usize] * eff)),
                 _ => None,
             },
             None => match tool {
-                Some((ToolKind::Pickaxe, t)) => Some(base / TIER_SPEED[t as usize]),
+                Some((ToolKind::Pickaxe, t)) => Some(base / (TIER_SPEED[t as usize] * eff)),
                 _ => Some(base * 1.25),
             },
         },
         Some(k) => {
             if let Some((tk, t)) = tool {
                 if tk == k {
-                    return Some(base / TIER_SPEED[t as usize]);
+                    return Some(base / (TIER_SPEED[t as usize] * eff));
                 }
             }
             Some(base)
@@ -541,6 +642,11 @@ pub fn break_time(block: u8, held: Option<ItemStack>) -> Option<f32> {
 }
 
 pub fn attack_damage(held: Option<ItemStack>) -> f32 {
+    let sharp = held.map_or(0.0, |s| ench_level(&s, ENCH_SHARPNESS) as f32 * 1.5);
+    base_attack_damage(held) + sharp
+}
+
+fn base_attack_damage(held: Option<ItemStack>) -> f32 {
     if let Some(d) = held.and_then(|s| crate::mods::mod_item_damage(s.id)) {
         if d > 0.0 { return d; }
     }
@@ -844,13 +950,13 @@ impl Inventory {
                 }
                 if slot.is_none() {
                     let put = left.min(max);
-                    *slot = Some(ItemStack { id: stack.id, count: put, dur: stack.dur });
+                    *slot = Some(ItemStack { id: stack.id, count: put, dur: stack.dur, ench: stack.ench });
                     left -= put;
                 }
             }
         }
         if left > 0 {
-            Some(ItemStack { id: stack.id, count: left, dur: stack.dur })
+            Some(ItemStack { id: stack.id, count: left, dur: stack.dur, ench: stack.ench })
         } else {
             None
         }
@@ -868,7 +974,7 @@ impl Inventory {
     /// Compact and sort the 36 inventory slots by item id (armor untouched).
     pub fn sort_slots(&mut self) {
         let mut stacks: Vec<ItemStack> = self.slots.iter().flatten().copied().collect();
-        stacks.sort_by_key(|s| (s.id, s.dur));
+        stacks.sort_by_key(|s| (s.id, s.dur, s.ench));
         // merge same-type stacks up to max_stack
         let mut merged: Vec<ItemStack> = Vec::new();
         for mut st in stacks {
@@ -893,7 +999,7 @@ impl Inventory {
             let mut left = st.count;
             while left > 0 && i < INV_SIZE {
                 let put = left.min(max);
-                self.slots[i] = Some(ItemStack { id: st.id, count: put, dur: st.dur });
+                self.slots[i] = Some(ItemStack { id: st.id, count: put, dur: st.dur, ench: st.ench });
                 left -= put;
                 i += 1;
             }
@@ -948,7 +1054,7 @@ pub fn read_stack(r: &mut Cursor) -> Option<Option<ItemStack>> {
     if id == 0 || count == 0 {
         Some(None)
     } else {
-        Some(Some(ItemStack { id, count, dur }))
+        Some(Some(ItemStack { id, count, dur, ench: 0 }))
     }
 }
 
@@ -1282,6 +1388,16 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(ITEM_METEOR_BLADE, 1),
             pattern: &["SS", "ST"],
             key: key(vec![('S', Item(ITEM_METEOR_SHARD)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_AMETHYST_SHARD, 4),
+            pattern: &["A"],
+            key: key(vec![('A', Item(AMETHYST_BLOCK as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ANVIL as u16, 1),
+            pattern: &["III", " P ", "PPP"],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('P', Item(OAK_PLANKS as u16))]),
         });
         // boss & mob batch recipes
         v.push(Recipe {
