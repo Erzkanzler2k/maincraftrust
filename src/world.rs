@@ -321,6 +321,28 @@ impl World {
         false
     }
 
+    /// River corridor influence 0..1: 1 in the deepest part of the channel, 0 away from rivers.
+    /// Uses the same domain warp as column_info so channel edges match terrain shaping.
+    pub fn river_strength(&self, x: i32, z: i32) -> f32 {
+        let s = self.seed;
+        let fx = x as f32;
+        let fz = z as f32;
+        let wfx = fx + perlin2(fx * 0.013, fz * 0.013, s.wrapping_add(555)) * 28.0
+            + perlin2(fx * 0.047, fz * 0.047, s.wrapping_add(556)) * 7.0;
+        let wfz = fz + perlin2(fx * 0.013, fz * 0.013, s.wrapping_add(557)) * 28.0
+            + perlin2(fx * 0.047, fz * 0.047, s.wrapping_add(558)) * 7.0;
+        let n = fbm2(wfx * 0.0021, wfz * 0.0021, 2, s.wrapping_add(4101))
+            + perlin2(fx * 0.011, fz * 0.011, s.wrapping_add(4102)) * 0.012;
+        let w = 0.030f32;
+        let d = n.abs();
+        if d >= w {
+            0.0
+        } else {
+            let t = 1.0 - d / w;
+            t * t * (3.0 - 2.0 * t)
+        }
+    }
+
     pub fn column_info(&self, x: i32, z: i32) -> ColumnInfo {
         let s = self.seed;
         let fx = x as f32;
@@ -386,6 +408,28 @@ impl World {
             hf = raw + 1.5;
         } else if biome == Biome::BambooJungle {
             hf = raw + 0.5;
+        }
+        // rivers: winding channels carved below sea level through low and mid land
+        if !matches!(biome, Biome::Ocean | Biome::Beach | Biome::Badlands) && cont > -0.15 && raw < 82.0 {
+            let rs = self.river_strength(x, z);
+            if rs > 0.0 {
+                let bed = SEA_LEVEL as f32 - 3.2 - perlin2(fx * 0.02, fz * 0.02, s.wrapping_add(4110)) * 1.2;
+                if bed < hf {
+                    hf += (bed - hf) * rs.min(1.0);
+                }
+            }
+            // lakes: shallow basins in lowlands
+            if raw < 74.0 {
+                let lk = perlin2(wfx * 0.0042, wfz * 0.0042, s.wrapping_add(4201))
+                    + perlin2(fx * 0.017, fz * 0.017, s.wrapping_add(4202)) * 0.22;
+                let lake = smoothstep(0.46, 0.66, lk);
+                if lake > 0.0 {
+                    let bed = SEA_LEVEL as f32 - 2.4 - perlin2(fx * 0.03, fz * 0.03, s.wrapping_add(4203)) * 0.8;
+                    if bed < hf {
+                        hf += (bed - hf) * lake * 0.9;
+                    }
+                }
+            }
         }
         let height = (hf.round() as i32).clamp(4, WORLD_HEIGHT as i32 - 6);
 
@@ -460,7 +504,7 @@ impl World {
                 let h = col.height.min(WORLD_HEIGHT as i32 - 1);
                 let snowy = matches!(col.biome, Biome::Snowy | Biome::Taiga);
 
-                let (top_id, sub_id) = match surf_biome {
+                let (mut top_id, mut sub_id) = match surf_biome {
                     Biome::Beach | Biome::Desert => (SAND, if surf_biome == Biome::Desert { SANDSTONE } else { SAND }),
                     Biome::Badlands => (RED_SAND, TERRA_RED),
                     Biome::Savanna => (SAVANNA_GRASS, DIRT),
@@ -475,6 +519,18 @@ impl World {
                     }
                     _ => (GRASS, DIRT),
                 };
+                // river and lake beds: gravel/sand floors under inland water
+                if col.height <= SEA_LEVEL && !matches!(surf_biome, Biome::Ocean | Biome::Beach | Biome::Swamp) {
+                    let hsel = hash3(wx, 0, wz, s.wrapping_add(4301)) % 4;
+                    top_id = if self.river_strength(wx, wz) > 0.35 {
+                        if hsel == 0 { SAND } else { GRAVEL }
+                    } else if hsel < 2 {
+                        SAND
+                    } else {
+                        GRAVEL
+                    };
+                    sub_id = GRAVEL;
+                }
 
                 for y in 0..=h {
                     let id = if y == 0 {
@@ -6481,6 +6537,71 @@ mod tests {
             }
         }
         assert!(stone > 10, "ruin masonry expected, got {}", stone);
+    }
+
+
+    #[test]
+    fn rivers_and_lakes_are_carved_inland() {
+        let mut river_col: Option<(i32, i32, i32)> = None;
+        let mut lake_col: Option<(i32, i32, i32)> = None;
+        let mut river_bad_biome = 0;
+        for seed in [42u32, 1, 777, 20261214, 31337] {
+            let w = World::new(seed);
+            for z in (-1600..=1600).step_by(8) {
+                for x in (-1600..=1600).step_by(8) {
+                    let c = w.column_info(x, z);
+                    if matches!(c.biome, Biome::Ocean | Biome::Beach) || c.height >= SEA_LEVEL {
+                        continue;
+                    }
+                    let rs = w.river_strength(x, z);
+                    if rs > 0.5 {
+                        if matches!(c.biome, Biome::Badlands | Biome::Mountains | Biome::Swamp) {
+                            river_bad_biome += 1;
+                        }
+                        if river_col.is_none() {
+                            river_col = Some((seed as i32, x, z));
+                        }
+                    } else if rs < 0.2 && lake_col.is_none() {
+                        lake_col = Some((seed as i32, x, z));
+                    }
+                    if river_col.is_some() && lake_col.is_some() {
+                        break;
+                    }
+                }
+                if river_col.is_some() && lake_col.is_some() {
+                    break;
+                }
+            }
+            if river_col.is_some() && lake_col.is_some() {
+                break;
+            }
+        }
+        let (seed, rx, rz) = river_col.expect("expected a river corridor below sea level inland");
+        let (lseed, lx, lz) = lake_col.expect("expected an inland lake basin");
+        assert_eq!(river_bad_biome, 0, "rivers must not carve through badlands/mountains/swamp");
+
+        // determinism of river strength and column info
+        let w = World::new(seed as u32);
+        assert_eq!(w.river_strength(rx, rz), w.river_strength(rx, rz));
+        let c1 = w.column_info(rx, rz);
+        assert_eq!(c1.height, w.column_info(rx, rz).height);
+
+        // generated river chunk: water at sea level with a solid gravel/sand bed below
+        let mut w = World::new(seed as u32);
+        w.ensure_chunk(rx >> 4, rz >> 4);
+        let col = w.column_info(rx, rz);
+        assert!(col.height < SEA_LEVEL, "river bed is below sea level: {}", col.height);
+        assert_eq!(w.get_block(rx, SEA_LEVEL, rz), WATER, "river is filled with water up to sea level");
+        let bed = w.get_block(rx, col.height, rz);
+        assert!(matches!(bed, SAND | GRAVEL | DIRT | GRASS | STONE | PODZOL), "river bed is solid, got {}", bed);
+        assert!(matches!(bed, SAND | GRAVEL), "river column picked as a river should have a gravel/sand bed, got {}", bed);
+
+        // lake chunk: also flooded at sea level
+        let mut lw = World::new(lseed as u32);
+        lw.ensure_chunk(lx >> 4, lz >> 4);
+        let lcol = lw.column_info(lx, lz);
+        assert!(lcol.height < SEA_LEVEL, "lake bed below sea level: {}", lcol.height);
+        assert_eq!(lw.get_block(lx, SEA_LEVEL, lz), WATER, "lake holds water at sea level");
     }
 
 }

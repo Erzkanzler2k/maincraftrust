@@ -1288,9 +1288,27 @@ mod tests {
     #[test]
     fn mob_lands_on_terrain_and_does_not_fall_through() {
         let mut world = flat_world();
-        let col = world.column_info(4, 4);
-        let gy = world.highest_solid(4, 4).unwrap_or(col.height);
-        let mut mobs = vec![Mob::new(MobKind::Pig, Vec3::new(4.5, gy as f32 + 3.0, 4.5))];
+        // pick a dry land column (rivers/lakes can flood arbitrary columns)
+        let mut spot = None;
+        'find: for z in (-48..=48).step_by(2) {
+            for x in (-48..=48).step_by(2) {
+                let c = world.column_info(x, z);
+                if c.height > crate::world::SEA_LEVEL + 3
+                    && !matches!(c.biome, crate::world::Biome::Ocean | crate::world::Biome::Beach)
+                {
+                    spot = Some((x, z, c.height));
+                    break 'find;
+                }
+            }
+        }
+        let (sx, sz, col_h) = spot.expect("no dry land column near spawn");
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                world.ensure_chunk((sx >> 4) + dx, (sz >> 4) + dz);
+            }
+        }
+        let gy = world.highest_solid(sx, sz).unwrap_or(col_h);
+        let mut mobs = vec![Mob::new(MobKind::Pig, Vec3::new(sx as f32 + 0.5, gy as f32 + 3.0, sz as f32 + 0.5))];
         let mut player = Player::new(Vec3::new(28.0, gy as f32 + 2.0, 28.0));
         let mut rng = Rng::new(7);
         let mut arrows = Vec::new();
