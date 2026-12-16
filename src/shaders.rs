@@ -103,15 +103,15 @@ fn sun_shadow(world: vec3<f32>, bias_world: f32) -> f32 {
     if (uv.x < 0.004 || uv.x > 0.996 || uv.y < 0.004 || uv.y > 0.996 || ndc.z > 0.999) {
         return 1.0;
     }
-    let texel = 1.0 / 2048.0;
+    let texel = 1.0 / 1024.0;
     let depth = ndc.z - 0.0012;
+    // 2x2 PCF with bilinear compare filtering: four taps give a soft edge at a quarter of the cost
     var lit = 0.0;
-    for (var dy = -1; dy <= 1; dy = dy + 1) {
-        for (var dx = -1; dx <= 1; dx = dx + 1) {
-            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(f32(dx), f32(dy)) * texel, depth);
-        }
-    }
-    lit = lit / 9.0;
+    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, depth);
+    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, depth);
+    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, depth);
+    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, depth);
+    lit = lit * 0.25;
     let fade = smoothstep(0.03, 0.18, g.sun_dir.y);
     return mix(1.0, lit, fade);
 }
@@ -466,15 +466,15 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     // bloom: gather bright pixels (sky, sun, highlights) in three rings around the fragment
     let texel = vec2<f32>(1.0 / max(g.screen.x, 1.0), 1.0 / max(g.screen.y, 1.0));
     var bloom = vec3<f32>(0.0);
-    for (var k = 0; k < 12; k = k + 1) {
-        let a = f32(k) * 0.523599 + 0.3;
-        let rad = 2.5 + f32(k % 3) * 3.5;
+    for (var k = 0; k < 6; k = k + 1) {
+        let a = f32(k) * 1.047198 + 0.3;
+        let rad = 3.2 + f32(k % 2) * 3.8;
         let o = vec2<f32>(cos(a), sin(a)) * rad * texel * 1.6;
         let s = textureSample(scene_tex, scene_sampler, uv + o).rgb;
         let lum = max(s.r, max(s.g, s.b));
         bloom += s * smoothstep(0.66, 1.02, lum);
     }
-    bloom /= 12.0;
+    bloom /= 6.0;
     col = min(col + bloom * 0.45, vec3<f32>(1.0));
     // unsharp mask for crisper pixels
     let blur = (textureSample(scene_tex, scene_sampler, uv + vec2<f32>(texel.x, 0.0)).rgb

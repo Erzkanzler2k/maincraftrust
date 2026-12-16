@@ -24,7 +24,7 @@ use crate::sound::{Sfx, VolumeChannel};
 use crate::world::{World, CHUNK_SIZE, DAY_LENGTH, SAVE_FILE};
 
 pub const RENDER_DISTANCE: i32 = 7;
-const MSAA: u32 = 4;
+const MSAA: u32 = 2;
 const LINE_CAP: usize = 8192;
 const HUD_CAP: usize = 60000;
 const MOB_V_CAP: usize = 24000;
@@ -63,6 +63,8 @@ struct GpuMesh {
 struct GpuChunk {
     opaque: Option<GpuMesh>,
     water: Option<GpuMesh>,
+    /// world-space AABB of all vertices in this chunk, for frustum culling
+    bounds: Option<([f32; 3], [f32; 3])>,
 }
 
 struct Particle {
@@ -287,6 +289,14 @@ pub struct Renderer {
     near_water: bool,
     pause_sliders: Vec<(f32, f32, f32, f32, VolumeChannel)>,
     sound_drag: Option<VolumeChannel>,
+    render_dist: i32,
+    prof_tex: f32,
+    prof_enc: f32,
+    prof_sub: f32,
+    prof_pres: f32,
+    prof_n: u32,
+    prof_draws: u32,
+    prof_indices: u32,
 }
 
 impl Renderer {
@@ -366,7 +376,8 @@ impl Renderer {
         config.height = height.min(max_dim);
         surface.configure(&device, &config);
 
-        let sample_count = if MSAA > 1 { MSAA } else { 1 };
+        let msaa_req = std::env::var("MCR_MSAA").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(MSAA).clamp(1, 4);
+        let sample_count = if msaa_req > 1 { msaa_req } else { 1 };
         let (depth_view, scene_msaa_view, scene_resolve_view) = create_targets(&device, &config, sample_count);
 
         // scene texture layout (post-processing input)
@@ -441,10 +452,10 @@ impl Renderer {
             ..Default::default()
         });
 
-        // ---- sun shadow map (2048x2048 depth, compared in the terrain shader with 3x3 PCF) ----
+        // ---- sun shadow map (1024x1024 depth, compared in the terrain shader with 2x2 PCF) ----
         let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow_map"),
-            size: wgpu::Extent3d { width: 2048, height: 2048, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: 1024, height: 1024, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -925,6 +936,14 @@ impl Renderer {
             near_water: false,
             pause_sliders: Vec::new(),
             sound_drag: None,
+            render_dist: std::env::var("MCR_RD").ok().and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(2, 12)).unwrap_or(RENDER_DISTANCE),
+            prof_tex: 0.0,
+            prof_enc: 0.0,
+            prof_sub: 0.0,
+            prof_pres: 0.0,
+            prof_n: 0,
+            prof_draws: 0,
+            prof_indices: 0,
         };
         // make sure the area around the player has terrain immediately
         let pcx = renderer.player.pos.x.div_euclid(16.0) as i32;
@@ -1818,7 +1837,7 @@ impl Renderer {
     fn chunk_progress(&self) -> (usize, usize, usize) {
         let pcx = self.player.pos.x.div_euclid(16.0) as i32;
         let pcz = self.player.pos.z.div_euclid(16.0) as i32;
-        let r = RENDER_DISTANCE;
+        let r = self.render_dist;
         let (mut target, mut loaded, mut meshed) = (0usize, 0usize, 0usize);
         for dz in -r..=r {
             for dx in -r..=r {
@@ -2513,6 +2532,16 @@ impl Renderer {
                     self.smoke_sim_dev_sum / n,
                     self.smoke_sim_dev_max
                 );
+                let pn = self.prof_n.max(1) as f32;
+                log::info!(
+                    "PROF acquire={:.2}ms encode={:.2}ms submit={:.2}ms present={:.2}ms draws/frame={} indices/frame={}",
+                    self.prof_tex / pn,
+                    self.prof_enc / pn,
+                    self.prof_sub / pn,
+                    self.prof_pres / pn,
+                    self.prof_draws / self.prof_n.max(1),
+                    self.prof_indices / self.prof_n.max(1)
+                );
                 std::process::exit(0);
             }
         }
@@ -3105,7 +3134,7 @@ impl Renderer {
     fn update_chunks(&mut self) {
         let pcx = self.player.pos.x.div_euclid(CHUNK_SIZE as f32) as i32;
         let pcz = self.player.pos.z.div_euclid(CHUNK_SIZE as f32) as i32;
-        let r = RENDER_DISTANCE;
+        let r = self.render_dist;
         let keep = r + 2;
         if self.world.chunks.len() > 64 {
             self.world.chunks.retain(|&(cx, cz), _| (cx - pcx).abs() <= keep && (cz - pcz).abs() <= keep);
@@ -3219,7 +3248,23 @@ impl Renderer {
     }
 
     fn upload_mesh(&mut self, cx: i32, cz: i32, data: MeshData) {
+        let mut bounds: Option<([f32; 3], [f32; 3])> = None;
+        let mut grow = |p: [f32; 3]| {
+            match &mut bounds {
+                None => bounds = Some((p, p)),
+                Some((mn, mx)) => {
+                    for i in 0..3 {
+                        mn[i] = mn[i].min(p[i]);
+                        mx[i] = mx[i].max(p[i]);
+                    }
+                }
+            }
+        };
+        for v in data.opaque_v.iter().chain(data.water_v.iter()) {
+            grow(v.pos);
+        }
         let entry = self.gpu_chunks.entry((cx, cz)).or_default();
+        entry.bounds = bounds;
         entry.opaque = if data.opaque_i.is_empty() {
             None
         } else {
@@ -3272,6 +3317,7 @@ impl Renderer {
             }
             Err(_) => return,
         };
+        let t_tex = wait_start.elapsed().as_secs_f32();
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
@@ -3317,8 +3363,8 @@ impl Renderer {
             }
         };
         let mut fog_color = fog_color_for(&sun_dir, daylight);
-        let mut fog_start = (RENDER_DISTANCE as f32 * 16.0) * 0.62;
-        let mut fog_end = (RENDER_DISTANCE as f32 * 16.0) as f32 - 2.0;
+        let mut fog_start = (self.render_dist as f32 * 16.0) * 0.62;
+        let mut fog_end = (self.render_dist as f32 * 16.0) as f32 - 2.0;
         let underwater = !cinematic && self.player.head_in_water;
         if underwater {
             fog_color = [0.06, 0.20, 0.42];
@@ -3435,6 +3481,17 @@ impl Renderer {
             self.queue.write_buffer(&self.mob_ib, 0, bytemuck::cast_slice(&self.mob_i[..mob_i_n]));
         }
 
+        // ---- frustum planes for chunk culling (main camera and sun shadow ortho box) ----
+        let main_planes = frustum_planes(view_proj);
+        let sun_up = sun_dir.y > 0.03;
+        let shadow_planes = frustum_planes(shadow_vp);
+        let visible = |bounds: Option<([f32; 3], [f32; 3])>, planes: &[[f32; 4]; 6]| -> bool {
+            match bounds {
+                Some((mn, mx)) => aabb_in_frustum(planes, mn, mx),
+                None => true,
+            }
+        };
+
         // ---- render pass ----
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         // sun shadow map pass: solid cubes of chunks + mobs/item cubes (depth only)
@@ -3450,12 +3507,12 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if sun_dir.y > 0.03 {
+            if sun_up {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_bind_group, &[]);
                 for g in self.gpu_chunks.values() {
                     if let Some(m) = &g.opaque {
-                        if m.shadow_count > 0 {
+                        if m.shadow_count > 0 && visible(g.bounds, &shadow_planes) {
                             pass.set_vertex_buffer(0, m.vb.slice(..));
                             pass.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
                             pass.draw_indexed(0..m.shadow_count, 0, 0..1);
@@ -3499,13 +3556,15 @@ impl Renderer {
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
 
-            // opaque terrain
+            // opaque terrain (frustum-culled)
             pass.set_pipeline(&self.terrain_opaque);
             for g in self.gpu_chunks.values() {
                 if let Some(m) = &g.opaque {
-                    pass.set_vertex_buffer(0, m.vb.slice(..));
-                    pass.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..m.count, 0, 0..1);
+                    if visible(g.bounds, &main_planes) {
+                        pass.set_vertex_buffer(0, m.vb.slice(..));
+                        pass.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.count, 0, 0..1);
+                    }
                 }
             }
 
@@ -3523,13 +3582,15 @@ impl Renderer {
                 pass.draw(0..line_verts as u32, 0..1);
             }
 
-            // water
+            // water (frustum-culled)
             pass.set_pipeline(&self.terrain_water);
             for g in self.gpu_chunks.values() {
                 if let Some(m) = &g.water {
-                    pass.set_vertex_buffer(0, m.vb.slice(..));
-                    pass.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..m.count, 0, 0..1);
+                    if visible(g.bounds, &main_planes) {
+                        pass.set_vertex_buffer(0, m.vb.slice(..));
+                        pass.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.count, 0, 0..1);
+                    }
                 }
             }
 
@@ -3623,9 +3684,28 @@ impl Renderer {
             pass.set_bind_group(1, &self.scene_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
+        let t_enc = wait_start.elapsed().as_secs_f32();
         self.queue.submit(Some(encoder.finish()));
+        let t_sub = wait_start.elapsed().as_secs_f32();
         frame.present();
-        self.last_wait_ms = wait_start.elapsed().as_secs_f32() * 1000.0;
+        let t_end = wait_start.elapsed().as_secs_f32();
+        self.last_wait_ms = t_end * 1000.0;
+        if self.smoke_remaining.is_some() {
+            self.prof_tex += t_tex * 1000.0;
+            self.prof_enc += (t_enc - t_tex) * 1000.0;
+            self.prof_sub += (t_sub - t_enc) * 1000.0;
+            self.prof_pres += (t_end - t_sub) * 1000.0;
+            self.prof_n += 1;
+            let mut draws = 0u32;
+            let mut indices = 0u32;
+            for for_prof_dont_use in std::iter::empty::<()>() { let _ = for_prof_dont_use; }
+            for g in self.gpu_chunks.values() {
+                if let Some(m) = &g.opaque { draws += 1; indices += m.count; }
+                if let Some(m) = &g.water { draws += 1; indices += m.count; }
+            }
+            self.prof_draws += draws;
+            self.prof_indices += indices;
+        }
     }
 
     fn ui_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, action: UiAction, u: f32, primary: bool) {
@@ -4752,6 +4832,36 @@ mod tests {
         slot_interact(&mut h2, &mut s2, false);
         assert!(h2.is_none() && s2.is_none());
     }
+}
+
+/// Six view-frustum planes (already oriented so that a point is inside when dot >= 0).
+/// Works for both perspective and orthographic matrices; wgpu clip space has z in 0..1.
+fn frustum_planes(m: Mat4) -> [[f32; 4]; 6] {
+    let r0 = m.row(0);
+    let r1 = m.row(1);
+    let r2 = m.row(2);
+    let r3 = m.row(3);
+    [
+        (r3 + r0).to_array(),
+        (r3 - r0).to_array(),
+        (r3 + r1).to_array(),
+        (r3 - r1).to_array(),
+        r2.to_array(),
+        (r3 - r2).to_array(),
+    ]
+}
+
+/// AABB vs frustum test using the positive vertex per plane.
+fn aabb_in_frustum(planes: &[[f32; 4]; 6], mn: [f32; 3], mx: [f32; 3]) -> bool {
+    for p in planes {
+        let x = if p[0] >= 0.0 { mx[0] } else { mn[0] };
+        let y = if p[1] >= 0.0 { mx[1] } else { mn[1] };
+        let z = if p[2] >= 0.0 { mx[2] } else { mn[2] };
+        if p[0] * x + p[1] * y + p[2] * z + p[3] < 0.0 {
+            return false;
+        }
+    }
+    true
 }
 
 fn fog_color_for(sun: &Vec3, day: f32) -> [f32; 3] {
