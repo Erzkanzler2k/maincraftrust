@@ -290,6 +290,39 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
+## Графический апгрейд
+
+**Постобработка и свет**
+- **Настоящий bloom**: цепочка в половину разрешения (bright-pass → 9-tap гауссово размытие H/V ×2)
+  с композитным наложением в финальном post-шейдере — светятся солнце, лава, факелы,
+  glowstone, морские фонари, кристаллы, портал Энда и блики воды. Включается на пресетах
+  от Low (preset ≥ 2), на Potato/Ultra Low остаётся дешёвый вариант.
+- **Объёмные лучи солнца (god rays)**: экранный марш к позиции солнца на экране (12 сэмплов)
+  с тёплым ореолом — особенно заметно на рассвете/закате.
+- **Подводные каустики**: анимированные световые пятна + существующая рефракция и синий тон.
+- **Раздельное тонирование**: холодные тени / тёплые света после ACES-тонмаппинга.
+- **Кристаллы и лёд**: спекулярные блики по реальной нормали грани (из производных мировой
+  позиции), френель, мерцающие искры аметиста/гейод-оболочки, мокрый блеск верхних граней
+  под дождём.
+- **Ночное освещение**: холодный синеватый оттенок небесного света; эмиссивные тайлы
+  (лава, glowstone, фонари, портал, факел, glow-гриб) светятся сами с лёгкой пульсацией.
+
+**Небо и атмосфера**
+- **Полярное сияние** (aurora) ночью на пресетах с fancy FX — зелёно-фиолетовые ленты.
+- **Два слоя облаков**: объёмные кучевые с подсветкой со стороны солна и серебристой каймой
+  у светила + высокий тонкий перистый слой, движущийся быстрее.
+- **Своё небо Энда**: фиолетовый космос с туманностью и холодными звёздами (раньше Энд
+  делил красную дымку с Незером); Незер сохранил кровавую дымку.
+- **Дождь**: круги-рябь на поверхности воды.
+
+**Живое окружение**
+- **Фоновые частицы по биомам/измерениям**: лепестки вишни (Cherry Grove), осенние листья,
+  снежные искры (Snowy/Taiga/Glacier), светлячки ночью в Swamp/DarkForest, вересковые
+  мотыльки (Moor), споры (MushroomFields), кристальная пыль (CrystalFields), пыльца
+  (FlowerMeadow), пузыри под водой, угольки в Незере, фиолетовые частицы в Энде.
+- Частицы бывают с разной гравитацией (лёгкое падение листьев, подъём пузырей/угольков);
+  количество масштабируется настройкой PARTICLES.
+
 ## Зачарования и наковальня
 
 - **Anvil** — новый блок (id 137, замешивается в меш как тёмный блок с каменными боками и
@@ -1170,8 +1203,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade)
 ```
 
 ## Чего пока нет

@@ -75,6 +75,7 @@ struct Particle {
     life: f32,
     max_life: f32,
     color: [f32; 4],
+    gravity: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -217,7 +218,17 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     scene_layout: wgpu::BindGroupLayout,
     scene_bind_group: wgpu::BindGroup,
+    scene_plain_bg: wgpu::BindGroup,
     scene_sampler: wgpu::Sampler,
+    /// half-resolution bloom chain
+    bloom_layout: wgpu::BindGroupLayout,
+    bloom_bright_pipeline: wgpu::RenderPipeline,
+    bloom_h_pipeline: wgpu::RenderPipeline,
+    bloom_v_pipeline: wgpu::RenderPipeline,
+    bloom_a_view: wgpu::TextureView,
+    bloom_b_view: wgpu::TextureView,
+    bloom_a_bg: wgpu::BindGroup,
+    bloom_b_bg: wgpu::BindGroup,
     sky_pipeline: wgpu::RenderPipeline,
     terrain_opaque: wgpu::RenderPipeline,
     terrain_water: wgpu::RenderPipeline,
@@ -367,6 +378,7 @@ pub struct Renderer {
     aspect: f32,
 
     particles: Vec<Particle>,
+    ambient_timer: f32,
     tick: f32,
     fps_timer: f32,
     fps_frames: u32,
@@ -538,7 +550,7 @@ impl Renderer {
         log::info!("MSAA requested {}x, using {}x", msaa_req, sample_count);
         let (depth_view, scene_msaa_view, scene_resolve_view) = create_targets(&device, &config, sample_count);
 
-        // scene texture layout (post-processing input)
+        // scene texture layout (post-processing input: scene + bloom)
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene_layout"),
             entries: &[
@@ -554,6 +566,12 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
             ],
         });
         let scene_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -566,7 +584,28 @@ impl Renderer {
             mipmap_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let scene_bind_group = make_scene_bind_group(&device, &scene_layout, &scene_resolve_view, &scene_sampler);
+        let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bloom_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let (bloom_a_view, bloom_b_view) = create_bloom_targets(&device, &config);
+        let scene_bind_group = make_scene_bind_group(&device, &scene_layout, &scene_resolve_view, &bloom_a_view, &scene_sampler);
+        let scene_plain_bg = make_bloom_bind_group(&device, &bloom_layout, &scene_resolve_view, &scene_sampler);
+        let bloom_a_bg = make_bloom_bind_group(&device, &bloom_layout, &bloom_a_view, &scene_sampler);
+        let bloom_b_bg = make_bloom_bind_group(&device, &bloom_layout, &bloom_b_view, &scene_sampler);
 
         // ---- atlas texture (player skin tiles painted with the chosen colours) ----
         let skin_loaded = load_skin();
@@ -736,6 +775,10 @@ impl Renderer {
             label: Some("post"),
             source: wgpu::ShaderSource::Wgsl(shaders::POST_WGSL.into()),
         });
+        let bloom_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bloom"),
+            source: wgpu::ShaderSource::Wgsl(shaders::BLOOM_WGSL.into()),
+        });
 
         let vertex_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
@@ -824,6 +867,50 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
+        // bloom chain pipelines (bright extract + separable blur H/V)
+        let bloom_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("bloom_pipeline_layout"),
+            bind_group_layouts: &[&bloom_layout],
+            push_constant_ranges: &[],
+        });
+        let make_bloom_pipeline = |fs: &str, label: &str| -> wgpu::RenderPipeline {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&bloom_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &bloom_mod,
+                    entry_point: Some("vs_bloom"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
+                fragment: Some(wgpu::FragmentState {
+                    module: &bloom_mod,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let bloom_bright_pipeline = make_bloom_pipeline("fs_bright", "bloom_bright");
+        let bloom_h_pipeline = make_bloom_pipeline("fs_blur_h", "bloom_h");
+        let bloom_v_pipeline = make_bloom_pipeline("fs_blur_v", "bloom_v");
         // depth-only pipeline for the sun shadow map pass (no fragment shader, slope-scaled bias)
         let shadow_buffers = vec![vertex_layout.clone()];
         let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1002,6 +1089,15 @@ impl Renderer {
             shadow_globals_buf,
             shadow_bind_group,
             shadow_pipeline,
+            scene_plain_bg,
+            bloom_layout,
+            bloom_bright_pipeline,
+            bloom_h_pipeline,
+            bloom_v_pipeline,
+            bloom_a_view,
+            bloom_b_view,
+            bloom_a_bg,
+            bloom_b_bg,
             sample_count,
             line_buf,
             hud_buf,
@@ -1111,6 +1207,7 @@ impl Renderer {
             size: (width, height),
             aspect: width as f32 / height as f32,
             particles: Vec::new(),
+            ambient_timer: 0.0,
             tick: 0.0,
             fps_timer: 0.0,
             fps_frames: 0,
@@ -2588,7 +2685,13 @@ impl Renderer {
         self.depth_view = depth;
         self.scene_msaa_view = msaa;
         self.scene_resolve_view = resolve;
-        self.scene_bind_group = make_scene_bind_group(&self.device, &self.scene_layout, &self.scene_resolve_view, &self.scene_sampler);
+        let (bloom_a_view, bloom_b_view) = create_bloom_targets(&self.device, &self.config);
+        self.bloom_a_view = bloom_a_view;
+        self.bloom_b_view = bloom_b_view;
+        self.scene_bind_group = make_scene_bind_group(&self.device, &self.scene_layout, &self.scene_resolve_view, &self.bloom_a_view, &self.scene_sampler);
+        self.scene_plain_bg = make_bloom_bind_group(&self.device, &self.bloom_layout, &self.scene_resolve_view, &self.scene_sampler);
+        self.bloom_a_bg = make_bloom_bind_group(&self.device, &self.bloom_layout, &self.bloom_a_view, &self.scene_sampler);
+        self.bloom_b_bg = make_bloom_bind_group(&self.device, &self.bloom_layout, &self.bloom_b_view, &self.scene_sampler);
         self.model_depth_view = create_model_depth(&self.device, &self.config);
     }
 
@@ -3899,6 +4002,7 @@ impl Renderer {
                                     life,
                                     max_life: life,
                                     color: [0.55, 0.68, 0.95, 1.0],
+                                    gravity: 16.0,
                                 });
                             }
                             crate::world::Precip::Snow => {
@@ -3909,6 +4013,7 @@ impl Renderer {
                                     life,
                                     max_life: life,
                                     color: [0.95, 0.97, 1.0, 1.0],
+                                    gravity: 4.0,
                                 });
                             }
                             _ => {}
@@ -3970,6 +4075,7 @@ impl Renderer {
                 self.audio.play(Sfx::Pickup, None);
             }
             self.update_particles(dt);
+            self.spawn_ambient_particles(dt);
             self.save_timer += dt;
             if self.save_timer > 20.0 {
                 self.save_timer = 0.0;
@@ -4176,6 +4282,7 @@ impl Renderer {
                         } else {
                             [1.0, 0.9 * j, 0.55, 1.0]
                         },
+                        gravity: 4.0,
                     });
                 }
             }
@@ -5070,8 +5177,82 @@ impl Renderer {
                 life,
                 max_life: life,
                 color: [base[0] * jitter, base[1] * jitter, base[2] * jitter, 1.0],
+                gravity: 16.0,
             });
         }
+        if self.particles.len() > cap {
+            let excess = self.particles.len() - cap;
+            self.particles.drain(0..excess);
+        }
+    }
+
+    /// Atmospheric biome / dimension motes: cherry petals, autumn leaves, snow sparkles,
+    /// fireflies, spores, crystal motes, bubbles, nether embers and end motes.
+    fn spawn_ambient_particles(&mut self, dt: f32) {
+        let pct = self.audio.settings().graphics_particles() as usize;
+        if pct == 0 || self.loading.is_some() || self.in_menu {
+            self.ambient_timer = 0.0;
+            return;
+        }
+        self.ambient_timer -= dt;
+        if self.ambient_timer > 0.0 {
+            self.ambient_timer = self.ambient_timer.max(0.0);
+            return;
+        }
+        self.ambient_timer = 0.075 / (0.5 + pct as f32 / 100.0);
+        let p = self.player.pos;
+        let (col, gravity, drift, life_base) = if self.player.head_in_water {
+            ([0.72, 0.88, 1.0], -1.2f32, 0.25f32, 1.4f32)
+        } else if self.world.dimension == Dimension::Nether {
+            ([1.0, 0.52, 0.16], -0.3, 0.35, 1.3)
+        } else if self.world.dimension == Dimension::End {
+            ([0.78, 0.56, 1.0], 0.05, 0.35, 1.8)
+        } else {
+            use crate::world::Biome::*;
+            let colinfo = self.world.column_info(p.x.floor() as i32, p.z.floor() as i32);
+            let daylight = self.world.daylight();
+            match colinfo.biome {
+                CherryGrove => ([1.0, 0.72, 0.82], 1.6, 0.8, 3.2),
+                AutumnForest => ([0.86, 0.48, 0.16], 1.5, 0.8, 3.0),
+                Snowy | Taiga | Glacier => ([0.92, 0.97, 1.0], 0.7, 0.45, 2.4),
+                Swamp | DarkForest => {
+                    if daylight < 0.35 {
+                        ([0.78, 1.0, 0.36], 0.0, 0.35, 2.6)
+                    } else {
+                        ([1.0, 0.95, 0.72], 0.3, 0.3, 2.0)
+                    }
+                }
+                Moor => ([0.82, 0.95, 0.55], 0.25, 0.4, 2.4),
+                MushroomFields => ([0.88, 0.78, 1.0], 0.2, 0.35, 2.4),
+                CrystalFields => ([0.78, 0.56, 1.0], -0.25, 0.4, 2.2),
+                FlowerMeadow => ([1.0, 0.96, 0.7], 0.2, 0.45, 2.2),
+                _ => return,
+            }
+        };
+        let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+        let dist = 2.5 + self.mob_rng.f32() * 12.0;
+        let x = p.x + ang.cos() * dist;
+        let z = p.z + ang.sin() * dist;
+        let y = p.y + (self.mob_rng.f32() - 0.3) * 6.0;
+        let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        if !self.world.is_loaded(bx, bz) || self.world.get_block(bx, by, bz) != AIR {
+            return;
+        }
+        let life = life_base * (0.6 + self.mob_rng.f32() * 0.7);
+        let vy = if gravity < 0.0 { 0.35 } else { (self.mob_rng.f32() - 0.3) * 0.5 };
+        self.particles.push(Particle {
+            pos: Vec3::new(x, y, z),
+            vel: Vec3::new(
+                (self.mob_rng.f32() - 0.5) * 2.0 * drift,
+                vy,
+                (self.mob_rng.f32() - 0.5) * 2.0 * drift,
+            ),
+            life,
+            max_life: life,
+            color: [col[0], col[1], col[2], 1.0],
+            gravity,
+        });
+        let cap = (400 * pct / 100).max(20);
         if self.particles.len() > cap {
             let excess = self.particles.len() - cap;
             self.particles.drain(0..excess);
@@ -5081,7 +5262,7 @@ impl Renderer {
     fn update_particles(&mut self, dt: f32) {
         for p in self.particles.iter_mut() {
             p.life -= dt;
-            p.vel.y -= 16.0 * dt;
+            p.vel.y -= p.gravity * dt;
             let nx = p.pos.x + p.vel.x * dt;
             let ny = p.pos.y + p.vel.y * dt;
             let nz = p.pos.z + p.vel.z * dt;
@@ -5363,6 +5544,7 @@ impl Renderer {
             fog_end = 24.0;
         }
 
+        let fancy = self.audio.settings().preset >= 2;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
@@ -5370,7 +5552,7 @@ impl Renderer {
             sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
             fog_color: [fog_color[0], fog_color[1], fog_color[2], 1.0],
             params: [self.tick, fog_start, fog_end, daylight_sh],
-            screen: [w, h, if self.player.night_vision() { 1.0 } else { 0.0 }, 0.0],
+            screen: [w, h, if self.player.night_vision() { 1.0 } else { 0.0 }, if fancy { 1.0 } else { 0.0 }],
             fx: [
                 if underwater { 1.0 } else { 0.0 },
                 if cinematic { 0.0 } else { (self.player.damage_flash / 0.5).clamp(0.0, 1.0) },
@@ -5379,7 +5561,7 @@ impl Renderer {
             ],
             shadow_vp: shadow_vp.to_cols_array_2d(),
             dim: [
-                if dark_dim { 1.0 } else { 0.0 },
+                if nether { 1.0 } else if end { 2.0 } else { 0.0 },
                 precip,
                 flash,
                 if self.player.held().map_or(false, |s| s.id == items::ITEM_LANTERN) { 1.0 } else { 0.0 },
@@ -5665,6 +5847,31 @@ impl Renderer {
                 self.model_verts = verts;
                 self.model_indices = idx;
             }
+        }
+
+        // half-resolution bloom chain: bright extract + two separable blur iterations
+        if fancy {
+            let bloom_pass = |encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, bg: &wgpu::BindGroup, target: &wgpu::TextureView, label: &'static str| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.draw(0..3, 0..1);
+            };
+            bloom_pass(&mut encoder, &self.bloom_bright_pipeline, &self.scene_plain_bg, &self.bloom_a_view, "bloom_bright");
+            bloom_pass(&mut encoder, &self.bloom_h_pipeline, &self.bloom_a_bg, &self.bloom_b_view, "bloom_h1");
+            bloom_pass(&mut encoder, &self.bloom_v_pipeline, &self.bloom_b_bg, &self.bloom_a_view, "bloom_v1");
+            bloom_pass(&mut encoder, &self.bloom_h_pipeline, &self.bloom_a_bg, &self.bloom_b_view, "bloom_h2");
+            bloom_pass(&mut encoder, &self.bloom_v_pipeline, &self.bloom_b_bg, &self.bloom_a_view, "bloom_v2");
         }
 
         // post-processing pass to the swapchain (must run outside the main pass borrow)
@@ -7616,15 +7823,46 @@ fn create_model_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration
     tex.create_view(&Default::default())
 }
 
-fn make_scene_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene_view: &wgpu::TextureView, sampler: &wgpu::Sampler) -> wgpu::BindGroup {
+fn make_scene_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene_view: &wgpu::TextureView, bloom_view: &wgpu::TextureView, sampler: &wgpu::Sampler) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("scene_bg"),
         layout,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(scene_view) },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(bloom_view) },
         ],
     })
+}
+
+fn make_bloom_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, view: &wgpu::TextureView, sampler: &wgpu::Sampler) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("bloom_bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
+fn create_bloom_targets(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> (wgpu::TextureView, wgpu::TextureView) {
+    let bw = (config.width / 2).max(1);
+    let bh = (config.height / 2).max(1);
+    let make = |label: &str| -> wgpu::TextureView {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: bw, height: bh, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        tex.create_view(&Default::default())
+    };
+    (make("bloom_a"), make("bloom_b"))
 }
 
 /// Append small rotating cubes for dropped item entities to the shared dynamic mesh buffers.
