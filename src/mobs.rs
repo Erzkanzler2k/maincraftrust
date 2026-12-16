@@ -19,6 +19,8 @@ pub enum MobKind {
     Spider,
     Creeper,
     Bat,
+    Piglin,
+    WitherSkeleton,
 }
 
 impl MobKind {
@@ -32,6 +34,8 @@ impl MobKind {
             MobKind::Spider => 5,
             MobKind::Creeper => 6,
             MobKind::Bat => 7,
+            MobKind::Piglin => 8,
+            MobKind::WitherSkeleton => 9,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -44,11 +48,13 @@ impl MobKind {
             5 => Some(MobKind::Spider),
             6 => Some(MobKind::Creeper),
             7 => Some(MobKind::Bat),
+            8 => Some(MobKind::Piglin),
+            9 => Some(MobKind::WitherSkeleton),
             _ => None,
         }
     }
     pub fn hostile(self) -> bool {
-        matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper)
+        matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Piglin | MobKind::WitherSkeleton)
     }
     pub fn max_health(self) -> f32 {
         match self {
@@ -60,6 +66,8 @@ impl MobKind {
             MobKind::Spider => 8.0,
             MobKind::Creeper => 10.0,
             MobKind::Bat => 6.0,
+            MobKind::Piglin => 12.0,
+            MobKind::WitherSkeleton => 16.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -72,6 +80,8 @@ impl MobKind {
             MobKind::Spider => 0.7,
             MobKind::Creeper => 0.34,
             MobKind::Bat => 0.22,
+            MobKind::Piglin => 0.32,
+            MobKind::WitherSkeleton => 0.32,
         }
     }
     pub fn height(self) -> f32 {
@@ -84,6 +94,8 @@ impl MobKind {
             MobKind::Spider => 0.6,
             MobKind::Creeper => 1.7,
             MobKind::Bat => 0.45,
+            MobKind::Piglin => 1.8,
+            MobKind::WitherSkeleton => 1.85,
         }
     }
     pub fn speed(self) -> f32 {
@@ -96,6 +108,8 @@ impl MobKind {
             MobKind::Spider => 3.2,
             MobKind::Creeper => 2.1,
             MobKind::Bat => 3.4,
+            MobKind::Piglin => 2.3,
+            MobKind::WitherSkeleton => 2.2,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -108,6 +122,8 @@ impl MobKind {
             MobKind::Spider => t::SPIDER_SKIN,
             MobKind::Creeper => t::CREEPER_SKIN,
             MobKind::Bat => t::BAT_SKIN,
+            MobKind::Piglin => t::PIGLIN_SKIN,
+            MobKind::WitherSkeleton => t::WITHER_SKIN,
         }
     }
     pub fn name(self) -> &'static str {
@@ -120,6 +136,8 @@ impl MobKind {
             MobKind::Spider => "Spider",
             MobKind::Creeper => "Creeper",
             MobKind::Bat => "Bat",
+            MobKind::Piglin => "Zombie Piglin",
+            MobKind::WitherSkeleton => "Wither Skeleton",
         }
     }
 }
@@ -219,6 +237,26 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
             // two flat wings that flap around the body axis
             bx(-0.32, 0.18, 0.0, 0.46, 0.05, 0.32, t::BAT_SKIN, None, 1, 0.0),
             bx(0.32, 0.18, 0.0, 0.46, 0.05, 0.32, t::BAT_SKIN, None, 2, 0.0),
+        ],
+        MobKind::Piglin => vec![
+            // hunched zombie piglin with a gold sword
+            bx(-0.13, 0.36, 0.0, 0.22, 0.72, 0.24, t::PIGLIN_SKIN, None, 1, 0.72),
+            bx(0.13, 0.36, 0.0, 0.22, 0.72, 0.24, t::PIGLIN_SKIN, None, 2, 0.72),
+            bx(0.0, 1.03, 0.0, 0.5, 0.66, 0.28, t::PIGLIN_SKIN, None, 0, 0.0),
+            bx(0.34, 1.24, 0.3, 0.18, 0.18, 0.66, t::PIGLIN_SKIN, None, 0, 0.0),
+            bx(-0.34, 1.24, 0.3, 0.18, 0.18, 0.66, t::PIGLIN_SKIN, None, 0, 0.0),
+            bx(0.0, 1.58, 0.0, 0.48, 0.48, 0.48, t::PIGLIN_SKIN, Some(t::PIGLIN_FACE), 0, 0.0),
+            bx(0.42, 1.3, 0.52, 0.1, 0.14, 0.62, t::GOLD_BLOCK, None, 0, 0.0),
+        ],
+        MobKind::WitherSkeleton => vec![
+            // tall, black, charcoal-boned skeleton
+            bx(-0.11, 0.38, 0.0, 0.13, 0.76, 0.15, t::WITHER_SKIN, None, 1, 0.76),
+            bx(0.11, 0.38, 0.0, 0.13, 0.76, 0.15, t::WITHER_SKIN, None, 2, 0.76),
+            bx(0.0, 1.06, 0.0, 0.36, 0.62, 0.2, t::WITHER_SKIN, None, 0, 0.0),
+            bx(0.28, 1.2, 0.28, 0.12, 0.12, 0.68, t::WITHER_SKIN, None, 0, 0.0),
+            bx(-0.28, 1.2, 0.28, 0.12, 0.12, 0.68, t::WITHER_SKIN, None, 0, 0.0),
+            bx(0.0, 1.58, 0.0, 0.46, 0.46, 0.46, t::WITHER_SKIN, Some(t::WITHER_FACE), 0, 0.0),
+            bx(0.36, 1.45, 0.66, 0.08, 0.14, 0.8, t::WITHER_SKIN, None, 0, 0.0),
         ],
     }
 }

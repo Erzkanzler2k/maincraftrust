@@ -19,6 +19,8 @@ pub const ITEM_RAW_GOLD: u16 = 106;
 pub const ITEM_BONE: u16 = 107;
 pub const ITEM_STRING: u16 = 108;
 pub const ITEM_REDSTONE_DUST: u16 = 109;
+pub const ITEM_QUARTZ: u16 = 126;
+pub const ITEM_IGNITER: u16 = 127;
 
 /// tool ids: TOOL_ITEM_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
 pub const TOOL_ITEM_BASE: u16 = 110;
@@ -128,6 +130,8 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_BONE => ItemProps { name: "BONE", tile: t::BONE, max_stack: 64, tool: None, food: None },
         ITEM_STRING => ItemProps { name: "STRING", tile: t::STRING, max_stack: 64, tool: None, food: None },
         ITEM_REDSTONE_DUST => ItemProps { name: "REDSTONE DUST", tile: t::REDSTONE_DUST, max_stack: 64, tool: None, food: None },
+        ITEM_QUARTZ => ItemProps { name: "NETHER QUARTZ", tile: t::QUARTZ, max_stack: 64, tool: None, food: None },
+        ITEM_IGNITER => ItemProps { name: "PORTAL IGNITER", tile: t::IGNITER, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -151,6 +155,8 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
         STONE | COBBLE | MOSSY_COBBLE | BRICKS | STONE_BRICKS | FURNACE | COAL_ORE | SPAWNER => (Some(ToolKind::Pickaxe), Some(0)),
         IRON_ORE | GOLD_ORE => (Some(ToolKind::Pickaxe), Some(1)),
         DIAMOND_ORE | REDSTONE_ORE => (Some(ToolKind::Pickaxe), Some(2)),
+        NETHER_QUARTZ_ORE => (Some(ToolKind::Pickaxe), Some(0)),
+        NETHER_BRICK => (Some(ToolKind::Pickaxe), Some(0)),
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | OAK_PLANKS | CRAFTING_TABLE | BOOKSHELF => (Some(ToolKind::Axe), None),
@@ -215,6 +221,7 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
         GOLD_ORE => Some(ItemStack::new(ITEM_RAW_GOLD, 1)),
         DIAMOND_ORE => Some(ItemStack::new(ITEM_DIAMOND, 1)),
         REDSTONE_ORE => Some(ItemStack::new(ITEM_REDSTONE_DUST, 3)),
+        NETHER_QUARTZ_ORE => Some(ItemStack::new(ITEM_QUARTZ, 1)),
         REDSTONE_WIRE => Some(ItemStack::new(ITEM_REDSTONE_DUST, 1)),
         REDSTONE_LAMP_ON => Some(ItemStack::new(REDSTONE_LAMP_OFF as u16, 1)),
         DOOR_OPEN => Some(ItemStack::new(DOOR_CLOSED as u16, 1)),
@@ -239,6 +246,8 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::Zombie => vec![ItemStack::new(FOOD_ITEM_BASE + 6, n)],
         MobKind::Skeleton => vec![ItemStack::new(ITEM_BONE, n)],
         MobKind::Spider => vec![ItemStack::new(ITEM_STRING, n)],
+        MobKind::Piglin => vec![ItemStack::new(ITEM_GOLD_INGOT, n.min(1))],
+        MobKind::WitherSkeleton => vec![ItemStack::new(ITEM_BONE, n), ItemStack::new(ITEM_COAL, 1)],
         MobKind::Creeper | MobKind::Bat => vec![],
     }
 }
@@ -457,6 +466,12 @@ pub fn recipes() -> &'static [Recipe] {
         // redstone: dust on stick -> torch, stick on cobble -> lever, glass ring -> lamp, planks -> door
         v.push(Recipe { result: ItemStack::new(REDSTONE_TORCH as u16, 1), pattern: &["R", "S"], key: key(vec![('R', Item(ITEM_REDSTONE_DUST)), ('S', Item(ITEM_STICK))]) });
         v.push(Recipe { result: ItemStack::new(LEVER as u16, 1), pattern: &["S", "C"], key: key(vec![('S', Item(ITEM_STICK)), ('C', Item(COBBLE as u16))]) });
+        // portal igniter: iron ingot over redstone dust
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_IGNITER, 1),
+            pattern: &["I", "R"],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
         // crafting table (3x3) recipes
         v.push(Recipe { result: ItemStack::new(FURNACE as u16, 1), pattern: &["CCC", "C C", "CCC"], key: key(vec![('C', Item(COBBLE as u16))]) });
         v.push(Recipe {

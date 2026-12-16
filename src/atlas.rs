@@ -136,6 +136,19 @@ pub mod t {
     pub const DOOR_CLOSED: u8 = 154;
     pub const DOOR_OPEN: u8 = 155;
     pub const REDSTONE_DUST: u8 = 156;
+    // nether blocks, items and mobs (row 9 cols 14-15, row 10 cols 0-10)
+    pub const NETHERRACK: u8 = 157;
+    pub const SOUL_SAND: u8 = 158;
+    pub const GLOWSTONE: u8 = 159;
+    pub const NETHER_BRICK: u8 = 160;
+    pub const NETHER_QUARTZ_ORE: u8 = 161;
+    pub const NETHER_PORTAL: u8 = 162;
+    pub const QUARTZ: u8 = 163;
+    pub const IGNITER: u8 = 164;
+    pub const PIGLIN_SKIN: u8 = 165;
+    pub const PIGLIN_FACE: u8 = 166;
+    pub const WITHER_SKIN: u8 = 167;
+    pub const WITHER_FACE: u8 = 168;
 }
 
 pub type Rgba = [u8; 4];
@@ -1181,6 +1194,155 @@ pub fn build_atlas() -> Vec<u8> {
             }
         }
     }
+    // 157 netherrack: dark red porous stone
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::NETHERRACK };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x / 2, y / 2, 140) * 0.6 + p.noise(x, y, 141) * 0.4;
+                let c = if v > 0.68 { [132, 58, 54] } else if v > 0.42 { [108, 44, 42] } else { [82, 32, 32] };
+                p.put(x, y, shade(c, (p.noise(x, y, 142) - 0.5) * 14.0));
+            }
+        }
+    }
+    // 158 soul sand: brown with dark face-like hollows
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::SOUL_SAND };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x / 2, y / 2, 143) * 0.65 + p.noise(x, y, 144) * 0.35;
+                let hollow = (x == 4 || x == 5) && (y == 6 || y == 10) || (x == 10 || x == 11) && (y == 6 || y == 10) || ((x == 7 || x == 8) && y >= 5 && y <= 11 && p.noise(x, y, 145) > 0.5);
+                let c = if hollow || v < 0.28 { [54, 38, 28] } else if v > 0.68 { [122, 92, 66] } else { [92, 68, 48] };
+                p.put(x, y, shade(c, (p.noise(x, y, 146) - 0.5) * 12.0));
+            }
+        }
+    }
+    // 159 glowstone: bright yellow crystalline chunks
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::GLOWSTONE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x / 2, y / 2, 147) * 0.7 + p.noise(x, y, 148) * 0.3;
+                let c = if v > 0.76 { [255, 240, 170] } else if v > 0.55 { [248, 208, 104] } else if v > 0.34 { [214, 160, 66] } else { [150, 104, 42] };
+                p.put(x, y, shade(c, (p.noise(x, y, 149) - 0.5) * 14.0));
+            }
+        }
+    }
+    // 160 nether brick: dark maroon bricks
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::NETHER_BRICK };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let row = y / 4;
+                let off = if row % 2 == 0 { 0 } else { 4 };
+                let mortar = y % 4 == 3 || (x + off) % 8 == 7;
+                let n = (p.noise(x, y, 150) - 0.5) * 12.0;
+                let c = if mortar { [30, 14, 18] } else if p.noise(x / 2, y / 2, 151) > 0.6 { [62, 28, 34] } else { [50, 22, 28] };
+                p.put(x, y, shade(c, n));
+            }
+        }
+    }
+    // 161 nether quartz ore: netherrack with white crystal specks
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::NETHER_QUARTZ_ORE };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let v = p.noise(x / 2, y / 2, 152) * 0.6 + p.noise(x, y, 153) * 0.4;
+                let base = if v > 0.6 { [118, 50, 46] } else { [90, 36, 34] };
+                let speck = p.noise(x, y, 154) > 0.82 && p.noise(x / 2, y / 2, 155) > 0.4;
+                let c = if speck { [238, 232, 220] } else { base };
+                p.put(x, y, shade(c, (p.noise(x, y, 156) - 0.5) * 12.0));
+            }
+        }
+    }
+    // 162 nether portal field: swirling purple energy (cross sprite)
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::NETHER_PORTAL };
+        p.clear();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let swirl = ((x as f32 * 0.5).sin() + (y as f32 * 0.6).cos() + ((x + y) as f32 * 0.25).sin()) * 0.33 + 0.5;
+                let c = if swirl > 0.68 { [224, 156, 255, 235] } else if swirl > 0.44 { [166, 84, 228, 220] } else { [104, 40, 168, 205] };
+                p.put(x, y, c);
+            }
+        }
+    }
+    // 163 quartz item: small white crystal shard
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::QUARTZ };
+        p.clear();
+        for i in 0..7 {
+            let y = 3 + i;
+            let w = if i == 0 || i == 6 { 1 } else { 2 };
+            for x in (8 - w + i / 4)..(8 + w - 1 + i / 4) {
+                let c = if (x + y) % 3 == 0 { [248, 244, 236, 255] } else { [214, 208, 198, 255] };
+                p.put(x, y, c);
+            }
+        }
+    }
+    // 164 portal igniter: steel striker with a red spark
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::IGNITER };
+        p.clear();
+        // flint plate
+        for y in 6..11 {
+            for x in 3..8 {
+                if (x + y) % 4 != 0 {
+                    p.put(x, y, [64, 60, 64, 255]);
+                }
+            }
+        }
+        // steel arm
+        for i in 0..8 {
+            p.put(8 + i / 2, 5 + i, if i % 2 == 0 { [176, 180, 188, 255] } else { [136, 140, 148, 255] });
+        }
+        // spark
+        for (x, y) in [(13usize, 4usize), (12, 3), (14, 3), (13, 2), (14, 4)] {
+            p.put(x, y, [255, 196, 70, 255]);
+        }
+    }
+    // 165-168 piglin and wither skeleton skins/faces
+    {
+        let mut p = Painter { buf: &mut buf, tile: t::PIGLIN_SKIN };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let c = if p.noise(x, y, 170) > 0.6 { [214, 148, 136] } else { [196, 128, 116] };
+                p.put(x, y, shade(c, (p.noise(x, y, 171) - 0.5) * 10.0));
+            }
+        }
+        p.tile = t::PIGLIN_FACE;
+        for y in 0..TILE {
+            for x in 0..TILE {
+                p.put(x, y, shade([198, 132, 120], (p.noise(x, y, 172) - 0.5) * 8.0));
+            }
+        }
+        // eyes, snout, tusks
+        for x in [4usize, 5] { p.put(x, 5, [30, 24, 24, 255]); p.put(x, 6, [30, 24, 24, 255]); }
+        for x in [10usize, 11] { p.put(x, 5, [30, 24, 24, 255]); p.put(x, 6, [30, 24, 24, 255]); }
+        for y in 8..12 { for x in 6..10 { p.put(x, y, [150, 88, 82, 255]); } }
+        p.put(6, 9, [60, 34, 32, 255]); p.put(9, 9, [60, 34, 32, 255]);
+        p.put(5, 12, [244, 236, 220, 255]); p.put(10, 12, [244, 236, 220, 255]);
+    }
+    {
+        let mut w = Painter { buf: &mut buf, tile: t::WITHER_SKIN };
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let c = if w.noise(x, y, 173) > 0.66 { [38, 38, 42] } else { [26, 26, 30] };
+                w.put(x, y, shade(c, (w.noise(x, y, 174) - 0.5) * 8.0));
+            }
+        }
+        w.tile = t::WITHER_FACE;
+        for y in 0..TILE {
+            for x in 0..TILE {
+                w.put(x, y, shade([28, 28, 32], (w.noise(x, y, 175) - 0.5) * 8.0));
+            }
+        }
+        for x in [4usize, 5, 10, 11] {
+            w.put(x, 5, [220, 220, 224, 255]);
+            w.put(x, 6, [220, 220, 224, 255]);
+        }
+        for x in 5..11 { w.put(x, 10, [16, 16, 18, 255]); }
+    }
     // 32 bookshelf
     {
         let mut p = Painter { buf: &mut buf, tile: t::BOOKSHELF };
@@ -1920,6 +2082,10 @@ mod tests {
         assert!(lamp_on[0] > lamp_off[0] + 0.2 && lamp_on[0] > lamp_on[2], "lamp on must glow brighter than off: {lamp_on:?} vs {lamp_off:?}");
         let ore = tile_avg(&buf, t::REDSTONE_ORE);
         assert!(ore[0] > ore[1], "redstone ore should have red flecks: {ore:?}");
+        let glow = tile_avg(&buf, t::GLOWSTONE);
+        assert!(glow[0] > 0.6 && glow[1] > 0.45, "glowstone should be bright warm yellow: {glow:?}");
+        let netherrack = tile_avg(&buf, t::NETHERRACK);
+        assert!(netherrack[0] > netherrack[1] * 1.5 && netherrack[0] > netherrack[2] * 1.5, "netherrack should be dark red: {netherrack:?}");
         let cherry = tile_avg(&buf, t::CHERRY_LEAVES);
         assert!(cherry[0] > 0.7 && cherry[2] > 0.55, "cherry leaves are not pink: {cherry:?}");
         let terra = tile_avg(&buf, t::TERRA_ORANGE);

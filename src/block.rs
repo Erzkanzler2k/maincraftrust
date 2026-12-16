@@ -120,6 +120,13 @@ pub const REDSTONE_LAMP_OFF: u8 = 85;
 pub const REDSTONE_LAMP_ON: u8 = 86;
 pub const DOOR_CLOSED: u8 = 87;
 pub const DOOR_OPEN: u8 = 88;
+// nether dimension: terrain blocks, structure bricks, quartz ore and the portal field
+pub const NETHERRACK: u8 = 89;
+pub const SOUL_SAND: u8 = 90;
+pub const GLOWSTONE: u8 = 91;
+pub const NETHER_BRICK: u8 = 92;
+pub const NETHER_QUARTZ_ORE: u8 = 93;
+pub const NETHER_PORTAL: u8 = 94;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -146,7 +153,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 89;
+pub const BLOCK_COUNT: usize = 95;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -254,6 +261,23 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: REDSTONE_LAMP_OFF, ..cube("Redstone Lamp", t::REDSTONE_LAMP_ON, t::REDSTONE_LAMP_ON, t::REDSTONE_LAMP_ON, true, 0.3) },   // 86
     BlockDef { drop: DOOR_CLOSED, ..cube("Door", t::DOOR_CLOSED, t::DOOR_CLOSED, t::DOOR_CLOSED, true, 1.2) }, // 87
     BlockDef { drop: DOOR_CLOSED, ..plant("Open Door", t::DOOR_OPEN, DOOR_CLOSED) },      // 88
+    cube("Netherrack", t::NETHERRACK, t::NETHERRACK, t::NETHERRACK, true, 0.6),          // 89
+    cube("Soul Sand", t::SOUL_SAND, t::SOUL_SAND, t::SOUL_SAND, true, 0.6),              // 90
+    cube("Glowstone", t::GLOWSTONE, t::GLOWSTONE, t::GLOWSTONE, true, 0.4),              // 91
+    cube("Nether Brick", t::NETHER_BRICK, t::NETHER_BRICK, t::NETHER_BRICK, true, 1.5),  // 92
+    BlockDef { drop: NETHER_QUARTZ_ORE, ..cube("Nether Quartz Ore", t::NETHER_QUARTZ_ORE, t::NETHER_QUARTZ_ORE, t::NETHER_QUARTZ_ORE, true, 1.2) }, // 93
+    BlockDef {
+        name: "Nether Portal",
+        kind: BlockKind::Plant,
+        top: t::NETHER_PORTAL,
+        bottom: t::NETHER_PORTAL,
+        side: t::NETHER_PORTAL,
+        solid: false,
+        opaque: false,
+        hardness: -1.0,
+        drop: AIR,
+        replaceable: false,
+    }, // 94
 ];
 
 #[inline]
@@ -344,6 +368,7 @@ pub fn placeable() -> Vec<u8> {
                 && id != SPAWNER
                 && id != REDSTONE_LAMP_ON
                 && id != DOOR_OPEN
+                && id != NETHER_PORTAL
                 && def(id).kind != BlockKind::Liquid
         })
         .collect()

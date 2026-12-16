@@ -38,6 +38,8 @@ pub fn light_emission(id: u8) -> u8 {
         GLOW_MUSHROOM => 11,
         LAVA | LAVA_FLOW1 | LAVA_FLOW2 | LAVA_FLOW3 | LAVA_FLOW4 | LAVA_FALLING => 15,
         REDSTONE_LAMP_ON => 15,
+        GLOWSTONE => 15,
+        NETHER_PORTAL => 11,
         REDSTONE_TORCH => 9,
         _ => 0,
     }

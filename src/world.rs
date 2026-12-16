@@ -119,11 +119,30 @@ fn badlands_block(y: i32, wx: i32, wz: i32, seed: u32) -> u8 {
     PALETTE[k.rem_euclid(PALETTE.len() as i32) as usize]
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Dimension {
+    Overworld,
+    Nether,
+}
+
+impl Dimension {
+    pub fn index(self) -> u8 {
+        match self {
+            Dimension::Overworld => 0,
+            Dimension::Nether => 1,
+        }
+    }
+    pub fn from_index(v: u8) -> Dimension {
+        if v == 1 { Dimension::Nether } else { Dimension::Overworld }
+    }
+}
+
 pub const WATER_TICK: f32 = 0.2;
 pub const LAVA_TICK: f32 = 0.6;
 
 pub struct World {
     pub seed: u32,
+    pub dimension: Dimension,
     pub chunks: HashMap<(i32, i32), Chunk>,
     pub edits: HashMap<(i32, i32), HashMap<u16, u8>>,
     pub time: f64,
@@ -153,8 +172,13 @@ pub struct World {
 
 impl World {
     pub fn new(seed: u32) -> Self {
+        Self::new_with_dimension(seed, Dimension::Overworld)
+    }
+
+    pub fn new_with_dimension(seed: u32, dimension: Dimension) -> Self {
         Self {
             seed,
+            dimension,
             chunks: HashMap::new(),
             edits: HashMap::new(),
             time: 0.22 * DAY_LENGTH,
@@ -310,6 +334,9 @@ impl World {
     }
 
     fn generate_chunk_with(&self, cx: i32, cz: i32, edits: Option<&HashMap<u16, u8>>) -> Chunk {
+        if self.dimension == Dimension::Nether {
+            return self.generate_nether_chunk(cx, cz, edits);
+        }
         let mut chunk = Chunk::new();
         let blocks = &mut chunk.blocks;
         let s = self.seed;
@@ -830,6 +857,191 @@ impl World {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Nether chunk: bedrock floor/ceiling, netherrack body with 3D-noise caverns, lava sea below
+    /// y 32, soul sand patches, quartz veins, hanging glowstone and rare brick fortresses.
+    fn generate_nether_chunk(&self, cx: i32, cz: i32, edits: Option<&HashMap<u16, u8>>) -> Chunk {
+        let mut chunk = Chunk::new();
+        let blocks = &mut chunk.blocks;
+        let s = self.seed;
+        let x0 = cx * CHUNK_SIZE as i32;
+        let z0 = cz * CHUNK_SIZE as i32;
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let wx = x0 + lx as i32;
+                let wz = z0 + lz as i32;
+                let fx = wx as f32;
+                let fz = wz as f32;
+                for y in 0..WORLD_HEIGHT as i32 {
+                    let id = if y <= 1 {
+                        BEDROCK
+                    } else if y <= 3 && hash3(wx, y, wz, s.wrapping_add(9311)) % 5 < (4 - y as u32) {
+                        BEDROCK
+                    } else if y >= 126 {
+                        BEDROCK
+                    } else if y == 125 && hash3(wx, y, wz, s.wrapping_add(9312)) % 3 != 0 {
+                        BEDROCK
+                    } else {
+                        let n = perlin3(fx * 0.022, y as f32 * 0.045, fz * 0.022, s.wrapping_add(9101))
+                            + perlin3(fx * 0.055, y as f32 * 0.10, fz * 0.055, s.wrapping_add(9102)) * 0.45;
+                        let mut b = if y < 6 || y > 122 {
+                            NETHERRACK
+                        } else if n < -0.10 {
+                            AIR
+                        } else {
+                            NETHERRACK
+                        };
+                        if b == AIR && y <= 31 {
+                            b = LAVA;
+                        }
+                        b
+                    };
+                    blocks[chunk_idx(lx, y as usize, lz)] = id;
+                }
+                // soul sand patches on cave floors in the 32..46 band
+                if perlin2(fx * 0.06, fz * 0.06, s.wrapping_add(9203)) > 0.30 {
+                    for y in 32..=46usize {
+                        let i = chunk_idx(lx, y, lz);
+                        let above = chunk_idx(lx, y + 1, lz);
+                        if blocks[i] == NETHERRACK && blocks[above] == AIR {
+                            blocks[i] = SOUL_SAND;
+                            if y > 32 && blocks[chunk_idx(lx, y - 1, lz)] == NETHERRACK {
+                                blocks[chunk_idx(lx, y - 1, lz)] = SOUL_SAND;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // quartz ore veins
+        let mut rng = Rng::new((hash2(cx, cz, s.wrapping_add(9301)) as u64) | 1);
+        for _ in 0..6 {
+            let mut px = rng.int(16) as i32;
+            let mut pz = rng.int(16) as i32;
+            let mut py = 6 + rng.int(112) as i32;
+            for _ in 0..(3 + rng.int(4)) {
+                if (0..16).contains(&px) && (0..16).contains(&pz) && (0..WORLD_HEIGHT as i32).contains(&py) {
+                    let i = chunk_idx(px as usize, py as usize, pz as usize);
+                    if blocks[i] == NETHERRACK {
+                        blocks[i] = NETHER_QUARTZ_ORE;
+                    }
+                }
+                match rng.int(3) {
+                    0 => px = (px + rng.int(3) - 1).clamp(0, 15),
+                    1 => pz = (pz + rng.int(3) - 1).clamp(0, 15),
+                    _ => py = (py + rng.int(3) - 1).clamp(4, 121),
+                }
+            }
+        }
+        // glowstone clusters hanging from the ceiling
+        for _ in 0..3 {
+            let gx = rng.int(16) as i32;
+            let gz = rng.int(16) as i32;
+            let mut gy: Option<i32> = None;
+            for y in (88..121).rev() {
+                if blocks[chunk_idx(gx as usize, y as usize, gz as usize)] == AIR
+                    && blocks[chunk_idx(gx as usize, (y + 1) as usize, gz as usize)] == NETHERRACK
+                {
+                    gy = Some(y);
+                    break;
+                }
+            }
+            if let Some(y0) = gy {
+                for dy in 0..=1i32 {
+                    for dz in -1..=1i32 {
+                        for dx in -1..=1i32 {
+                            let x = gx + dx;
+                            let z = gz + dz;
+                            let y = y0 - dy;
+                            if (0..16).contains(&x)
+                                && (0..16).contains(&z)
+                                && y > 5
+                                && hash3(x0 + x, y, z0 + z, s.wrapping_add(9305)) % 4 != 0
+                            {
+                                let i = chunk_idx(x as usize, y as usize, z as usize);
+                                if blocks[i] == AIR {
+                                    blocks[i] = GLOWSTONE;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // nether brick fortresses in some region cells
+        let rx0 = (x0 - 30).div_euclid(REGION);
+        let rx1 = (x0 + CHUNK_SIZE as i32 + 30).div_euclid(REGION);
+        let rz0 = (z0 - 30).div_euclid(REGION);
+        let rz1 = (z0 + CHUNK_SIZE as i32 + 30).div_euclid(REGION);
+        for rz in rz0..=rz1 {
+            for rx in rx0..=rx1 {
+                let hv = hash2(rx, rz, s.wrapping_add(9200));
+                if hv % 3 != 1 {
+                    continue;
+                }
+                let fwx = rx * REGION + 40 + (hv % 70) as i32;
+                let fwz = rz * REGION + 40 + ((hv >> 8) % 70) as i32;
+                let fy = 48 + ((hv >> 16) % 10) as i32;
+                self.build_nether_fortress(blocks, cx, cz, fwx, fy, fwz);
+            }
+        }
+        // player edits win over generation
+        if let Some(map) = edits {
+            for (&idx, &id) in map {
+                if (idx as usize) < blocks.len() {
+                    blocks[idx as usize] = id;
+                }
+            }
+        }
+        chunk.dirty = true;
+        chunk
+    }
+
+    /// Nether brick fortress: 11x11 platform with pillars, crenellations and glowing lamps,
+    /// plus a 3-wide bridge running along X with posts and side rails.
+    fn build_nether_fortress(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, fy: i32, wz: i32) {
+        // the fortress is carved into living rock: always overwrite
+        let st = |blocks: &mut [u8], x: i32, y: i32, z: i32, id: u8, _force: bool| {
+            self.stamp(blocks, cx, cz, x, y, z, id, true);
+        };
+        for dz in -5..=5 {
+            for dx in -5..=5 {
+                st(blocks, wx + dx, fy, wz + dz, NETHER_BRICK, false);
+                if (dx.abs() == 5 || dz.abs() == 5) && (dx + dz).rem_euclid(2) == 0 {
+                    st(blocks, wx + dx, fy + 1, wz + dz, NETHER_BRICK, false);
+                }
+            }
+        }
+        for &(dx, dz) in &[(-5i32, -5i32), (5, -5), (-5, 5), (5, 5)] {
+            for dy in 1..=4 {
+                st(blocks, wx + dx, fy + dy, wz + dz, NETHER_BRICK, false);
+            }
+            st(blocks, wx + dx, fy + 5, wz + dz, GLOWSTONE, false);
+        }
+        for x in -24..=24i32 {
+            if x.abs() <= 5 {
+                continue;
+            }
+            for dz in -1..=1 {
+                st(blocks, wx + x, fy, wz + dz, NETHER_BRICK, false);
+            }
+            if x.rem_euclid(8) == 0 {
+                for dy in -3..=-1 {
+                    st(blocks, wx + x, fy + dy, wz - 1, NETHER_BRICK, false);
+                    st(blocks, wx + x, fy + dy, wz + 1, NETHER_BRICK, false);
+                }
+                if x.rem_euclid(16) == 0 {
+                    st(blocks, wx + x, fy + 1, wz - 2, NETHER_BRICK, false);
+                    st(blocks, wx + x, fy + 2, wz - 2, GLOWSTONE, false);
+                    st(blocks, wx + x, fy + 1, wz + 2, NETHER_BRICK, false);
+                    st(blocks, wx + x, fy + 2, wz + 2, GLOWSTONE, false);
+                }
+            } else if x.rem_euclid(2) == 0 {
+                st(blocks, wx + x, fy + 1, wz - 2, NETHER_BRICK, false);
+                st(blocks, wx + x, fy + 1, wz + 2, NETHER_BRICK, false);
             }
         }
     }
@@ -2441,6 +2653,181 @@ impl World {
         self.redstone_dirty = false;
     }
 
+    /// Check whether an obsidian frame (outer 4 x 5, interior 2 x 3 air) sits at (x0, y0, z0).
+    /// `axis_x` true: the frame plane spans X (constant z); false: spans Z (constant x).
+    fn portal_frame_ok(&self, x0: i32, y0: i32, z0: i32, axis_x: bool) -> bool {
+        let at = |w: i32, h: i32| -> (i32, i32, i32) {
+            if axis_x {
+                (x0 + w, y0 + h, z0)
+            } else {
+                (x0, y0 + h, z0 + w)
+            }
+        };
+        for w in 0..4 {
+            let (a, b) = (at(w, 0), at(w, 4));
+            if self.get_block(a.0, a.1, a.2) != OBSIDIAN || self.get_block(b.0, b.1, b.2) != OBSIDIAN {
+                return false;
+            }
+        }
+        for h in 1..=3 {
+            let (a, b) = (at(0, h), at(3, h));
+            if self.get_block(a.0, a.1, a.2) != OBSIDIAN || self.get_block(b.0, b.1, b.2) != OBSIDIAN {
+                return false;
+            }
+        }
+        for h in 1..=3 {
+            for w in 1..=2 {
+                let c = at(w, h);
+                if self.get_block(c.0, c.1, c.2) != AIR {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Try to ignite a portal from an obsidian frame cell (called when using the igniter on it).
+    pub fn try_ignite_portal(&mut self, bx: i32, by: i32, bz: i32) -> bool {
+        for axis_x in [true, false] {
+            for dy0 in 0..5 {
+                for dx0 in 0..4 {
+                    let (x0, y0, z0) = if axis_x {
+                        (bx - dx0, by - dy0, bz)
+                    } else {
+                        (bx, by - dy0, bz - dx0)
+                    };
+                    if self.portal_frame_ok(x0, y0, z0, axis_x) {
+                        for h in 1..=3 {
+                            for w in 1..=2 {
+                                let (px, pz) = if axis_x { (x0 + w, z0) } else { (x0, z0 + w) };
+                                self.set_block(px, y0 + h, pz, NETHER_PORTAL);
+                            }
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Remove the portal field connected to (x, y, z) when part of its obsidian frame breaks.
+    pub fn clear_portal_near(&mut self, x: i32, y: i32, z: i32) {
+        const DIRS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+        let mut stack: Vec<(i32, i32, i32)> = Vec::new();
+        for (dx, dy, dz) in DIRS {
+            let n = (x + dx, y + dy, z + dz);
+            if self.get_block(n.0, n.1, n.2) == NETHER_PORTAL {
+                stack.push(n);
+            }
+        }
+        let mut cleared = 0;
+        while let Some(p) = stack.pop() {
+            if cleared > 64 || self.get_block(p.0, p.1, p.2) != NETHER_PORTAL {
+                continue;
+            }
+            self.set_block(p.0, p.1, p.2, AIR);
+            cleared += 1;
+            for (dx, dy, dz) in DIRS {
+                let n = (p.0 + dx, p.1 + dy, p.2 + dz);
+                if self.get_block(n.0, n.1, n.2) == NETHER_PORTAL {
+                    stack.push(n);
+                }
+            }
+        }
+    }
+
+    /// Find an existing nether portal near (tx, tz) in this world, or build a fresh obsidian
+    /// frame (with a small cleared pocket) and return the arrival spot inside its portal field.
+    pub fn find_or_create_portal(&mut self, tx: i32, tz: i32) -> Vec3 {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                self.ensure_chunk((tx >> 4) + dx, (tz >> 4) + dz);
+            }
+        }
+        // existing portal within 16 blocks
+        let mut found: Option<(i32, i32, i32)> = None;
+        'search: for dz in -16..=16i32 {
+            for dx in -16..=16i32 {
+                let x = tx + dx;
+                let z = tz + dz;
+                if !self.is_loaded(x, z) {
+                    continue;
+                }
+                for y in 4..124 {
+                    if self.get_block(x, y, z) == NETHER_PORTAL {
+                        found = Some((x, y, z));
+                        break 'search;
+                    }
+                }
+            }
+        }
+        if let Some((x, y, z)) = found {
+            return Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
+        }
+        let x0 = tx - 2;
+        let z0 = tz;
+        let y0 = if self.dimension == Dimension::Overworld {
+            (self.column_info(tx, tz).height + 1).clamp(3, 118)
+        } else {
+            let mut best: Option<i32> = None;
+            'scan: for y in 34..86 {
+                let below = self.get_block(tx, y - 1, tz);
+                if is_solid(below) && below != BEDROCK {
+                    let mut clear = true;
+                    for h in 0..4 {
+                        if self.get_block(tx, y + h, tz) != AIR {
+                            clear = false;
+                            break;
+                        }
+                    }
+                    if clear {
+                        best = Some(y);
+                        break 'scan;
+                    }
+                }
+            }
+            match best {
+                Some(y) => y,
+                None => {
+                    let y = 48;
+                    for dy in -1..=6 {
+                        for dz in -2..=2 {
+                            for dx in -3..=3 {
+                                let b = if dy == -1 { NETHERRACK } else { AIR };
+                                self.set_block(tx + dx, y + dy, tz + dz, b);
+                            }
+                        }
+                    }
+                    y
+                }
+            }
+        };
+        // frame along X at z0: obsidian border, portal interior, small clearing around it
+        for w in 1..=2 {
+            for h in 1..=3 {
+                for dz in [-1i32, 1] {
+                    self.set_block(x0 + w, y0 + h, z0 + dz, AIR);
+                }
+                self.set_block(x0 + w, y0 + h + 4, z0, AIR);
+            }
+        }
+        for w in 0..4 {
+            self.set_block(x0 + w, y0, z0, OBSIDIAN);
+            self.set_block(x0 + w, y0 + 4, z0, OBSIDIAN);
+        }
+        for h in 1..=3 {
+            self.set_block(x0, y0 + h, z0, OBSIDIAN);
+            self.set_block(x0 + 3, y0 + h, z0, OBSIDIAN);
+        }
+        for w in 1..=2 {
+            for h in 1..=3 {
+                self.set_block(x0 + w, y0 + h, z0, NETHER_PORTAL);
+            }
+        }
+        Vec3::new(x0 as f32 + 2.0, y0 as f32 + 1.0, z0 as f32 + 0.5)
+    }
+
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<RayHit> {
         let dir = dir.normalize_or_zero();
         if dir == Vec3::ZERO {
@@ -2499,10 +2886,11 @@ impl World {
         fs::write(path, out)
     }
 
-    /// Serialize the whole save file into memory (writing to disk can then happen on a worker).
-    pub fn encode_save(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave]) -> Vec<u8> {
+    /// Serialize the whole save file (MCR6) including the other dimension when present.
+    pub fn encode_save6(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave], other: Option<&World>) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"MCR5");
+        out.extend_from_slice(b"MCR6");
+        out.push(self.dimension.index());
         out.extend_from_slice(&self.seed.to_le_bytes());
         out.extend_from_slice(&self.time.to_le_bytes());
         for v in [self.spawn.x, self.spawn.y, self.spawn.z] {
@@ -2551,15 +2939,70 @@ impl World {
             out.extend_from_slice(&y.to_le_bytes());
             out.extend_from_slice(&z.to_le_bytes());
         }
+        // the alternate dimension (edits + levers only; spawn + block ids carry its state)
+        match other {
+            Some(o) => {
+                out.push(1);
+                for v in [o.spawn.x, o.spawn.y, o.spawn.z] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                let mut edit_count: u32 = 0;
+                for map in o.edits.values() {
+                    edit_count += map.len() as u32;
+                }
+                out.extend_from_slice(&edit_count.to_le_bytes());
+                for (&(cx, cz), map) in &o.edits {
+                    for (&idx, &id) in map {
+                        out.extend_from_slice(&cx.to_le_bytes());
+                        out.extend_from_slice(&cz.to_le_bytes());
+                        out.extend_from_slice(&idx.to_le_bytes());
+                        out.push(id);
+                    }
+                }
+                let mut olevers: Vec<&(i32, i32, i32)> = o.levers_on.iter().collect();
+                olevers.sort();
+                out.extend_from_slice(&(olevers.len() as u32).to_le_bytes());
+                for &&(x, y, z) in &olevers {
+                    out.extend_from_slice(&x.to_le_bytes());
+                    out.extend_from_slice(&y.to_le_bytes());
+                    out.extend_from_slice(&z.to_le_bytes());
+                }
+            }
+            None => out.push(0),
+        }
         out
     }
 
+    pub fn encode_save(&self, player: &crate::player::PlayerSave, mobs: &[crate::mobs::MobSave]) -> Vec<u8> {
+        self.encode_save6(player, mobs, None)
+    }
+
+    pub fn save_with_nether(
+        &self,
+        path: &str,
+        player: &crate::player::PlayerSave,
+        mobs: &[crate::mobs::MobSave],
+        other: Option<&World>,
+    ) -> std::io::Result<()> {
+        let out = self.encode_save6(player, mobs, other);
+        fs::write(path, out)
+    }
+
     pub fn load(path: &str) -> Option<(World, crate::player::PlayerSave, Vec<crate::mobs::MobSave>)> {
+        let (world, player, mobs, _other) = Self::load_full(path)?;
+        Some((world, player, mobs))
+    }
+
+    pub fn load_full(path: &str) -> Option<(World, crate::player::PlayerSave, Vec<crate::mobs::MobSave>, Option<World>)> {
         let mut data = Vec::new();
         fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
         let mut r = Cursor { data: &data, pos: 0 };
         let magic = r.take(4)?;
-        let version = if magic == b"MCR5" {
+        let is_mcr6 = magic == b"MCR6";
+        let active_dim = if is_mcr6 { Dimension::from_index(r.u8()?) } else { Dimension::Overworld };
+        let version = if is_mcr6 {
+            5
+        } else if magic == b"MCR5" {
             5
         } else if magic == b"MCR4" {
             4
@@ -2645,7 +3088,7 @@ impl World {
                 }
             }
         }
-        let mut world = World::new(seed);
+        let mut world = World::new_with_dimension(seed, active_dim);
         world.time = time.rem_euclid(DAY_LENGTH);
         world.spawn = Vec3::new(sx, sy, sz);
         world.edits = edits;
@@ -2653,17 +3096,58 @@ impl World {
         world.chests = chests;
         world.levers_on = levers_on;
         world.rebuild_redstone_state();
-        Some((world, player, mobs))
+        let mut other: Option<World> = None;
+        if is_mcr6 {
+            let flag = r.u8()?;
+            if flag != 0 {
+                let osx = r.f32()?;
+                let osy = r.f32()?;
+                let osz = r.f32()?;
+                let ocount = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let mut oedits: HashMap<(i32, i32), HashMap<u16, u8>> = HashMap::new();
+                for _ in 0..ocount {
+                    let cx = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let cz = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let idx = u16::from_le_bytes(r.take(2)?.try_into().ok()?);
+                    let id = r.take(1)?[0];
+                    if (idx as usize) < CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT {
+                        oedits.entry((cx, cz)).or_default().insert(idx, id);
+                    }
+                }
+                let lcount = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let mut olevers: HashSet<(i32, i32, i32)> = HashSet::new();
+                for _ in 0..lcount {
+                    let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                    olevers.insert((x, y, z));
+                }
+                let odim = if active_dim == Dimension::Overworld { Dimension::Nether } else { Dimension::Overworld };
+                let mut ow = World::new_with_dimension(seed, odim);
+                ow.spawn = Vec3::new(osx, osy, osz);
+                ow.edits = oedits;
+                ow.levers_on = olevers;
+                ow.rebuild_redstone_state();
+                other = Some(ow);
+            }
+        }
+        Some((world, player, mobs, other))
     }
 
     /// Sun direction for the current time of day (unit vector pointing to the sun).
     pub fn sun_dir(&self) -> Vec3 {
+        if self.dimension == Dimension::Nether {
+            return Vec3::new(0.0, -1.0, 0.0);
+        }
         let a = (self.time / DAY_LENGTH) as f32 * std::f32::consts::TAU;
         Vec3::new(a.cos(), a.sin(), 0.28).normalize()
     }
 
-    /// 0 at night, 1 at full day.
+    /// 0 at night, 1 at full day. The Nether is always dim (no sun).
     pub fn daylight(&self) -> f32 {
+        if self.dimension == Dimension::Nether {
+            return 0.25;
+        }
         let s = self.sun_dir().y;
         smoothstep(-0.12, 0.22, s)
     }
@@ -3657,7 +4141,7 @@ mod tests {
         let path = path_buf.to_str().unwrap().to_string();
         w.save(&path, &ps, &[]).expect("save MCR5");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[0..4], b"MCR5", "redstone save uses MCR5 magic");
+        assert_eq!(&bytes[0..4], b"MCR6", "redstone save uses MCR6 magic");
         let (mut w2, _ps2, _mobs) = World::load(&path).expect("load MCR5");
         assert!(w2.levers_on.contains(&(1, y, 4)), "lever state restored");
         assert!(!w2.redstone_cells.is_empty(), "redstone cells rebuilt from edits");
@@ -3666,6 +4150,227 @@ mod tests {
         w2.resolve_redstone();
         assert_eq!(w2.get_block(5, y, 4), REDSTONE_LAMP_ON, "lamp re-lights after load");
         assert_eq!(w2.dust_power_at(2, y, 4), 15);
+        let _ = std::fs::remove_file(&path);
+    }
+
+
+    #[test]
+    fn nether_chunks_have_netherrack_lava_quartz_and_glowstone() {
+        let mut w = World::new_with_dimension(42, Dimension::Nether);
+        assert!(w.daylight() < 0.3, "nether is always dim");
+        for cz in 0..3 {
+            for cx in 0..3 {
+                w.ensure_chunk(cx, cz);
+            }
+        }
+        let mut netherrack = 0;
+        let mut lava = 0;
+        let mut quartz = 0;
+        let mut glow = 0;
+        let mut soul = 0;
+        for (&(cx, cz), ch) in &w.chunks {
+            for lx in 0..CHUNK_SIZE {
+                for lz in 0..CHUNK_SIZE {
+                    assert_eq!(ch.blocks[chunk_idx(lx, 0, lz)], BEDROCK, "bedrock floor");
+                    assert_eq!(ch.blocks[chunk_idx(lx, 127, lz)], BEDROCK, "bedrock ceiling");
+                    let _ = (cx, cz);
+                }
+            }
+            for y in 0..WORLD_HEIGHT {
+                for lx in 0..CHUNK_SIZE {
+                    for lz in 0..CHUNK_SIZE {
+                        let b = ch.blocks[chunk_idx(lx, y, lz)];
+                        assert!((b as usize) < BLOCK_COUNT, "unknown nether block id {}", b);
+                        match b {
+                            NETHERRACK => netherrack += 1,
+                            LAVA => {
+                                lava += 1;
+                                assert!(y <= 32, "lava sea only below y 32, found at {}", y);
+                            }
+                            NETHER_QUARTZ_ORE => quartz += 1,
+                            GLOWSTONE => glow += 1,
+                            SOUL_SAND => soul += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        assert!(netherrack > 2000, "netherrack body, got {}", netherrack);
+        assert!(lava > 0, "lava sea expected below y 32");
+        assert!(quartz > 0, "quartz veins expected");
+        assert!(glow > 0, "glowstone clusters expected");
+        assert!(soul > 0, "soul sand patches expected");
+        // no overworld growth or water in the nether
+        for ch in w.chunks.values() {
+            assert!(!ch.blocks.iter().any(|&b| is_water(b) || is_plant(b)), "no water/plants in the nether");
+        }
+    }
+
+    #[test]
+    fn nether_fortress_is_deterministic() {
+        let mut found = false;
+        for seed in [42u32, 7, 99, 123, 2024, 555, 31337, 1, 5, 13] {
+            let s = seed;
+            for rz in -2..=2 {
+                for rx in -2..=2 {
+                    let hv = hash2(rx, rz, s.wrapping_add(9200));
+                    if hv % 3 != 1 {
+                        continue;
+                    }
+                    let wx = rx * REGION + 40 + (hv % 70) as i32;
+                    let wz = rz * REGION + 40 + ((hv >> 8) % 70) as i32;
+                    let fy = 48 + ((hv >> 16) % 10) as i32;
+                    let mut w = World::new_with_dimension(s, Dimension::Nether);
+                    let (cx, cz) = (wx >> 4, wz >> 4);
+                    for dz in -2..=2 {
+                        for dx in -2..=2 {
+                            w.ensure_chunk(cx + dx, cz + dz);
+                        }
+                    }
+                    assert_eq!(w.get_block(wx, fy, wz), NETHER_BRICK, "fortress platform at the center");
+                    assert_eq!(w.get_block(wx + 5, fy + 5, wz + 5), GLOWSTONE, "pillar lamp");
+                    assert_eq!(w.get_block(wx + 12, fy, wz + 1), NETHER_BRICK, "bridge floor");
+                    // determinism: a second world generates the same fortress blocks
+                    let mut w2 = World::new_with_dimension(s, Dimension::Nether);
+                    w2.ensure_chunk(cx, cz);
+                    assert_eq!(w2.get_block(wx, fy, wz), NETHER_BRICK);
+                    found = true;
+                    break;
+                }
+                if found {
+                    break;
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        assert!(found, "expected at least one fortress across scanned seeds");
+    }
+
+    fn obsidian_arena() -> (World, i32) {
+        let (mut w, py) = water_arena();
+        (w, py) // reuse: chunks -1..1 loaded, 9x9 stone platform at py, air above
+    }
+
+    fn build_frame(w: &mut World, x0: i32, y0: i32, z: i32, axis_x: bool) {
+        let at = |widx: i32, h: i32| -> (i32, i32, i32) {
+            if axis_x {
+                (x0 + widx, y0 + h, z)
+            } else {
+                (x0, y0 + h, z + widx)
+            }
+        };
+        for widx in 0..4 {
+            let (a, b) = (at(widx, 0), at(widx, 4));
+            w.set_block(a.0, a.1, a.2, OBSIDIAN);
+            w.set_block(b.0, b.1, b.2, OBSIDIAN);
+        }
+        for h in 1..=3 {
+            let (a, b) = (at(0, h), at(3, h));
+            w.set_block(a.0, a.1, a.2, OBSIDIAN);
+            w.set_block(b.0, b.1, b.2, OBSIDIAN);
+            for widx in 1..=2 {
+                let c = at(widx, h);
+                w.set_block(c.0, c.1, c.2, AIR);
+            }
+        }
+    }
+
+    #[test]
+    fn portals_ignite_clear_and_validate_frames() {
+        let (mut w, py) = obsidian_arena();
+        let y0 = py + 1;
+        // incomplete frame: no top row -> ignition fails
+        for x in 2..=5 {
+            w.set_block(x, y0, 4, OBSIDIAN);
+        }
+        assert!(!w.try_ignite_portal(2, y0, 4));
+        // complete frame along X
+        build_frame(&mut w, 2, y0, 4, true);
+        // occupied interior blocks ignition until cleared
+        w.set_block(3, y0 + 1, 4, DIRT);
+        assert!(!w.try_ignite_portal(2, y0, 4));
+        w.set_block(3, y0 + 1, 4, AIR);
+        assert!(w.try_ignite_portal(2, y0, 4), "valid frame must ignite");
+        for h in 1..=3 {
+            for x in 3..=4 {
+                assert_eq!(w.get_block(x, y0 + h, 4), NETHER_PORTAL, "portal field at ({x},{h})");
+            }
+        }
+        // breaking a frame block clears the connected portal field
+        w.set_block(2, y0 + 1, 4, AIR);
+        w.clear_portal_near(2, y0 + 1, 4);
+        for h in 1..=3 {
+            for x in 3..=4 {
+                assert_eq!(w.get_block(x, y0 + h, 4), AIR, "portal cleared");
+            }
+        }
+        // frame along Z (plane spans Z, constant X): use the other side of the platform
+        build_frame(&mut w, 1, y0, 2, false);
+        assert!(w.try_ignite_portal(1, y0, 2), "frame along Z must also ignite");
+        assert_eq!(w.get_block(1, y0 + 1, 3), NETHER_PORTAL);
+        assert_eq!(w.get_block(1, y0 + 3, 4), NETHER_PORTAL);
+    }
+
+    #[test]
+    fn portal_creation_links_dimensions_and_mcr6_roundtrips() {
+        use crate::player::{Player, PlayerSave};
+        // nether: find_or_create builds a frame in an air pocket, second call reuses it
+        let mut nether = World::new_with_dimension(42, Dimension::Nether);
+        let arrival = nether.find_or_create_portal(2, 3);
+        assert_eq!(nether.dimension, Dimension::Nether);
+        assert!(matches!(nether.get_block(arrival.x.floor() as i32, arrival.y.floor() as i32, arrival.z.floor() as i32), NETHER_PORTAL | NETHER_PORTAL));
+        let portal_count = |w: &World| -> usize {
+            let mut n = 0;
+            for x in -8..=12 {
+                for z in -8..=12 {
+                    for y in 20..100 {
+                        if w.get_block(x, y, z) == NETHER_PORTAL {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            n
+        };
+        let first = portal_count(&nether);
+        assert_eq!(first, 6, "a created portal has a 2x3 field");
+        let arrival2 = nether.find_or_create_portal(2, 3);
+        assert!((arrival2 - arrival).length() < 8.0, "existing portal must be reused");
+        assert_eq!(portal_count(&nether), 6, "no duplicate portal built");
+        // block edits from portal creation are recorded (so MCR6 saves them)
+        assert!(!nether.edits.is_empty());
+
+        // overworld -> MCR6 save with nether as the other world, then load_full
+        let (mut ow, py) = obsidian_arena();
+        let y0 = py + 1;
+        build_frame(&mut ow, 2, y0, 4, true);
+        assert!(ow.try_ignite_portal(2, y0, 4));
+        let p = Player::new(Vec3::new(3.5, y0 as f32 + 1.0, 4.5));
+        let ps = PlayerSave::from_player(&p);
+        let path_buf = std::env::temp_dir().join(format!("mcr_test_{}_mcr6.mcr", std::process::id()));
+        let path = path_buf.to_str().unwrap().to_string();
+        ow.save_with_nether(&path, &ps, &[], Some(&nether)).expect("save MCR6");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], b"MCR6");
+        assert_eq!(bytes[4], 0, "active dimension overworld");
+        let (mut w, _p, _m, other) = World::load_full(&path).expect("load MCR6");
+        assert_eq!(w.dimension, Dimension::Overworld);
+        w.ensure_chunk(0, 0);
+        assert_eq!(w.get_block(3, y0 + 1, 4), NETHER_PORTAL, "overworld portal persisted");
+        let other = other.expect("nether world saved");
+        assert_eq!(other.dimension, Dimension::Nether);
+        assert_eq!(other.edits, nether.edits, "nether edits survive MCR6");
+        // save with the nether active: dimension flag flips and roles swap on load
+        nether.spawn = arrival;
+        nether.save_with_nether(&path, &ps, &[], Some(&w)).expect("save active nether");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes[4], 1, "active dimension nether");
+        let (w3, _p3, _m3, other3) = World::load_full(&path).expect("load MCR6 active nether");
+        assert_eq!(w3.dimension, Dimension::Nether);
+        assert_eq!(other3.map(|o| o.dimension), Some(Dimension::Overworld));
         let _ = std::fs::remove_file(&path);
     }
 

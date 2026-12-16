@@ -464,6 +464,28 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
             let out = mix_all(&parts, count as f32 * 0.085 + 0.06, 0.8);
             (out, count as f32 * 0.085 + 0.06)
         }
+        MobKind::Piglin => {
+            let (f0, f1, dur, dec) = match text {
+                "ambient" => (165.0, 140.0, 0.34, 0.17),
+                "hurt" => (215.0, 170.0, 0.22, 0.1),
+                _ => (175.0, 90.0, 0.45, 0.24),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.02, dec, 0.85, 18.0, 0.1);
+            synth::lowpass(&mut v, 950.0, SR);
+            (v, dur)
+        }
+        MobKind::WitherSkeleton => {
+            let dur = if text == "ambient" { 0.4 } else { 0.28 };
+            let mut parts: Vec<(f32, Vec<f32>)> = Vec::new();
+            for c in 0..4 {
+                let at = c as f32 * (dur / 4.0) * rng.range(0.8, 1.1);
+                let mut nz = noise(0.05, 3800.0, 1200.0, 0.001, 0.02, 0.8, rng);
+                synth::soft_limit(&mut nz, 0.75);
+                parts.push((at, nz));
+            }
+            let out = mix_all(&parts, dur, 0.78);
+            (out, dur)
+        }
     }
 }
 
