@@ -8,6 +8,7 @@ mod noise;
 mod player;
 mod render;
 mod shaders;
+mod sound;
 mod stream;
 mod world;
 

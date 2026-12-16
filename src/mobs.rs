@@ -9,7 +9,7 @@ use crate::noise::Rng;
 use crate::player::{Player, PLAYER_HALF_WIDTH, PLAYER_HEIGHT};
 use crate::world::World;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum MobKind {
     Pig,
     Sheep,
