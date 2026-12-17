@@ -46,6 +46,24 @@ pub struct Input {
     pub descend: bool,
 }
 
+pub const SKILL_MIGHT: usize = 0;
+pub const SKILL_TOUGHNESS: usize = 1;
+pub const SKILL_RECOVERY: usize = 2;
+pub const SKILL_EFFICIENCY: usize = 3;
+pub const SKILL_FORTUNE: usize = 4;
+pub const SKILL_SWIFTNESS: usize = 5;
+pub const SKILL_COUNT: usize = 6;
+pub const SKILL_MAX: u8 = 5;
+pub const SKILL_NAMES: [&str; SKILL_COUNT] = ["MIGHT", "TOUGHNESS", "RECOVERY", "EFFICIENCY", "FORTUNE", "SWIFTNESS"];
+pub const SKILL_DESCS: [&str; SKILL_COUNT] = [
+    "+1.0 melee damage per level",
+    "-4% damage taken per level",
+    "+0.12 HP/s passive healing per level",
+    "+8% mining speed per level",
+    "+8% double ore/crop drop chance per level",
+    "+3% movement speed per level",
+];
+
 pub struct Player {
     pub pos: Vec3,
     pub vel: Vec3,
@@ -76,6 +94,11 @@ pub struct Player {
     pub regen_timer: f32,
     pub walk_phase: f32,
     pub view_bob: f32,
+    /// character level, xp toward the next level, unspent skill points and perk levels
+    pub level: u32,
+    pub xp: f32,
+    pub skill_points: u32,
+    pub skills: [u8; SKILL_COUNT],
 }
 
 impl Player {
@@ -106,7 +129,46 @@ impl Player {
             regen_timer: 0.0,
             walk_phase: 0.0,
             view_bob: 0.0,
+            level: 0,
+            xp: 0.0,
+            skill_points: 0,
+            skills: [0; SKILL_COUNT],
         }
+    }
+
+    /// XP required to advance from `level` to `level + 1`.
+    pub fn xp_needed(level: u32) -> f32 {
+        24.0 + level as f32 * 16.0
+    }
+
+    /// Add xp, spending it on levels and skill points. Returns the number of levels gained.
+    pub fn add_xp(&mut self, amount: f32) -> u32 {
+        if amount <= 0.0 || self.level >= 99 {
+            return 0;
+        }
+        self.xp += amount;
+        let mut gained = 0;
+        while self.level < 99 && self.xp >= Self::xp_needed(self.level) {
+            self.xp -= Self::xp_needed(self.level);
+            self.level += 1;
+            self.skill_points += 1;
+            gained += 1;
+        }
+        gained
+    }
+
+    pub fn skill(&self, k: usize) -> u8 {
+        self.skills.get(k).copied().unwrap_or(0)
+    }
+
+    /// Mining speed multiplier from the Efficiency skill.
+    pub fn mining_mult(&self) -> f32 {
+        1.0 + 0.08 * self.skill(SKILL_EFFICIENCY) as f32
+    }
+
+    /// Extra double-drop chance from the Fortune skill.
+    pub fn fortune_bonus(&self) -> f32 {
+        0.08 * self.skill(SKILL_FORTUNE) as f32
     }
 
     pub fn eye(&self) -> Vec3 {
@@ -169,6 +231,7 @@ impl Player {
         if self.inv.has_accessory(crate::items::ITEM_AMULET_WARD) {
             amount *= 0.88;
         }
+        amount *= 1.0 - 0.04 * self.skill(SKILL_TOUGHNESS) as f32;
         // a carried shield soaks half the damage and wears out instead
         if let Some(si) = self.inv.shield_slot() {
             let tower = self.inv.slots[si].map_or(false, |s| s.id == crate::items::ITEM_TOWER_SHIELD);
@@ -217,6 +280,7 @@ impl Player {
         if self.inv.has_accessory(crate::items::ITEM_RING_STRENGTH) {
             b += 1.5;
         }
+        b += self.skill(SKILL_MIGHT) as f32;
         b
     }
 
@@ -274,6 +338,11 @@ impl Player {
         // Amulet of Regeneration: slow passive healing at all times
         if self.inv.has_accessory(crate::items::ITEM_AMULET_REGEN) && self.health > 0.0 && self.health < self.max_health {
             self.health = (self.health + 0.35 * dt).min(self.max_health);
+        }
+        // Recovery skill: passive healing per level
+        let rec = self.skill(SKILL_RECOVERY) as f32;
+        if rec > 0.0 && self.health > 0.0 && self.health < self.max_health {
+            self.health = (self.health + 0.12 * rec * dt).min(self.max_health);
         }
         if self.health < self.max_health && self.health > 0.0 {
             let can_regen = self.mode == GameMode::Creative || self.hunger >= 16.0;
@@ -355,6 +424,8 @@ impl Player {
         if swift > 0 {
             speed *= 1.0 + 0.03 * swift as f32;
         }
+        // Swiftness skill: +3% movement speed per level
+        speed *= 1.0 + 0.03 * self.skill(SKILL_SWIFTNESS) as f32;
         if self.flying && input.sprint {
             speed *= 2.0;
         }
@@ -577,6 +648,10 @@ pub struct PlayerSave {
     pub hunger: f32,
     pub inv: Inventory,
     pub backpack: [Option<ItemStack>; 9],
+    pub level: u32,
+    pub xp: f32,
+    pub skill_points: u32,
+    pub skills: [u8; SKILL_COUNT],
 }
 
 impl PlayerSave {
@@ -593,6 +668,10 @@ impl PlayerSave {
             hunger: p.hunger,
             inv: p.inv.clone(),
             backpack: p.backpack,
+            level: p.level,
+            xp: p.xp,
+            skill_points: p.skill_points,
+            skills: p.skills,
         }
     }
     pub fn apply(self, p: &mut Player) {
@@ -607,6 +686,10 @@ impl PlayerSave {
         p.hunger = self.hunger.clamp(0.0, 20.0);
         p.inv = self.inv;
         p.backpack = self.backpack;
+        p.level = self.level;
+        p.xp = self.xp;
+        p.skill_points = self.skill_points;
+        p.skills = self.skills;
         p.vel = Vec3::ZERO;
     }
     /// New-format (MCR3) player block: common fields, selected, mode, hunger and the 36-slot inventory.
@@ -642,7 +725,10 @@ impl PlayerSave {
             let selected = r.u8()?;
             (selected, GameMode::Survival, 20.0f32, Inventory::new())
         };
-        Some(Self { pos, yaw, pitch, health, flying, selected, spawn, mode, hunger, inv, backpack: [None; 9] })
+        Some(Self {
+            pos, yaw, pitch, health, flying, selected, spawn, mode, hunger, inv,
+            backpack: [None; 9], level: 0, xp: 0.0, skill_points: 0, skills: [0; SKILL_COUNT],
+        })
     }
 }
 
@@ -906,6 +992,49 @@ mod tests {
             p.update(1.0 / 60.0, &w, hold);
         }
         assert!(p.pos.y < top && p.pos.y > top - 1.2, "should slide gently on the ladder, y={}", p.pos.y);
+    }
+
+    #[test]
+    fn leveling_and_skills_apply_effects() {
+        let mut p = Player::new(Vec3::ZERO);
+        assert_eq!(p.level, 0);
+        assert_eq!(p.skill_points, 0);
+        let first = Player::xp_needed(0);
+        assert!(Player::xp_needed(5) > first);
+        let gained = p.add_xp(first + 1.0);
+        assert_eq!(gained, 1);
+        assert_eq!(p.level, 1);
+        assert_eq!(p.skill_points, 1);
+        assert!(p.xp >= 0.0 && p.xp < Player::xp_needed(1));
+        // Might: +1 melee damage per level
+        let before = p.strength_bonus();
+        p.skills[SKILL_MIGHT] = 3;
+        assert!((p.strength_bonus() - before - 3.0).abs() < 0.01);
+        // Toughness: -4% damage taken per level
+        let mut a = Player::new(Vec3::ZERO);
+        let mut b = Player::new(Vec3::ZERO);
+        b.skills[SKILL_TOUGHNESS] = 5;
+        a.damage(10.0);
+        b.damage(10.0);
+        assert!((b.health - a.health - 2.0).abs() < 0.05, "toughness: {} vs {}", a.health, b.health);
+        // Efficiency & Fortune
+        assert!((p.mining_mult() - 1.0).abs() < 0.001);
+        p.skills[SKILL_EFFICIENCY] = 5;
+        assert!((p.mining_mult() - 1.4).abs() < 0.01);
+        p.skills[SKILL_FORTUNE] = 5;
+        assert!((p.fortune_bonus() - 0.4).abs() < 0.01);
+        // Recovery heals passively
+        let mut w = World::new(1);
+        w.ensure_chunk(0, 0);
+        let mut r = Player::new(Vec3::new(8.5, 120.0, 8.5));
+        r.mode = GameMode::Creative;
+        r.flying = true;
+        r.health = 10.0;
+        r.skills[SKILL_RECOVERY] = 5;
+        for _ in 0..30 {
+            r.update(1.0 / 60.0, &w, Input::default());
+        }
+        assert!(r.health > 10.2, "recovery should heal: {}", r.health);
     }
 
     #[test]

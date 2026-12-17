@@ -163,6 +163,7 @@ enum UiSlot {
     AccessorySlot(usize),
     RuneSlot(usize),
     AnvilReforge,
+    SkillUp(u8),
     SkinColor(u8, u8),
     SkinDone,
     WorldLoad(usize),
@@ -355,6 +356,7 @@ pub struct Renderer {
     in_mods_menu: bool,
     in_settings_menu: bool,
     in_achievements: bool,
+    in_skills: bool,
     epoch: u8,
     current_slot: usize,
     world_slots: Vec<Option<crate::world::SaveMeta>>,
@@ -1258,6 +1260,7 @@ impl Renderer {
             in_mods_menu: false,
             in_settings_menu: false,
             in_achievements: false,
+            in_skills: false,
             epoch: 0,
             current_slot,
             world_slots: Vec::new(),
@@ -3153,6 +3156,7 @@ impl Renderer {
             UiSlot::AccessorySlot(k) => self.click_accessory_slot(k, right),
             UiSlot::RuneSlot(k) => self.click_rune_slot(k, right),
             UiSlot::AnvilReforge => self.apply_anvil_reforge(),
+            UiSlot::SkillUp(k) => self.click_skill_up(k),
             UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
             _ => {}
         }
@@ -4298,7 +4302,7 @@ impl Renderer {
                 }
                 return;
             }
-            if code == KeyCode::KeyT && self.playing && !self.inventory_open && !self.in_achievements {
+            if code == KeyCode::KeyT && self.playing && !self.inventory_open && !self.in_achievements && !self.in_skills {
                 self.chat_open = true;
                 self.chat_input.clear();
                 return;
@@ -4308,11 +4312,21 @@ impl Renderer {
                 KeyCode::KeyL => {
                     if self.playing && !self.inventory_open {
                         self.in_achievements = !self.in_achievements;
+                        self.in_skills = false;
+                        self.audio.play(Sfx::UiClick, None);
+                    }
+                }
+                KeyCode::KeyP => {
+                    if self.playing && !self.inventory_open {
+                        self.in_skills = !self.in_skills;
+                        self.in_achievements = false;
                         self.audio.play(Sfx::UiClick, None);
                     }
                 }
                 KeyCode::Escape => {
-                    if self.in_achievements {
+                    if self.in_skills {
+                        self.in_skills = false;
+                    } else if self.in_achievements {
                         self.in_achievements = false;
                     } else if self.inventory_open {
                         self.close_inventory();
@@ -4471,6 +4485,21 @@ impl Renderer {
                     }
                 } else if let Some(action) = self.menu_hover {
                     self.activate_ui(action);
+                }
+            }
+            return;
+        }
+        if self.in_skills && !self.inventory_open {
+            if pressed && button == MouseButton::Left {
+                let (mx, my) = self.cursor_pos;
+                let hit = self
+                    .ui_slots
+                    .iter()
+                    .rev()
+                    .find(|(x, y, w, h, _)| mx >= *x && mx <= *x + *w && my >= *y && my <= *y + *h)
+                    .map(|s| s.4);
+                if let Some(slot) = hit {
+                    self.click_ui_slot(slot, false);
                 }
             }
             return;
@@ -4810,6 +4839,7 @@ impl Renderer {
             };
             self.player.mana = (self.player.mana + dt * 8.0).min(crate::magic::MANA_MAX);
             if !self.in_achievements
+                && !self.in_skills
                 && self.riding_cart.is_none()
                 && self.riding_boat.is_none()
                 && self.riding_horse.is_none()
@@ -5059,6 +5089,7 @@ impl Renderer {
             }
             for &(kind, pos) in &tick.killed {
                 self.audio.play(Sfx::MobDeath(kind), Some(pos));
+                self.add_xp(items::mob_xp(kind));
                 if kind == mobs::MobKind::EnderDragon {
                     self.world.end_dragon_defeated = true;
                     self.ach("dragon");
@@ -7176,6 +7207,7 @@ impl Renderer {
                 if f.biting && f.window > 0.0 {
                     let (item, count) = self.roll_fishing_loot();
                     self.give_or_drop(ItemStack::new(item, count));
+                    self.add_xp(3.0);
                     self.toast = Some((format!("CAUGHT {}", items::item_props(item).name), 1.8));
                     self.audio.play(Sfx::Splash, Some(f.bobber));
                     if matches!(item, items::ITEM_RAW_FISH | items::ITEM_COOKED_FISH | items::ITEM_GOLDEN_FISH) {
@@ -7893,7 +7925,8 @@ impl Renderer {
                         Some((hardness * 0.08).max(0.05))
                     } else {
                         items::break_time(h.id, held).map(|t| {
-                            if self.player.inv.has_accessory(items::ITEM_RING_FORTUNE) { t * 0.75 } else { t }
+                            let ring = if self.player.inv.has_accessory(items::ITEM_RING_FORTUNE) { 0.75 } else { 1.0 };
+                            t * ring / self.player.mining_mult()
                         })
                     };
                     match bt {
@@ -8037,9 +8070,14 @@ impl Renderer {
             if !creative {
                 let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.4, pos.z as f32 + 0.5);
                 let ripe = crate::block::crop_stage(id) >= 2;
+                if ripe {
+                    self.add_xp(1.5);
+                }
                 let drops = items::crop_harvest(id, &mut self.mob_rng);
-                let bonus = ripe && self.player.inv.has_accessory(items::ITEM_RING_FORTUNE)
-                    && drops.first().is_some() && self.mob_rng.f32() < 0.25;
+                let crop_chance = (if self.player.inv.has_accessory(items::ITEM_RING_FORTUNE) { 0.25 } else { 0.0 })
+                    + self.player.fortune_bonus();
+                let bonus = ripe && crop_chance > 0.0
+                    && drops.first().is_some() && self.mob_rng.f32() < crop_chance;
                 let extra = if bonus { drops.first().copied() } else { None };
                 for drop in drops {
                     self.scatter_item(c, drop);
@@ -8103,10 +8141,13 @@ impl Renderer {
                     id,
                     COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | REDSTONE_ORE | COPPER_ORE | NETHER_QUARTZ_ORE | AETHER_ORE
                 );
-                if ore && self.player.inv.has_accessory(items::ITEM_RING_FORTUNE) && self.mob_rng.f32() < 0.25 {
+                let ore_chance = (if self.player.inv.has_accessory(items::ITEM_RING_FORTUNE) { 0.25 } else { 0.0 })
+                    + self.player.fortune_bonus();
+                if ore && ore_chance > 0.0 && self.mob_rng.f32() < ore_chance {
                     self.scatter_item(c, drop);
                 }
             }
+            self.add_xp(items::block_xp(id));
             if let Some(h) = held {
                 if h.id == items::ITEM_DIAMOND_DRILL {
                     if self.damage_held_tool(1) {
@@ -9291,6 +9332,94 @@ impl Renderer {
         self.ui_slots.push((x, y, w, h, slot));
     }
 
+    fn add_xp(&mut self, amount: f32) {
+        let gained = self.player.add_xp(amount);
+        if gained > 0 {
+            self.toast = Some((format!("LEVEL UP! LV {} - +{} SKILL POINT", self.player.level, gained), 2.6));
+            self.audio.play(Sfx::Craft, None);
+            self.spawn_particles_at(self.player.pos + Vec3::new(0.0, 1.0, 0.0), atlas::t::GOLD_BLOCK, 14);
+        }
+        if self.player.level >= 5 {
+            self.ach("level");
+        }
+    }
+
+    fn click_skill_up(&mut self, k: u8) {
+        let ki = k as usize;
+        if ki >= crate::player::SKILL_COUNT {
+            return;
+        }
+        if self.player.skill_points == 0 {
+            self.toast = Some(("NO SKILL POINTS".into(), 1.2));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        if self.player.skills[ki] >= crate::player::SKILL_MAX {
+            self.toast = Some(("SKILL MAXED".into(), 1.2));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        self.player.skills[ki] += 1;
+        self.player.skill_points -= 1;
+        self.ach("skill");
+        self.audio.play(Sfx::Craft, None);
+    }
+
+    fn build_skills_hud(&mut self, w: f32, h: f32, u: f32) {
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.0, 0.0, 0.0, 0.55));
+        let pad = 16.0 * u;
+        let pw = 660.0 * u;
+        let row_h = 44.0 * u;
+        let row_gap = 5.0 * u;
+        let ph = pad + 74.0 * u + crate::player::SKILL_COUNT as f32 * (row_h + row_gap) + pad;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(
+            px0 + pad,
+            py0 + 10.0 * u,
+            &format!("SKILLS  -  LEVEL {}  -  SKILL POINTS {}", self.player.level, self.player.skill_points),
+            1.6 * u,
+            rgba(0.22, 0.22, 0.22, 1.0),
+        );
+        // xp progress bar
+        let need = crate::player::Player::xp_needed(self.player.level);
+        let frac = (self.player.xp / need.max(1.0)).clamp(0.0, 1.0);
+        let bx = px0 + pad;
+        let by = py0 + 38.0 * u;
+        let bw = pw - pad * 2.0;
+        let bh = 14.0 * u;
+        self.hud.rect(bx, by, bw, bh, rgba(0.16, 0.18, 0.20, 0.95));
+        self.hud.rect(bx + 1.0 * u, by + 1.0 * u, (bw - 2.0 * u) * frac, bh - 2.0 * u, rgba(0.36, 0.78, 0.30, 0.95));
+        self.hud.text(
+            bx + 6.0 * u,
+            by + 1.0 * u,
+            &format!("XP {:.0} / {:.0}", self.player.xp, need),
+            0.95 * u,
+            rgba(1.0, 1.0, 1.0, 0.95),
+        );
+        let mut y = by + bh + 12.0 * u;
+        let rw = pw - pad * 2.0;
+        for k in 0..crate::player::SKILL_COUNT {
+            let lvl = self.player.skills[k];
+            let maxed = lvl >= crate::player::SKILL_MAX;
+            let can = self.player.skill_points > 0 && !maxed;
+            self.hud.rect(px0 + pad, y, rw, row_h, rgba(0.0, 0.0, 0.0, 0.16));
+            self.hud.frame(px0 + pad, y, rw, row_h, 1.0 * u, rgba(0.0, 0.0, 0.0, 0.3));
+            self.hud.text(px0 + pad + 10.0 * u, y + 6.0 * u, crate::player::SKILL_NAMES[k], 1.25 * u, rgba(0.12, 0.12, 0.16, 1.0));
+            let pip = format!("{}/{}", lvl, crate::player::SKILL_MAX);
+            self.hud.text(px0 + pad + 150.0 * u, y + 6.0 * u, &pip, 1.15 * u, rgba(0.30, 0.18, 0.46, 1.0));
+            self.hud.text(px0 + pad + 200.0 * u, y + 8.0 * u, crate::player::SKILL_DESCS[k], 0.98 * u, rgba(0.24, 0.24, 0.28, 0.95));
+            if maxed {
+                self.hud.text(px0 + pw - pad - 54.0 * u, y + 12.0 * u, "MAX", 1.05 * u, rgba(0.45, 0.30, 0.12, 0.95));
+            } else {
+                self.pause_mini(px0 + pw - pad - 34.0 * u, y + 9.0 * u, 26.0 * u, 26.0 * u, "+", UiSlot::SkillUp(k as u8), u);
+            }
+            y += row_h + row_gap;
+        }
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, "P / ESC: CLOSE", 1.15 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
     fn build_achievements_hud(&mut self, w: f32, h: f32, u: f32) {
         self.hud.rect(0.0, 0.0, w, h, rgba(0.0, 0.0, 0.0, 0.55));
         let done = crate::achievements::LIST.iter().filter(|a| self.world.has_achievement(a.key)).count();
@@ -10135,6 +10264,7 @@ impl Renderer {
         self.player_burn_tick = 0.0;
         self.player_lava_hit = 0.0;
         self.in_achievements = false;
+        self.in_skills = false;
         self.portal_timer = 0.0;
     }
 
@@ -10469,6 +10599,7 @@ impl Renderer {
         self.give_or_drop(reward);
         self.world.active_quest = None;
         self.world.quests_completed = self.world.quests_completed.saturating_add(1);
+        self.add_xp(20.0);
         self.ach("quest");
         self.audio.play(Sfx::Craft, None);
         let label = format!("CONTRACT COMPLETE: +{} {}", q.reward_count, items::item_props(q.reward_item).name);
@@ -10828,6 +10959,7 @@ impl Renderer {
                 self.world.set_trade_state(village, vidx, offer_idx as u8, st.uses, st.demand);
                 let old_rep = rep;
                 self.world.add_reputation(village, villagers::REP_TRADE_GAIN);
+                self.add_xp(2.5);
                 let new_rep = self.world.reputation_of(village);
                 if new_rep >= villagers::REP_HONORED && old_rep < villagers::REP_HONORED {
                     self.give_or_drop(ItemStack::new(items::ITEM_DIAMOND, 1));
@@ -11098,6 +11230,21 @@ impl Renderer {
             }
         }
 
+        // xp / level bar
+        {
+            let need = crate::player::Player::xp_needed(self.player.level).max(1.0);
+            let frac = (self.player.xp / need).clamp(0.0, 1.0);
+            let xw = 180.0 * u;
+            let xh = 4.0 * u;
+            let xx = (w - xw) * 0.5;
+            let xy = y0 - 23.0 * u;
+            self.hud.rect(xx - 1.5 * u, xy - 1.5 * u, xw + 3.0 * u, xh + 3.0 * u, rgba(0.0, 0.0, 0.0, 0.55));
+            self.hud.rect(xx, xy, xw, xh, rgba(0.10, 0.16, 0.10, 0.9));
+            self.hud.rect(xx, xy, xw * frac, xh, rgba(0.42, 0.82, 0.30, 0.96));
+            let lvl_txt = format!("LV {}", self.player.level);
+            self.hud.text(xx + xw + 8.0 * u, xy - 4.0 * u, &lvl_txt, 0.85 * u, rgba(0.80, 1.0, 0.70, 0.92));
+        }
+
         // mana bar (survival)
         if survival {
             let mw = 180.0 * u;
@@ -11171,6 +11318,9 @@ impl Renderer {
         if self.in_achievements {
             self.build_achievements_hud(w, h, u);
         }
+        if self.in_skills {
+            self.build_skills_hud(w, h, u);
+        }
         // inventory / crafting / furnace / creative screens
         if self.inventory_open {
             self.hud.rect(0.0, 0.0, w, h, rgba(0.0, 0.0, 0.0, 0.55));
@@ -11241,6 +11391,14 @@ impl Renderer {
             let daylight = self.world.daylight();
             lines.push(format!("TIME {:02}:{:02}   DAYLIGHT {:.2}   FLYING {}   GROUND {}", hours as i32, (hours.fract() * 60.0) as i32, daylight, self.player.flying, self.player.on_ground));
             lines.push(format!("HEALTH {:.0}/20   HUNGER {:.0}/20   MODE {:?}", self.player.health, self.player.hunger, self.player.mode));
+            lines.push(format!(
+                "LEVEL {}   XP {:.0}/{:.0}   SKILL POINTS {}   SKILLS {:?}",
+                self.player.level,
+                self.player.xp,
+                crate::player::Player::xp_needed(self.player.level),
+                self.player.skill_points,
+                self.player.skills
+            ));
             lines.push(format!("WATER {}   PARTICLES {}   ITEMS {}   MOBS {}", self.player.in_water, self.particles.len(), self.item_entities.len(), self.mobs.len()));
             if let Some((name, pos)) = &self.debug_target {
                 lines.push(format!("TARGET {} @ {} {} {}", name, pos.x, pos.y, pos.z));

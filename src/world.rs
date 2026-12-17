@@ -7842,6 +7842,16 @@ impl World {
                 crate::items::write_stack(&mut out, *s);
             }
         }
+        // character level, xp and skills (tag 0xF1; omitted when still level 0 with no perks)
+        if player.level > 0 || player.skill_points > 0 || player.xp > 0.0 || player.skills.iter().any(|&v| v > 0) {
+            out.push(0xF1);
+            out.extend_from_slice(&player.level.to_le_bytes());
+            out.extend_from_slice(&player.xp.to_le_bytes());
+            out.extend_from_slice(&player.skill_points.to_le_bytes());
+            for s in player.skills {
+                out.push(s);
+            }
+        }
         out
     }
 
@@ -8360,6 +8370,18 @@ impl World {
             if ok {
                 player.inv.runes = runes;
             }
+        }
+        // optional trailing skills section (tag 0xF1): level, xp, points and perk levels
+        if r.pos < data.len() && data[r.pos] == 0xF1 {
+            r.pos += 1;
+            player.level = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(99);
+            player.xp = f32::from_le_bytes(r.take(4)?.try_into().ok()?).clamp(0.0, 100_000.0);
+            player.skill_points = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(1000);
+            let mut skills = [0u8; crate::player::SKILL_COUNT];
+            for s in skills.iter_mut() {
+                *s = r.take(1)?[0].min(crate::player::SKILL_MAX);
+            }
+            player.skills = skills;
         }
         if !is_mcr11 {
             // legacy saves used item ids 100..153 which now overlap the block registry
@@ -10476,6 +10498,23 @@ mod tests {
         assert_eq!(loaded.inv.accessories[1].map(|s| s.id), Some(crate::items::ITEM_RING_FORTUNE));
         assert_eq!(loaded.inv.accessories[2].map(|s| s.id), Some(crate::items::ITEM_AMULET_WARD));
         assert_eq!(loaded.inv.accessories[3].map(|s| s.id), Some(crate::items::ITEM_BELT_FEATHER));
+    }
+
+    #[test]
+    fn level_and_skills_save_roundtrip() {
+        let w = World::new(8);
+        let mut p = crate::player::Player::new(w.spawn);
+        p.add_xp(500.0);
+        p.skills[crate::player::SKILL_MIGHT] = 4;
+        p.skills[crate::player::SKILL_FORTUNE] = 2;
+        let before = (p.level, p.skill_points, p.skills);
+        let ps = crate::player::PlayerSave::from_player(&p);
+        let data = w.encode_save(&ps, &[]);
+        let path = std::env::temp_dir().join(format!("mcr_skill_save_{}.bin", std::process::id()));
+        std::fs::write(&path, &data).unwrap();
+        let (_, loaded, _, _) = World::load_full(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((loaded.level, loaded.skill_points, loaded.skills), before);
     }
 
     #[test]

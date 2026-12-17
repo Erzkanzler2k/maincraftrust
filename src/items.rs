@@ -1152,6 +1152,36 @@ pub fn crop_harvest(block: u8, rng: &mut Rng) -> Vec<ItemStack> {
     }
 }
 
+/// Experience awarded for defeating a mob (bosses give a large boost).
+pub fn mob_xp(kind: MobKind) -> f32 {
+    match kind {
+        MobKind::EnderDragon => 300.0,
+        MobKind::AncientGolem => 160.0,
+        MobKind::CrystalWarden | MobKind::FrostTitan | MobKind::SkyWarden => 180.0,
+        MobKind::Lich | MobKind::ArenaChampion => 150.0,
+        MobKind::Raider => 10.0,
+        MobKind::CrystalCrawler | MobKind::IceWraith => 12.0,
+        MobKind::Scorpion => 8.0,
+        MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Piglin | MobKind::WitherSkeleton => 6.0,
+        MobKind::IronGolem => 20.0,
+        MobKind::Enderman => 14.0,
+        MobKind::Pig | MobKind::Sheep | MobKind::Cow | MobKind::Wolf | MobKind::Horse | MobKind::Cat | MobKind::Parrot | MobKind::Bat => 1.5,
+    }
+}
+
+/// Experience awarded for mining an ore block.
+pub fn block_xp(block: u8) -> f32 {
+    match block {
+        COAL_ORE => 2.0,
+        COPPER_ORE | REDSTONE_ORE | NETHER_QUARTZ_ORE => 3.0,
+        IRON_ORE => 4.0,
+        GOLD_ORE => 5.0,
+        DIAMOND_ORE => 8.0,
+        AETHER_ORE => 6.0,
+        _ => 0.0,
+    }
+}
+
 pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
     let n = 1 + rng.int(2) as u8;
     let mut out = match kind {
@@ -2626,6 +2656,15 @@ pub fn creative_blocks() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xp_rewards_scale_with_threat_and_ore() {
+        assert!(mob_xp(MobKind::EnderDragon) > mob_xp(MobKind::Zombie));
+        assert!(mob_xp(MobKind::Lich) >= 100.0);
+        assert!(mob_xp(MobKind::Pig) > 0.0);
+        assert!(block_xp(DIAMOND_ORE) > block_xp(COAL_ORE));
+        assert_eq!(block_xp(STONE), 0.0);
+    }
 
     #[test]
     fn extra_crops_dishes_pets_and_village_goods() {
