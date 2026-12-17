@@ -4793,6 +4793,17 @@ impl Renderer {
                 self.world.update_pressure_plates(&occupied);
             }
             self.world.tick_observers(dt);
+            if !self.net_is_client() {
+                let crop_changes = self.world.tick_crops(dt);
+                for ((cx, cy, cz), cid) in crop_changes {
+                    self.net_block_changed(cx, cy, cz, cid);
+                    let dx = cx as f32 + 0.5 - self.player.pos.x;
+                    let dz = cz as f32 + 0.5 - self.player.pos.z;
+                    if dx * dx + dz * dz < 24.0 * 24.0 && self.mob_rng.f32() < 0.5 {
+                        self.spawn_particles_at(Vec3::new(cx as f32 + 0.5, cy as f32 + 0.3, cz as f32 + 0.5), def(cid).top, 3);
+                    }
+                }
+            }
             let tnt_blasts = self.world.tick_tnt(dt);
             for bp in tnt_blasts {
                 self.apply_tnt_blast(bp);
@@ -6698,6 +6709,79 @@ impl Renderer {
                 }
             }
         }
+        // farming: fertilize crops, plant seeds/produce on farmland, till soil with a shovel
+        if rclick && !rclick_used {
+            if let Some(h) = hit {
+                if held.map(|s| s.id) == Some(items::ITEM_FERTILIZER) && is_crop(h.id) {
+                    if let Some(next) = crate::block::crop_next(h.id) {
+                        if self.world.set_block(h.block.x, h.block.y, h.block.z, next) {
+                            self.net_block_changed(h.block.x, h.block.y, h.block.z, next);
+                            if crate::block::crop_stage(next) >= 2 {
+                                self.world.crop_growth.remove(&(h.block.x, h.block.y, h.block.z));
+                            }
+                            if !creative {
+                                self.consume_held(1);
+                            }
+                            let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.35, h.block.z as f32 + 0.5);
+                            self.spawn_particles_at(c, atlas::t::CAVE_MOSS, 10);
+                            self.audio.play(Sfx::Craft, Some(c));
+                            self.place_cooldown = 0.25;
+                            rclick_used = true;
+                        }
+                    } else {
+                        self.toast = Some(("ALREADY RIPE".into(), 1.2));
+                        self.audio.play(Sfx::CraftFail, None);
+                        rclick_used = true;
+                    }
+                } else if let Some(st) = held {
+                    if let Some(crop) = items::seed_crop_block(st.id) {
+                        let target = h.block + h.normal;
+                        if h.id == FARMLAND
+                            && h.normal == IVec3::new(0, 1, 0)
+                            && self.world.get_block(target.x, target.y, target.z) == AIR
+                        {
+                            if self.world.set_block(target.x, target.y, target.z, crop) {
+                                self.world.crop_growth.insert((target.x, target.y, target.z), 0.0);
+                                self.world.notify_fluid(target.x, target.y, target.z);
+                                self.net_block_changed(target.x, target.y, target.z, crop);
+                                if !creative {
+                                    self.consume_held(1);
+                                }
+                                let c = Vec3::new(target.x as f32 + 0.5, target.y as f32 + 0.3, target.z as f32 + 0.5);
+                                self.spawn_particles_at(c, def(crop).top, 6);
+                                self.audio.play(Sfx::BlockPlace(FARMLAND), Some(c));
+                                self.place_cooldown = 0.2;
+                                self.ach("farming");
+                                rclick_used = true;
+                            }
+                        }
+                    } else if let Some((ToolKind::Shovel, _)) = items::tool_info(st.id) {
+                        if matches!(h.id, GRASS | DIRT | PODZOL) {
+                            let (ax, ay, az) = (h.block.x, h.block.y + 1, h.block.z);
+                            let above_id = self.world.get_block(ax, ay, az);
+                            if above_id == AIR || (is_plant(above_id) && above_id != DOOR_OPEN) {
+                                if self.world.set_block(h.block.x, h.block.y, h.block.z, FARMLAND) {
+                                    if above_id != AIR {
+                                        self.world.set_block(ax, ay, az, AIR);
+                                        self.net_block_changed(ax, ay, az, AIR);
+                                    }
+                                    self.net_block_changed(h.block.x, h.block.y, h.block.z, FARMLAND);
+                                    self.world.notify_fluid(h.block.x, h.block.y, h.block.z);
+                                    if !creative && self.damage_held_tool(1) {
+                                        self.audio.play(Sfx::ToolBreak, None);
+                                    }
+                                    let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.55, h.block.z as f32 + 0.5);
+                                    self.spawn_particles_at(c, atlas::t::DIRT, 8);
+                                    self.audio.play(Sfx::BlockPlace(FARMLAND), Some(c));
+                                    self.place_cooldown = 0.25;
+                                    rclick_used = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // drinking a potion applies its effect and consumes the bottle
         if rclick && !rclick_used {
             if let Some(st) = held {
@@ -6956,6 +7040,15 @@ impl Renderer {
                             if h_item.id == items::ITEM_GOLDEN_FISH_STEW {
                                 self.player.add_effect(items::EFFECT_REGEN, 5.0);
                             }
+                            if h_item.id == items::ITEM_GARDEN_SALAD {
+                                self.player.add_effect(items::EFFECT_REGEN, 3.0);
+                            }
+                            if h_item.id == items::ITEM_ROASTED_VEGGIES {
+                                self.player.add_effect(items::EFFECT_REGEN, 2.0);
+                            }
+                            if h_item.id == items::ITEM_SPICED_TOMATO_STEW {
+                                self.player.add_effect(items::EFFECT_REGEN, 5.0);
+                            }
                             self.audio.play(Sfx::Eat, None);
                             let name = items::item_props(h_item.id).name;
                             if rotten && self.mob_rng.f32() < 0.3 {
@@ -7168,6 +7261,9 @@ impl Renderer {
                                 // player-placed chests/barrels start empty (no generated chest loot)
                                 self.world.chests.insert((target.x, target.y, target.z), items::ChestState::default());
                             }
+                            if is_crop(sel) && crate::block::crop_stage(sel) < 2 {
+                                self.world.crop_growth.insert((target.x, target.y, target.z), 0.0);
+                            }
                             if sel == CRAFTING_TABLE { self.ach("bench"); }
                             if sel == FURNACE { self.ach("furnace"); }
                             let pc = Vec3::new(target.x as f32 + 0.5, target.y as f32 + 0.5, target.z as f32 + 0.5);
@@ -7192,6 +7288,18 @@ impl Renderer {
         if id == AMETHYST_BLOCK { self.ach("amethyst"); }
         if matches!(id, TALL_GRASS | DRY_GRASS) && !creative && self.mob_rng.f32() < 0.35 {
             self.scatter_item(Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.4, pos.z as f32 + 0.5), ItemStack::new(items::ITEM_WHEAT, 1));
+        }
+        if matches!(id, TALL_GRASS | DRY_GRASS | FERN) && !creative && self.mob_rng.f32() < 0.45 {
+            self.scatter_item(Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.4, pos.z as f32 + 0.5), ItemStack::new(items::ITEM_SEEDS, 1));
+        }
+        if is_crop(id) {
+            self.world.crop_growth.remove(&(pos.x, pos.y, pos.z));
+            if !creative {
+                let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.4, pos.z as f32 + 0.5);
+                for drop in items::crop_harvest(id, &mut self.mob_rng) {
+                    self.scatter_item(c, drop);
+                }
+            }
         }
         self.audio.play(Sfx::BlockBreak(id), Some(Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.5, pos.z as f32 + 0.5)));
         let above = self.world.get_block(pos.x, pos.y + 1, pos.z);
@@ -7223,6 +7331,9 @@ impl Renderer {
         }
         self.spawn_break_particles(pos, id);
         if is_plant(above) && above != DOOR_OPEN {
+            if is_crop(above) {
+                self.world.crop_growth.remove(&(pos.x, pos.y + 1, pos.z));
+            }
             self.world.set_block(pos.x, pos.y + 1, pos.z, AIR);
             self.world.notify_fluid(pos.x, pos.y + 1, pos.z);
             self.net_block_changed(pos.x, pos.y + 1, pos.z, AIR);

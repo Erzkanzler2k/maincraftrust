@@ -998,6 +998,36 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Фермерство и кулинария
+
+- **Грядки**: ПКМ **лопатой** по траве/земле/подзолу превращает блок в **Farmland**
+  (трава сверху убирается, лопата теряет 1 прочность).
+- **Посев**: ПКМ семенами/овощем по вспаханной земле (верхняя грань, сверху воздух):
+  - **Wheat Seeds** → Wheat (3 стадии: ростки → стебли → спелые колосья);
+  - **Carrot** → Carrot (ростки → ботва → цветущая морковь);
+  - **Potato** → Potato (ростки → куст → цветущий картофель);
+  - **Tomato** → Tomato (ростки → плети → красные томаты).
+  Семена и овощи для посева расходуются (в креативе — нет). Семена падают с высокой травы,
+  сухой травы и папоротника (45%).
+- **Рост**: каждая стадия занимает ~12 с базово; скорость зависит от **сезона**
+  (лето ×1.25, весна ×1.15, осень ×0.75, зима ×0.25), дня/ночи (×0.55…1.0) и грядки
+  (на Farmland ×1.0, иначе ×0.25). Таймеры роста сохраняются в сейв (секция `0xEE`),
+  растут только на хосте и синхронизируются клиентам.
+- **Урожай**: слом спелого растения даёт 1–2 плода + 1–2 семени/клубня/овоща для
+  пересадки; неспелое возвращает 1 посевной предмет. (Пшеница — Wheat + Wheat Seeds,
+  морковь/картофель/томат — сами себя.)
+- **Fertilizer** (кость + гнилая плоть → 2 шт.): ПКМ по растущему растению — мгновенно
+  следующая стадия; спелое — `ALREADY RIPE`.
+- **Новые блюда**:
+  - **Baked Potato** — картофель в печи (сытость +6);
+  - **Garden Salad** (томат + морковь + одуванчик): +9 и регенерация 3 с;
+  - **Roasted Veggies** (морковь + картофель + томат): +10 и регенерация 2 с;
+  - **Potato Soup** (2 картофеля + красный гриб + хлеб): +10;
+  - **Farmers Pie** (3 пшеницы + морковь + картофель + томат): +12;
+  - **Spiced Tomato Stew** (2 томата + красный гриб + стейк): +13 и регенерация 5 с.
+  Сырые морковь/картофель/томат тоже съедобны (+3/+1/+3), картофель можно запечь в печи.
+- **Достижение** «Green Thumb» — посадить первый урожай.
+
 ## Сезоны и погода
 
 - **Времена года**: 4 сезона по 4 игровых дня (сутки = 1200 с), полный год — 16 дней.
@@ -1503,8 +1533,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking)
 ```
 
 ## Чего пока нет

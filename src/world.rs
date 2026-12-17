@@ -419,6 +419,8 @@ pub struct World {
     fire_tick_count: u64,
     /// optional weather override for tests/debug (None = derived from seed + time)
     pub weather_forced: Option<Weather>,
+    /// planted crop growth timers: position -> seconds accumulated toward the next stage
+    pub crop_growth: HashMap<(i32, i32, i32), f32>,
     /// village reputation keyed by region cell (rx, rz); higher = discounts, low = refusal
     pub reputation: HashMap<(i32, i32), i32>,
     /// persisted villager trade states: (rx, rz, villager index, offer index) -> (uses, demand)
@@ -481,6 +483,7 @@ impl World {
             fire_timer: 0.0,
             fire_tick_count: 0,
             weather_forced: None,
+            crop_growth: HashMap::new(),
             reputation: HashMap::new(),
             trade_states: HashMap::new(),
             observers: HashMap::new(),
@@ -7368,6 +7371,19 @@ impl World {
                 out.push(0);
             }
         }
+        // planted crop growth timers (tag 0xEE; omitted when no crops are growing)
+        if !self.crop_growth.is_empty() {
+            out.push(0xEE);
+            let mut keys: Vec<(i32, i32, i32)> = self.crop_growth.keys().copied().collect();
+            keys.sort();
+            out.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+            for k in keys {
+                out.extend_from_slice(&k.0.to_le_bytes());
+                out.extend_from_slice(&k.1.to_le_bytes());
+                out.extend_from_slice(&k.2.to_le_bytes());
+                out.extend_from_slice(&self.crop_growth[&k].to_le_bytes());
+            }
+        }
         out
     }
 
@@ -7845,6 +7861,18 @@ impl World {
                 });
             }
         }
+        // optional trailing crop growth section (tag 0xEE)
+        if r.pos < data.len() && data[r.pos] == 0xEE {
+            r.pos += 1;
+            let n = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(100_000);
+            for _ in 0..n {
+                let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let g = f32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                world.crop_growth.insert((x, y, z), g.clamp(0.0, 60.0));
+            }
+        }
         if !is_mcr11 {
             // legacy saves used item ids 100..153 which now overlap the block registry
             fn mig(s: &mut Option<crate::items::ItemStack>) {
@@ -7876,6 +7904,55 @@ impl World {
             }
         }
         Some((world, player, mobs, other))
+    }
+
+    /// Planted crops grow through three stages on a timer, sped or slowed by the season,
+    /// daylight and whether they still stand on farmland. Returns (pos, new block) changes.
+    pub fn tick_crops(&mut self, dt: f32) -> Vec<((i32, i32, i32), u8)> {
+        let mut changes = Vec::new();
+        if self.crop_growth.is_empty() {
+            return changes;
+        }
+        let stage_secs: f32 = 12.0;
+        let season_mult = match self.season() {
+            Season::Spring => 1.15,
+            Season::Summer => 1.25,
+            Season::Autumn => 0.75,
+            Season::Winter => 0.25,
+        };
+        let light_mult = 0.55 + 0.45 * self.daylight();
+        let mut remove = Vec::new();
+        let keys: Vec<(i32, i32, i32)> = self.crop_growth.keys().copied().collect();
+        for pos in keys {
+            let id = self.get_block(pos.0, pos.1, pos.2);
+            if !crate::block::is_crop(id) || crate::block::crop_stage(id) >= 2 {
+                remove.push(pos);
+                continue;
+            }
+            let on_farm = self.get_block(pos.0, pos.1 - 1, pos.2) == FARMLAND;
+            let rate = if on_farm { 1.0 } else { 0.25 };
+            let mut advance = false;
+            if let Some(g) = self.crop_growth.get_mut(&pos) {
+                *g += dt * season_mult * light_mult * rate;
+                if *g >= stage_secs {
+                    *g = 0.0;
+                    advance = true;
+                }
+            }
+            if advance {
+                if let Some(next) = crate::block::crop_next(id) {
+                    let _ = self.set_block(pos.0, pos.1, pos.2, next);
+                    changes.push((pos, next));
+                    if crate::block::crop_stage(next) >= 2 {
+                        remove.push(pos);
+                    }
+                }
+            }
+        }
+        for pos in remove {
+            self.crop_growth.remove(&pos);
+        }
+        changes
     }
 
     /// Sun direction for the current time of day (unit vector pointing to the sun).
@@ -9846,6 +9923,50 @@ mod tests {
         b.time = a.time;
         assert_eq!(a.season(), b.season());
         assert_eq!(a.weather(), b.weather());
+    }
+
+    #[test]
+    fn planted_crops_grow_through_stages_and_save() {
+        use crate::block::{CARROT_0, CARROT_2, FARMLAND, WHEAT_0, WHEAT_2};
+        let mut w = World::new(11);
+        // flatten a small area and plant wheat on farmland; quicken with summer + daylight
+        w.time = 5.0 * DAY_LENGTH + 0.5 * DAY_LENGTH; // summer noon
+        let (x, z) = (8, 8);
+        w.ensure_chunk(0, 0);
+        w.set_block(x, 80, z, FARMLAND);
+        w.set_block(x, 81, z, WHEAT_0);
+        w.crop_growth.insert((x, 81, z), 0.0);
+        let mut grew_to_2 = false;
+        for _ in 0..200 {
+            let ch = w.tick_crops(0.25);
+            if w.get_block(x, 81, z) == WHEAT_2 {
+                grew_to_2 = true;
+                assert!(ch.iter().any(|&(p, id)| p == (x, 81, z) && id == WHEAT_2));
+                break;
+            }
+        }
+        assert!(grew_to_2, "wheat should ripen on farmland");
+        assert!(!w.crop_growth.contains_key(&(x, 81, z)), "ripe crops stop ticking");
+        // a carrot sprout without farmland grows much slower and does not vanish
+        w.set_block(x + 2, 80, z, crate::block::DIRT);
+        w.set_block(x + 2, 81, z, CARROT_0);
+        w.crop_growth.insert((x + 2, 81, z), 0.0);
+        for _ in 0..8 {
+            w.tick_crops(0.25);
+        }
+        assert_eq!(w.get_block(x + 2, 81, z), CARROT_0, "off-farm crops grow slowly");
+        // save roundtrip keeps the growth timers
+        w.crop_growth.insert((x + 2, 81, z), 7.5);
+        let pl = crate::player::Player::new(w.spawn);
+        let data = w.encode_save(&crate::player::PlayerSave::from_player(&pl), &[]);
+        let dir = std::env::temp_dir().join(format!("mcr_crop_save_{}.bin", std::process::id()));
+        std::fs::write(&dir, &data).unwrap();
+        let (mut loaded, _, _, _) = World::load_full(dir.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&dir);
+        loaded.ensure_chunk(0, 0);
+        assert_eq!(loaded.get_block(x, 81, z), WHEAT_2);
+        assert_eq!(loaded.crop_growth.get(&(x + 2, 81, z)).copied(), Some(7.5));
+        assert_eq!(CARROT_2 - CARROT_0, 2);
     }
 
     #[test]

@@ -176,6 +176,18 @@ pub const PIKE_DUR: u16 = 450;
 pub const FLAX_MACE_DUR: u16 = 800;
 pub const FROST_DAGGER_DUR: u16 = 350;
 pub const TITAN_MAUL_DUR: u16 = 1200;
+// farming & cooking items (ids 400..406 are mod items / Titan armor)
+pub const ITEM_SEEDS: u16 = 398;
+pub const ITEM_CARROT: u16 = 399;
+pub const ITEM_POTATO: u16 = 407;
+pub const ITEM_BAKED_POTATO: u16 = 408;
+pub const ITEM_TOMATO: u16 = 409;
+pub const ITEM_FERTILIZER: u16 = 410;
+pub const ITEM_GARDEN_SALAD: u16 = 411;
+pub const ITEM_ROASTED_VEGGIES: u16 = 412;
+pub const ITEM_POTATO_SOUP: u16 = 413;
+pub const ITEM_FARMERS_PIE: u16 = 414;
+pub const ITEM_SPICED_TOMATO_STEW: u16 = 415;
 
 // ---- enchantments ----
 pub const ENCH_SHARPNESS: u8 = 0;
@@ -698,6 +710,17 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_CLOUD_FEATHER => ItemProps { name: "CLOUD FEATHER", tile: t::WOOL_WHITE, max_stack: 8, tool: None, food: None },
         ITEM_FISH_BAIT => ItemProps { name: "FISH BAIT", tile: t::STRING, max_stack: 32, tool: None, food: None },
         ITEM_TITAN_MAUL => ItemProps { name: "TITAN MAUL", tile: t::HAMMER, max_stack: 1, tool: None, food: None },
+        ITEM_SEEDS => ItemProps { name: "WHEAT SEEDS", tile: t::TALL_GRASS, max_stack: 64, tool: None, food: None },
+        ITEM_CARROT => ItemProps { name: "CARROT", tile: t::WOOL_WHITE + 2, max_stack: 64, tool: None, food: Some((3.0, false)) },
+        ITEM_POTATO => ItemProps { name: "POTATO", tile: t::DIRT, max_stack: 64, tool: None, food: Some((1.0, false)) },
+        ITEM_BAKED_POTATO => ItemProps { name: "BAKED POTATO", tile: t::FOOD_BASE + 1, max_stack: 64, tool: None, food: Some((6.0, false)) },
+        ITEM_TOMATO => ItemProps { name: "TOMATO", tile: t::WOOL_WHITE + 1, max_stack: 64, tool: None, food: Some((3.0, false)) },
+        ITEM_FERTILIZER => ItemProps { name: "FERTILIZER", tile: t::BONE, max_stack: 64, tool: None, food: None },
+        ITEM_GARDEN_SALAD => ItemProps { name: "GARDEN SALAD", tile: t::FOOD_BASE + 6, max_stack: 64, tool: None, food: Some((9.0, false)) },
+        ITEM_ROASTED_VEGGIES => ItemProps { name: "ROASTED VEGGIES", tile: t::FOOD_BASE + 5, max_stack: 64, tool: None, food: Some((10.0, false)) },
+        ITEM_POTATO_SOUP => ItemProps { name: "POTATO SOUP", tile: t::FOOD_BASE + 5, max_stack: 16, tool: None, food: Some((10.0, false)) },
+        ITEM_FARMERS_PIE => ItemProps { name: "FARMERS PIE", tile: t::FOOD_BASE + 3, max_stack: 16, tool: None, food: Some((12.0, false)) },
+        ITEM_SPICED_TOMATO_STEW => ItemProps { name: "SPICED TOMATO STEW", tile: t::FOOD_BASE + 2, max_stack: 16, tool: None, food: Some((13.0, false)) },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -979,6 +1002,37 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
                 None
             }
         }
+    }
+}
+
+/// Crop plant block planted by this seed/produce item, if any.
+pub fn seed_crop_block(id: u16) -> Option<u8> {
+    match id {
+        ITEM_SEEDS => Some(crate::block::WHEAT_0),
+        ITEM_CARROT => Some(crate::block::CARROT_0),
+        ITEM_POTATO => Some(crate::block::POTATO_0),
+        ITEM_TOMATO => Some(crate::block::TOMATO_0),
+        _ => None,
+    }
+}
+
+/// Drops when a crop block is broken: ripe crops give 1-2 produce + 1-2 seeds, young plants
+/// give back one seed item to replant.
+pub fn crop_harvest(block: u8, rng: &mut Rng) -> Vec<ItemStack> {
+    let base = crate::block::crop_base(block);
+    let stage = crate::block::crop_stage(block);
+    let (produce, seed) = match base {
+        crate::block::WHEAT_0 => (ITEM_WHEAT, ITEM_SEEDS),
+        crate::block::CARROT_0 => (ITEM_CARROT, ITEM_CARROT),
+        crate::block::POTATO_0 => (ITEM_POTATO, ITEM_POTATO),
+        _ => (ITEM_TOMATO, ITEM_TOMATO),
+    };
+    if stage >= 2 {
+        let n = 1 + rng.int(2) as u8;
+        let s = 1 + rng.int(2) as u8;
+        vec![ItemStack::new(produce, n), ItemStack::new(seed, s)]
+    } else {
+        vec![ItemStack::new(seed, 1)]
     }
 }
 
@@ -1709,6 +1763,37 @@ pub fn recipes() -> &'static [Recipe] {
         v.push(Recipe { result: ItemStack::new(armor_item(4, 1), 1), pattern: &["A A", "AAA", "AAA"], key: key(alloy.clone()) });
         v.push(Recipe { result: ItemStack::new(armor_item(4, 2), 1), pattern: &["AAA", "A A", "A A"], key: key(alloy.clone()) });
         v.push(Recipe { result: ItemStack::new(armor_item(4, 3), 1), pattern: &["A A", "A A"], key: key(alloy) });
+        // farming & cooking recipes
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FERTILIZER, 2),
+            pattern: &["BR"],
+            key: key(vec![('B', Item(ITEM_BONE)), ('R', Item(FOOD_ITEM_BASE + 6))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_GARDEN_SALAD, 1),
+            pattern: &["TC", "D "],
+            key: key(vec![('T', Item(ITEM_TOMATO)), ('C', Item(ITEM_CARROT)), ('D', Item(DANDELION as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_ROASTED_VEGGIES, 1),
+            pattern: &["CPT"],
+            key: key(vec![('C', Item(ITEM_CARROT)), ('P', Item(ITEM_POTATO)), ('T', Item(ITEM_TOMATO))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_POTATO_SOUP, 1),
+            pattern: &["PP", "MB"],
+            key: key(vec![('P', Item(ITEM_POTATO)), ('M', Item(MUSHROOM_CAP_RED as u16)), ('B', Item(ITEM_BREAD))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FARMERS_PIE, 1),
+            pattern: &["WWW", "CPT"],
+            key: key(vec![('W', Item(ITEM_WHEAT)), ('C', Item(ITEM_CARROT)), ('P', Item(ITEM_POTATO)), ('T', Item(ITEM_TOMATO))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_SPICED_TOMATO_STEW, 1),
+            pattern: &["TT", "MR"],
+            key: key(vec![('T', Item(ITEM_TOMATO)), ('M', Item(MUSHROOM_CAP_RED as u16)), ('R', Item(FOOD_ITEM_BASE + 3))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
@@ -1915,6 +2000,7 @@ pub fn smelt_result(id: u16) -> Option<u16> {
         x if x == FOOD_ITEM_BASE + 2 => Some(FOOD_ITEM_BASE + 3),
         x if x == FOOD_ITEM_BASE + 4 => Some(FOOD_ITEM_BASE + 5),
         x if x == ITEM_RAW_FISH => Some(ITEM_COOKED_FISH),
+        x if x == ITEM_POTATO => Some(ITEM_BAKED_POTATO),
         _ => None,
     }
 }
@@ -2157,6 +2243,25 @@ pub fn creative_blocks() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn farming_items_recipes_and_harvest() {
+        assert_eq!(seed_crop_block(ITEM_SEEDS), Some(crate::block::WHEAT_0));
+        assert_eq!(seed_crop_block(ITEM_CARROT), Some(crate::block::CARROT_0));
+        assert_eq!(seed_crop_block(ITEM_POTATO), Some(crate::block::POTATO_0));
+        assert_eq!(seed_crop_block(ITEM_TOMATO), Some(crate::block::TOMATO_0));
+        assert_eq!(smelt_result(ITEM_POTATO), Some(ITEM_BAKED_POTATO));
+        let mut rng = Rng::new(5);
+        let ripe = crop_harvest(crate::block::WHEAT_2, &mut rng);
+        assert!(ripe.iter().any(|s| s.id == ITEM_WHEAT && s.count >= 1));
+        assert!(ripe.iter().any(|s| s.id == ITEM_SEEDS && s.count >= 1));
+        let young = crop_harvest(crate::block::TOMATO_0, &mut rng);
+        assert_eq!(young.len(), 1);
+        assert_eq!(young[0].id, ITEM_TOMATO);
+        assert!(recipes().iter().any(|r| r.result.id == ITEM_FERTILIZER));
+        assert!(recipes().iter().any(|r| r.result.id == ITEM_FARMERS_PIE));
+        assert_eq!(item_props(ITEM_GARDEN_SALAD).food, Some((9.0, false)));
+    }
 
     #[test]
     fn item_props_are_sane() {

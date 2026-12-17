@@ -182,6 +182,19 @@ pub const AETHER_STONE: u8 = 139;
 pub const AETHER_GRASS: u8 = 140;
 pub const AETHER_ORE: u8 = 141;
 pub const AETHER_PORTAL: u8 = 142;
+// farm crops: 3 growth stages per crop (0 sprout, 1 growing, 2 ripe)
+pub const WHEAT_0: u8 = 143;
+pub const WHEAT_1: u8 = 144;
+pub const WHEAT_2: u8 = 145;
+pub const CARROT_0: u8 = 146;
+pub const CARROT_1: u8 = 147;
+pub const CARROT_2: u8 = 148;
+pub const POTATO_0: u8 = 149;
+pub const POTATO_1: u8 = 150;
+pub const POTATO_2: u8 = 151;
+pub const TOMATO_0: u8 = 152;
+pub const TOMATO_1: u8 = 153;
+pub const TOMATO_2: u8 = 154;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -208,7 +221,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 143;
+pub const BLOCK_COUNT: usize = 155;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -392,11 +405,55 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: AETHER_GRASS, ..cube("Aether Grass", t::SAVANNA_TOP, t::END_STONE, t::SAVANNA_SIDE, true, 0.6) }, // 140
     BlockDef { drop: AETHER_ORE, ..cube("Aether Ore", t::DIAMOND_ORE, t::END_STONE, t::DIAMOND_ORE, true, 2.4) }, // 141
     BlockDef { name: "Aether Portal", kind: BlockKind::Plant, top: t::END_PORTAL, bottom: t::END_PORTAL, side: t::END_PORTAL, solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: true }, // 142
+    plant("Wheat Sprouts", t::TALL_GRASS, AIR),      // 143
+    plant("Wheat Stalks", t::FERN, AIR),             // 144
+    plant("Ripe Wheat", t::DRY_GRASS, AIR),          // 145
+    plant("Carrot Sprouts", t::TALL_GRASS, AIR),     // 146
+    plant("Carrot Tops", t::FERN, AIR),              // 147
+    plant("Ripe Carrots", t::WHITE_FLOWER, AIR),     // 148
+    plant("Potato Sprouts", t::TALL_GRASS, AIR),     // 149
+    plant("Potato Plants", t::FERN, AIR),            // 150
+    plant("Flowering Potatoes", t::BLUE_FLOWER, AIR), // 151
+    plant("Tomato Sprouts", t::FERN, AIR),           // 152
+    plant("Tomato Vines", t::TALL_GRASS, AIR),       // 153
+    plant("Ripe Tomatoes", t::POPPY, AIR),           // 154
 ];
 
-/// First id reserved for dynamic data-driven mod blocks (max 5: 143..147).
-pub const MOD_BLOCK_BASE: u8 = 143;
+/// First id reserved for dynamic data-driven mod blocks (max 5: 155..159).
+pub const MOD_BLOCK_BASE: u8 = 155;
 pub const MOD_BLOCK_COUNT: u8 = 5;
+
+/// True for any crop plant block (sprout/growing/ripe).
+#[inline]
+pub fn is_crop(id: u8) -> bool {
+    (WHEAT_0..=TOMATO_2).contains(&id)
+}
+
+/// Growth stage 0 (sprout), 1 (growing) or 2 (ripe). 255 for non-crops.
+#[inline]
+pub fn crop_stage(id: u8) -> u8 {
+    if is_crop(id) {
+        (id - WHEAT_0) % 3
+    } else {
+        255
+    }
+}
+
+/// First stage block of the same crop (WHEAT_0 / CARROT_0 / POTATO_0 / TOMATO_0).
+#[inline]
+pub fn crop_base(id: u8) -> u8 {
+    WHEAT_0 + ((id - WHEAT_0) / 3) * 3
+}
+
+/// Next growth stage, or None when the crop is already ripe.
+#[inline]
+pub fn crop_next(id: u8) -> Option<u8> {
+    if is_crop(id) && crop_stage(id) < 2 {
+        Some(id + 1)
+    } else {
+        None
+    }
+}
 
 #[inline]
 pub fn def(id: u8) -> &'static BlockDef {
