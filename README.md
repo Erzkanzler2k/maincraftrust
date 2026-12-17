@@ -998,13 +998,40 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Сезоны и погода
+
+- **Времена года**: 4 сезона по 4 игровых дня (сутки = 1200 с), полный год — 16 дней.
+  Сезон выводится из мирового времени (`season_index()`: **SPRING → SUMMER → AUTUMN → WINTER**),
+  поэтому сохраняется и синхронизируется в LAN автоматически, без изменения формата сейва.
+- **Смена сезона**: при переходе — тост `SPRING/SUMMER/AUTUMN/WINTER HAS BEGUN`, звук,
+  достижения **Turning of the Year** (увидеть смену сезона) и **Full Circle** (прожить полный
+  16-дневный год). В debug-оверлее (`F3`) — строка `SEASON … (…) WEATHER … YEAR …`.
+- **Сезонная погода** (циклы по 300 с, вероятности зависят от сезона):
+  - весна — дождь 30%, гроза 10%;
+  - лето — в основном ясно, дождь 20%, гроза 10%;
+  - осень — дождь 30%, гроза 10%, **туман** 10%;
+  - зима — дождь/снег 30%, гроза 10%, **туман** 20%.
+  - **Туман** (`Weather::Fog`): осадков нет, но туман плотно подступает (дистанция обзора
+    сжимается до ~26% от обычной), серый осенью и холодный сине-серый зимой; в Незере/Энде/Аэтере
+    погоды по-прежнему нет.
+  - **Зимой** осадки в умеренных биомах (равнины, леса и т.д.) выпадают **снегом**, а не дождём;
+    в пустыне/бедлендах/саванне всё так же сухо.
+- **Визуал сезонов** (шейдер): трава, растения и листва меняют оттенок —
+  весна: свежая светло-зелёная; лето: насыщенная тёмно-зелёная; осень: листва становится
+  янтарно-красной (сильнее к концу сезона), трава золотистее; зима: листва и трава покрываются
+  морозной поволокой. У боковой грани травы тонируется только зелёная кромка, земля остаётся
+  коричневой; цветущая вишня остаётся розовой.
+- **Сезонные частицы**: осенью в воздухе кружатся опавшие листья, зимой (кроме пустынь) — снежинки,
+  весной — редкие розоватые лепестки; биомные частицы (вишня, снег, светлячки и т.д.) остаются.
+
 ## Погода и грозы
 
-- **Цикл погоды**: детерминированно от сида и игрового времени, периоды по 300 с — ясно (~60%),
-  дождь (~30%), гроза (~10%). Сила осадков плавно нарастает/спадает за 20 с на границах цикла.
-  Погода выводится из `(seed, time)` — формат сохранения не меняется (MCR11).
+- **Цикл погоды**: детерминированно от сида и игрового времени, периоды по 300 с; базовое
+  распределение (ясно/дождь/гроза) смещается сезоном (см. «Сезоны и погода»). Сила осадков плавно
+  нарастает/спадает за 20 с на границах цикла. Погода выводится из `(seed, time)` — формат
+  сохранения не меняется (MCR11).
 - **По биомам**: в пустыне, бедлендах и саванне сухо; в снежных равнинах и тайге идёт **снег**;
-  в остальных биомах — **дождь**. В Незере погоды нет.
+  в остальных биомах — **дождь** (зимой — снег). В Незере погоды нет.
 - **Эффекты**: небо затягивается серым (шейдер), день темнеет, туман сереет и подтягивается;
   вокруг игрока падают частицы — быстрые сине-серые капли дождя или медленные белые снежинки
   (плотность пропорциональна силе осадков); звучит бесшовная петля дождя (затухает под землёй).
@@ -1476,8 +1503,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather)
 ```
 
 ## Чего пока нет

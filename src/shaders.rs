@@ -15,6 +15,7 @@ struct Globals {
     shader0: vec4<f32>, // bloom, godrays, saturation, contrast
     shader1: vec4<f32>, // exposure, vignette, grain, sharpen
     shader2: vec4<f32>, // caustics, warmth, wind, waves
+    season: vec4<f32>,  // x = season index (0 spring, 1 summer, 2 autumn, 3 winter), y = progress
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -161,6 +162,54 @@ fn sun_shadow(world: vec3<f32>, bias_world: f32) -> f32 {
     return mix(1.0, lit, fade);
 }
 
+/// Seasonal foliage tint: grass, tall plants and tree leaves shift with the season.
+/// Spring = fresh light green, Summer = deep green, Autumn = amber/red leaves, Winter = frosted
+/// pale foliage. Grass-side tiles only tint the green fringe, never the dirt below it.
+fn season_tint(tile: f32, base: vec3<f32>) -> vec3<f32> {
+    let s = floor(g.season.x + 0.5);
+    let p = clamp(g.season.y, 0.0, 1.0);
+    let is_grass = abs(tile) < 0.5 || abs(tile - 1.0) < 0.5;
+    let is_leaf = abs(tile - 11.0) < 0.5 || abs(tile - 15.0) < 0.5 || abs(tile - 72.0) < 0.5
+        || abs(tile - 75.0) < 0.5 || abs(tile - 76.0) < 0.5 || abs(tile - 246.0) < 0.5;
+    let is_plant = is_grass || abs(tile - 33.0) < 0.5 || abs(tile - 78.0) < 0.5;
+    if (!is_grass && !is_leaf && !is_plant) {
+        return base;
+    }
+    var mask = 1.0;
+    if (abs(tile - 1.0) < 0.5) {
+        // grass side: only green fringe pixels, leave the dirt brown
+        mask = smoothstep(0.0, 0.09, base.g - base.r);
+    }
+    let luma = dot(base, vec3<f32>(0.299, 0.587, 0.114));
+    var tinted = base;
+    if (s < 0.5) {
+        // spring: fresh light green, slightly brighter late in the season
+        tinted = base * vec3<f32>(1.07, 1.10, 0.93 + 0.05 * p);
+    } else if (s < 1.5) {
+        // summer: deep saturated green
+        tinted = base * vec3<f32>(1.04, 1.02, 0.88);
+    } else if (s < 2.5) {
+        // autumn: foliage turns amber/red, stronger on leaves than grass
+        if (abs(tile - 72.0) < 0.5) {
+            tinted = base * vec3<f32>(1.08, 0.95, 0.88);
+        } else {
+            let autumn = luma * vec3<f32>(1.42, 0.78, 0.28);
+            let k = select(0.42, 0.72, is_leaf);
+            tinted = mix(base, autumn, k * (0.75 + 0.25 * p));
+        }
+    } else {
+        // winter: frosted pale foliage and snow-dusted grass
+        if (abs(tile - 72.0) < 0.5) {
+            tinted = base * vec3<f32>(0.92, 0.96, 1.04);
+        } else {
+            let frost = luma * vec3<f32>(0.90, 0.98, 1.08) + vec3<f32>(0.06, 0.08, 0.10);
+            tinted = mix(base, frost, select(0.42, 0.62, is_leaf));
+            tinted = mix(tinted, vec3<f32>(0.90, 0.94, 0.98), 0.14);
+        }
+    }
+    return mix(base, tinted, mask);
+}
+
 /// Luminance of one exact atlas texel (nearest sampler, explicit LOD so it is safe in
 /// non-uniform control flow). Used by the bump-relief pass.
 fn texel_luma(uv_center: vec2<f32>) -> f32 {
@@ -173,11 +222,12 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     // face normal from screen-space derivatives, computed before the alpha discard so the
     // derivatives stay in uniform control flow. Shared by bump relief and glossy blocks.
     let cross_n = cross(dpdx(i.world), dpdy(i.world));
-    let c = textureSample(atlas, atlas_sampler, i.uv);
-    if (c.a < 0.5) {
+    let c_sample = textureSample(atlas, atlas_sampler, i.uv);
+    if (c_sample.a < 0.5) {
         discard;
     }
     let tile = tile_of(i.uv);
+    let c = vec4<f32>(season_tint(tile, c_sample.rgb), c_sample.a);
     let view_dir = normalize(g.cam_pos.xyz - i.world);
     var face_n = vec3<f32>(0.0, 1.0, 0.0);
     let nlen = length(cross_n);
@@ -684,6 +734,7 @@ struct Globals {
     shader0: vec4<f32>,
     shader1: vec4<f32>,
     shader2: vec4<f32>,
+    season: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var scene_tex: texture_2d<f32>;

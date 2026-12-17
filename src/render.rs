@@ -47,6 +47,7 @@ struct Globals {
     shader0: [f32; 4],
     shader1: [f32; 4],
     shader2: [f32; 4],
+    season: [f32; 4],
 }
 
 #[repr(C)]
@@ -528,6 +529,8 @@ pub struct Renderer {
     /// thunderstorm: countdown to the next lightning strike and decaying flash
     lightning_timer: f32,
     lightning_flash: f32,
+    /// last Overworld season index seen (0..3) for season-change toast/achievement
+    last_season: u8,
     /// the other dimension (lazily created when first teleporting)
     other_world: Option<World>,
     portal_timer: f32,
@@ -1390,6 +1393,7 @@ impl Renderer {
             bow_shot_cooldown: 0.0,
             lightning_timer: 2.0,
             lightning_flash: 0.0,
+            last_season: 0,
             other_world,
             portal_timer: 0.0,
             portal_cooldown: 1.5,
@@ -1756,6 +1760,7 @@ impl Renderer {
         self.auto_perf_cooldown = 2.0;
         self.low_fps_streak = 0;
         self.sandstorm_left = 0.0;
+        self.last_season = self.world.season_index();
         self.sandstorm_cd = 80.0;
         self.beach_chest_cd = 120.0;
         self.festival_cd = 160.0;
@@ -1811,6 +1816,7 @@ impl Renderer {
         save.apply(&mut p);
         self.current_slot = slot;
         self.world = world;
+        self.last_season = self.world.season_index();
         self.player = p;
         self.other_world = other;
         self.mobs = mobs.into_iter().map(|m| m.into_mob()).collect();
@@ -2378,6 +2384,7 @@ impl Renderer {
         let pos = Vec3::new(spawn[0], spawn[1], spawn[2]);
         world.spawn = pos;
         self.world = world;
+        self.last_season = self.world.season_index();
         self.player = Player::new(pos);
         self.player.pos = pos;
         self.player.spawn = pos;
@@ -4803,6 +4810,20 @@ impl Renderer {
                 if c.distance(self.player.pos) < 18.0 {
                     self.audio.play(Sfx::FireCrackle, Some(c));
                     break;
+                }
+            }
+            // ---- seasons: toast + achievements when the Overworld season turns ----
+            if self.world.dimension == Dimension::Overworld {
+                let cur = self.world.season_index();
+                if cur != self.last_season {
+                    self.last_season = cur;
+                    let s = self.world.season();
+                    self.toast = Some((format!("{} HAS BEGUN", s.name()), 2.4));
+                    self.audio.play(Sfx::UiOpen, None);
+                    self.ach("season");
+                }
+                if self.world.year_count() >= 1 {
+                    self.ach("year");
                 }
             }
             // ---- weather: rain/snow particles and thunderstorms ----
@@ -7320,7 +7341,17 @@ impl Renderer {
                 MushroomFields => ([0.88, 0.78, 1.0], 0.2, 0.35, 2.4),
                 CrystalFields => ([0.78, 0.56, 1.0], -0.25, 0.4, 2.2),
                 FlowerMeadow => ([1.0, 0.96, 0.7], 0.2, 0.45, 2.2),
-                _ => return,
+                _ => {
+                    let dry = matches!(colinfo.biome, Desert | Badlands);
+                    match self.world.season() {
+                        crate::world::Season::Autumn => ([0.88, 0.52, 0.20], 1.4, 0.9, 3.0),
+                        crate::world::Season::Winter if !dry => ([0.94, 0.97, 1.0], 0.75, 0.5, 2.4),
+                        crate::world::Season::Spring if self.mob_rng.f32() < 0.45 => {
+                            ([0.98, 0.86, 0.88], 0.35, 0.7, 2.4)
+                        }
+                        _ => return,
+                    }
+                }
             }
         };
         let ang = self.mob_rng.f32() * std::f32::consts::TAU;
@@ -7657,6 +7688,18 @@ impl Renderer {
             }
             fog_end *= 1.0 - 0.22 * precip;
         }
+        if !dark_dim && !aether && !underwater && self.world.is_foggy() {
+            // seasonal fog bank: thick close mist, warm grey in autumn, pale blue in winter
+            let dimf = 0.35 + 0.65 * daylight.min(1.0);
+            let fc = match self.world.season() {
+                crate::world::Season::Winter => [0.74, 0.80, 0.88],
+                crate::world::Season::Autumn => [0.68, 0.64, 0.56],
+                _ => [0.72, 0.74, 0.78],
+            };
+            fog_color = [fc[0] * dimf, fc[1] * dimf, fc[2] * dimf];
+            fog_start = (self.render_dist as f32 * 16.0) * 0.035;
+            fog_end = (self.render_dist as f32 * 16.0) * 0.26;
+        }
         if !dark_dim && !aether && self.sandstorm_left > 0.0 && !underwater {
             let dimf = 0.35 + 0.65 * daylight.min(1.0);
             fog_color = [0.64 * dimf, 0.50 * dimf, 0.30 * dimf];
@@ -7695,6 +7738,12 @@ impl Renderer {
             shader0: [sp.bloom, sp.godrays, sp.saturation, sp.contrast],
             shader1: [sp.exposure, sp.vignette, sp.grain, sp.sharpen],
             shader2: [sp.caustics, sp.warmth, sp.wind, sp.waves],
+            season: [
+                self.world.season_index() as f32,
+                self.world.season_progress(),
+                self.world.year_count() as f32,
+                0.0,
+            ],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
         // sun shadow camera: orthographic box around the player, snapped to whole blocks to avoid shimmer
@@ -7712,6 +7761,7 @@ impl Renderer {
             shader0: [1.0, 1.0, 1.14, 1.05],
             shader1: [1.0; 4],
             shader2: [self.shader_params.caustics, self.shader_params.warmth, self.shader_params.wind, self.shader_params.waves],
+            season: [self.world.season_index() as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.shadow_globals_buf, 0, bytemuck::bytes_of(&sg));
 
@@ -7981,6 +8031,7 @@ impl Renderer {
                         shader0: [1.0, 1.0, 1.14, 1.05],
                         shader1: [1.0; 4],
                         shader2: [1.0, 0.0, 1.0, 1.0],
+                        season: [0.0; 4],
                     };
                     self.queue.write_buffer(&self.model_globals_buf, 0, bytemuck::bytes_of(&mg));
                     {
@@ -10139,6 +10190,13 @@ impl Renderer {
             lines.push(format!("CHUNK {} {}   LOADED {}   MESHED {}", cx, cz, self.world.chunks.len(), self.gpu_chunks.len()));
             let col = self.world.column_info(p.x.floor() as i32, p.z.floor() as i32);
             lines.push(format!("BIOME {}   SURFACE Y {}   SEED {}", col.biome.name(), col.height, self.world.seed));
+            lines.push(format!(
+                "SEASON {} ({:.0}%)   WEATHER {:?}   YEAR {}",
+                self.world.season().name(),
+                self.world.season_progress() * 100.0,
+                self.world.weather(),
+                self.world.year_count() + 1
+            ));
             lines.push(format!("LOOK YAW {:.1} PITCH {:.1}", self.player.yaw.to_degrees(), self.player.pitch.to_degrees()));
             let day = (self.world.time / DAY_LENGTH) as f32;
             let hours = day * 24.0;

@@ -292,6 +292,41 @@ pub enum Weather {
     Clear,
     Rain,
     Thunder,
+    Fog,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Season {
+    Spring,
+    Summer,
+    Autumn,
+    Winter,
+}
+
+/// Days per season; four seasons make a 16-day year (one day = DAY_LENGTH seconds).
+pub const SEASON_DAYS: u32 = 4;
+pub const SEASON_NAMES: [&str; 4] = ["SPRING", "SUMMER", "AUTUMN", "WINTER"];
+
+impl Season {
+    pub fn index(self) -> u8 {
+        match self {
+            Season::Spring => 0,
+            Season::Summer => 1,
+            Season::Autumn => 2,
+            Season::Winter => 3,
+        }
+    }
+    pub fn from_index(i: u8) -> Season {
+        match i % 4 {
+            0 => Season::Spring,
+            1 => Season::Summer,
+            2 => Season::Autumn,
+            _ => Season::Winter,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        SEASON_NAMES[self.index() as usize]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -7848,7 +7883,31 @@ impl World {
         self.weather_forced = w;
     }
 
-    /// Weather for the current time: deterministic 300 s cycles from the seed, or the override.
+    /// Season of the current Overworld day: 4-day seasons in a 16-day year, derived from the
+    /// world clock (so it saves/loads and syncs automatically).
+    pub fn season_index(&self) -> u8 {
+        let days = (self.time / DAY_LENGTH).floor() as i64;
+        (days.div_euclid(SEASON_DAYS as i64).rem_euclid(4)) as u8
+    }
+    pub fn season(&self) -> Season {
+        Season::from_index(self.season_index())
+    }
+    /// Progress within the current season, 0..1.
+    pub fn season_progress(&self) -> f32 {
+        let s = SEASON_DAYS as f64;
+        ((self.time / DAY_LENGTH).rem_euclid(s) / s) as f32
+    }
+    /// Full 16-day years elapsed since world start.
+    pub fn year_count(&self) -> u32 {
+        let days = (self.time / DAY_LENGTH).floor() as i64;
+        (days / (SEASON_DAYS as i64 * 4)).max(0) as u32
+    }
+    pub fn is_foggy(&self) -> bool {
+        self.dimension == Dimension::Overworld && self.weather() == Weather::Fog
+    }
+
+    /// Weather for the current time: deterministic 300 s cycles from the seed, weighted by the
+    /// season (spring rain, sunny summer, foggy autumn, snowy/foggy winter), or the override.
     pub fn weather(&self) -> Weather {
         if let Some(w) = self.weather_forced {
             return w;
@@ -7857,11 +7916,30 @@ impl World {
             return Weather::Clear;
         }
         let cycle = (self.time / WEATHER_PERIOD).floor() as i32;
-        let h = hash2(cycle, 7, self.seed.wrapping_add(31337));
-        match h % 10 {
-            0 => Weather::Thunder,
-            1..=3 => Weather::Rain,
-            _ => Weather::Clear,
+        let h = hash2(cycle, 7, self.seed.wrapping_add(31337)) % 10;
+        match self.season() {
+            Season::Spring => match h {
+                0 => Weather::Thunder,
+                1..=3 => Weather::Rain,
+                _ => Weather::Clear,
+            },
+            Season::Summer => match h {
+                0 => Weather::Thunder,
+                1..=2 => Weather::Rain,
+                _ => Weather::Clear,
+            },
+            Season::Autumn => match h {
+                0 => Weather::Thunder,
+                1..=3 => Weather::Rain,
+                4 => Weather::Fog,
+                _ => Weather::Clear,
+            },
+            Season::Winter => match h {
+                0 => Weather::Thunder,
+                1..=3 => Weather::Rain,
+                4..=5 => Weather::Fog,
+                _ => Weather::Clear,
+            },
         }
     }
 
@@ -7871,7 +7949,7 @@ impl World {
             return 0.0;
         }
         match self.weather() {
-            Weather::Clear => 0.0,
+            Weather::Clear | Weather::Fog => 0.0,
             _ => {
                 let period = WEATHER_PERIOD as f32;
                 let t_in = self.time.rem_euclid(WEATHER_PERIOD) as f32;
@@ -7883,13 +7961,22 @@ impl World {
 
     /// What falls from the sky at (x, z): none in dry biomes or the Nether, snow in cold biomes.
     pub fn precip_at(&self, x: i32, z: i32) -> Precip {
-        if self.dimension != Dimension::Overworld || self.weather() == Weather::Clear {
+        if self.dimension != Dimension::Overworld
+            || matches!(self.weather(), Weather::Clear | Weather::Fog)
+        {
             return Precip::None;
         }
+        let winter = self.season() == Season::Winter;
         match self.column_info(x, z).biome {
             Biome::Desert | Biome::Badlands | Biome::Savanna => Precip::None,
             Biome::Snowy | Biome::Taiga | Biome::FrozenOcean | Biome::Glacier => Precip::Snow,
-            _ => Precip::Rain,
+            _ => {
+                if winter {
+                    Precip::Snow
+                } else {
+                    Precip::Rain
+                }
+            }
         }
     }
 
@@ -9651,21 +9738,21 @@ mod tests {
             w.time = cycle as f64 * WEATHER_PERIOD + 150.0;
             let kind = w.weather();
             let idx = match kind {
-                Weather::Clear => 0,
+                Weather::Clear | Weather::Fog => 0,
                 Weather::Rain => 1,
                 Weather::Thunder => 2,
             };
             seen[idx] = true;
             assert_eq!(kind, w.weather(), "weather must be stable within a cycle");
             let inten = w.precipitation_intensity();
-            if kind == Weather::Clear {
+            if matches!(kind, Weather::Clear | Weather::Fog) {
                 assert_eq!(inten, 0.0);
             } else {
                 assert!((inten - 1.0).abs() < 1e-4, "mid-cycle precipitation should be full, got {}", inten);
             }
             // just after the cycle boundary the ramp is near zero
             w.time = cycle as f64 * WEATHER_PERIOD + 1.0;
-            if w.weather() != Weather::Clear {
+            if matches!(w.weather(), Weather::Rain | Weather::Thunder) {
                 assert!(w.precipitation_intensity() < 0.1, "rain ramps in from zero");
                 saw_ramp = true;
             }
@@ -9689,6 +9776,76 @@ mod tests {
         assert_eq!(nether.weather(), Weather::Clear);
         nether.force_weather(Some(Weather::Thunder));
         assert_eq!(nether.precipitation_intensity(), 0.0, "no weather in the Nether");
+    }
+
+    #[test]
+    fn seasons_cycle_over_a_sixteen_day_year() {
+        let mut w = World::new(7);
+        for (day, idx) in [(0u32, 0u8), (3, 0), (4, 1), (8, 2), (11, 2), (12, 3), (15, 3), (16, 0), (20, 1)] {
+            w.time = day as f64 * DAY_LENGTH + 0.5 * DAY_LENGTH;
+            assert_eq!(w.season_index(), idx, "day {} season", day);
+            assert_eq!(w.season().name(), ["SPRING", "SUMMER", "AUTUMN", "WINTER"][idx as usize]);
+        }
+        w.time = 1.0 * DAY_LENGTH;
+        assert!((w.season_progress() - 0.25).abs() < 1e-4);
+        assert_eq!(w.year_count(), 0);
+        w.time = 17.0 * DAY_LENGTH;
+        assert_eq!(w.year_count(), 1);
+        assert_eq!(w.season(), Season::Spring);
+        w.time = 20.0 * DAY_LENGTH;
+        assert_eq!(w.season(), Season::Summer);
+    }
+
+    #[test]
+    fn season_changes_weather_and_snow() {
+        let mut w = World::new(42);
+        // winter rain cycle in a temperate biome falls as snow
+        let mut found_plains = false;
+        w.time = 12.0 * DAY_LENGTH + 150.0; // winter
+        w.force_weather(Some(Weather::Rain));
+        for x in (0..1400).step_by(16) {
+            for z in (0..1400).step_by(16) {
+                if w.column_info(x, z).biome == Biome::Plains {
+                    assert_eq!(w.precip_at(x, z), Precip::Snow, "winter precip should be snow");
+                    found_plains = true;
+                }
+            }
+        }
+        assert!(found_plains, "test world should contain plains");
+        // spring rain cycle is liquid rain again
+        w.time = 150.0;
+        for x in (0..1400).step_by(16) {
+            for z in (0..1400).step_by(16) {
+                if w.column_info(x, z).biome == Biome::Plains {
+                    assert_eq!(w.precip_at(x, z), Precip::Rain);
+                }
+            }
+        }
+        // fog is weather without precipitation
+        w.force_weather(Some(Weather::Fog));
+        assert!(w.is_foggy());
+        assert_eq!(w.precipitation_intensity(), 0.0);
+        let (px, pz) = {
+            let mut p = None;
+            'f: for x in (0..1400).step_by(16) {
+                for z in (0..1400).step_by(16) {
+                    if w.column_info(x, z).biome == Biome::Plains {
+                        p = Some((x, z));
+                        break 'f;
+                    }
+                }
+            }
+            p.unwrap()
+        };
+        assert_eq!(w.precip_at(px, pz), Precip::None);
+        w.force_weather(None);
+        // deterministic seasons/weather on a fresh world with the same seed/time
+        let mut a = World::new(99);
+        a.time = 9.0 * DAY_LENGTH + 3.0 * WEATHER_PERIOD + 100.0;
+        let mut b = World::new(99);
+        b.time = a.time;
+        assert_eq!(a.season(), b.season());
+        assert_eq!(a.weather(), b.weather());
     }
 
     #[test]
