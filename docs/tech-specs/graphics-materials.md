@@ -51,4 +51,4 @@
   POLISHED_MARBLE/SLATE/POLISHED_SLATE -> Stone; CRYSTAL_BLOCK/GLOW_CRYSTAL/DARK_GLASS -> Glass.
 
 ## Tests
-- 210 passed (`cargo test --release --offline`); smoke run OK (avg ~9.5 ms/frame on Intel UHD 730).
+- 210 passed at feature time; 211 after the quick-craft follow-up (`cargo test --release --offline`); smoke run OK (avg ~9.5 ms/frame on Intel UHD 730).

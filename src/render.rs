@@ -3215,7 +3215,14 @@ impl Renderer {
                 }
             }
             UiSlot::CraftSlot(i) => self.click_craft_slot(i, right),
-            UiSlot::CraftOutput => self.click_craft_output(right),
+            UiSlot::CraftOutput => {
+                let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
+                if shift && !right && self.held_stack.is_none() {
+                    self.quick_craft_output();
+                } else {
+                    self.click_craft_output(right);
+                }
+            }
             UiSlot::FurnaceSlot(k) => {
                 if !right {
                     let before = self.held_stack;
@@ -3308,6 +3315,18 @@ impl Renderer {
                     }
                 }
             }
+        }
+    }
+
+    /// Shift-click the crafting result slot: craft repeatedly while the grid still matches a
+    /// recipe and the inventory has room, moving every crafted stack straight into the inventory.
+    fn quick_craft_output(&mut self) {
+        let dim = self.craft_dim();
+        if let Some((result, crafts)) = quick_craft_grid(&mut self.craft_grid, dim, &mut self.player.inv) {
+            let total = result.count as u32 * crafts as u32;
+            self.ach_item(result.id);
+            self.audio.play(Sfx::Craft, None);
+            self.toast = Some((format!("CRAFTED {}x {}", total, items::item_props(result.id).name), 1.4));
         }
     }
 
@@ -13601,6 +13620,60 @@ fn slot_interact(held: &mut Option<ItemStack>, slot: &mut Option<ItemStack>, rig
 }
 
 /// Stations (chests, furnaces, crafting tables) only stand on the solid top face of a block.
+/// True when the player inventory can accept the whole `stack`: matching partial stacks first,
+/// then empty slots (armor/accessory/rune slots are never used by quick craft).
+fn inv_has_room(inv: &items::Inventory, stack: ItemStack) -> bool {
+    let max = items::item_props(stack.id).max_stack as u32;
+    let mut room = 0u32;
+    if max > 1 {
+        for s in inv.slots.iter().flatten() {
+            if s.id == stack.id && s.dur == stack.dur && (s.count as u32) < max {
+                room += max - s.count as u32;
+            }
+        }
+    }
+    for s in inv.slots.iter() {
+        if s.is_none() {
+            room += max;
+        }
+    }
+    room >= stack.count as u32
+}
+
+/// Shift-click quick craft: repeatedly consume one item from every filled crafting cell while
+/// the grid matches a recipe and the inventory can take the result. Returns the result template
+/// and the number of crafts performed (None when nothing could be crafted).
+fn quick_craft_grid(
+    grid: &mut [Option<ItemStack>; 9],
+    dim: usize,
+    inv: &mut items::Inventory,
+) -> Option<(ItemStack, usize)> {
+    // each craft consumes one item from every filled cell, so this bounds the iteration count
+    let cap = grid.iter().flatten().map(|s| s.count as usize).min().unwrap_or(0).min(256);
+    let mut crafts = 0usize;
+    let mut template: Option<ItemStack> = None;
+    for _ in 0..cap {
+        let Some(idx) = items::match_recipe(grid, dim) else { break };
+        let result = items::recipes()[idx].result;
+        if !inv_has_room(inv, result) {
+            break;
+        }
+        for cell in grid.iter_mut() {
+            if let Some(s) = cell {
+                s.count -= 1;
+                if s.count == 0 {
+                    *cell = None;
+                }
+            }
+        }
+        let leftover = inv.add(result);
+        debug_assert!(leftover.is_none(), "inv_has_room guaranteed room for the craft result");
+        crafts += 1;
+        template = Some(result);
+    }
+    template.map(|r| (r, crafts))
+}
+
 fn placement_supported(block: u8, hit_id: u8, hit_normal: IVec3) -> bool {
     if !matches!(block, CHEST | BARREL | FURNACE | CRAFTING_TABLE | ANVIL) {
         return true;
@@ -13612,6 +13685,45 @@ fn placement_supported(block: u8, hit_id: u8, hit_normal: IVec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_click_quick_craft_makes_all_and_stops_when_full() {
+        // coal above stick -> 4 torches per craft (2x2 dense grid: index = row * 2 + col)
+        let mut grid: [Option<ItemStack>; 9] = Default::default();
+        grid[0] = Some(ItemStack::new(items::ITEM_COAL, 2));
+        grid[2] = Some(ItemStack::new(items::ITEM_STICK, 2));
+        let mut inv = items::Inventory::new();
+        let (res, crafts) = quick_craft_grid(&mut grid, 2, &mut inv).expect("shift craft should craft twice");
+        assert_eq!(crafts, 2);
+        assert_eq!(res.id, crate::block::TORCH as u16);
+        assert_eq!(inv.count(crate::block::TORCH as u16), 8);
+        assert!(grid.iter().all(|c| c.is_none()), "all ingredients consumed");
+
+        // leftover partial stack: 4 torches fit into an existing 61-stack (max 64)
+        let mut grid: [Option<ItemStack>; 9] = Default::default();
+        grid[0] = Some(ItemStack::new(items::ITEM_COAL, 1));
+        grid[2] = Some(ItemStack::new(items::ITEM_STICK, 1));
+        let mut inv = items::Inventory::new();
+        inv.slots[0] = Some(ItemStack::new(crate::block::TORCH as u16, 61));
+        let (_, crafts) = quick_craft_grid(&mut grid, 2, &mut inv).expect("one craft into partial stack");
+        assert_eq!(crafts, 1);
+        assert_eq!(inv.count(crate::block::TORCH as u16), 65);
+        assert_eq!(inv.slots[0].unwrap().count, 64);
+        assert!(inv.slots[1].is_some(), "remainder goes to the next free slot");
+
+        // full inventory: nothing is consumed and the grid is untouched
+        let mut grid: [Option<ItemStack>; 9] = Default::default();
+        grid[0] = Some(ItemStack::new(items::ITEM_COAL, 3));
+        grid[2] = Some(ItemStack::new(items::ITEM_STICK, 3));
+        let mut inv = items::Inventory::new();
+        for slot in inv.slots.iter_mut() {
+            *slot = Some(ItemStack::new(crate::block::STONE as u16, 64));
+        }
+        assert!(quick_craft_grid(&mut grid, 2, &mut inv).is_none());
+        assert_eq!(grid[0].unwrap().count, 3);
+        assert_eq!(grid[2].unwrap().count, 3);
+        assert_eq!(inv.count(crate::block::TORCH as u16), 0);
+    }
 
     #[test]
     fn hopper_slot_helpers_move_single_items() {
