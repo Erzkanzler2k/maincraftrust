@@ -31,6 +31,8 @@ const LINE_CAP: usize = 8192;
 const HUD_CAP: usize = 60000;
 const MOB_V_CAP: usize = 24000;
 const MOB_I_CAP: usize = 36000;
+const HAND_V_CAP: usize = 1024;
+const HAND_I_CAP: usize = 1536;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -114,6 +116,8 @@ enum UiAction {
     LanJoin,
     LanBack,
     ToggleLan,
+    DeathRespawn,
+    DeathToMenu,
 }
 
 struct LoadingState {
@@ -344,6 +348,11 @@ pub struct Renderer {
     mob_ib: wgpu::Buffer,
     mob_v: Vec<Vertex>,
     mob_i: Vec<u32>,
+    /// first-person viewmodel buffers (main pass only, never in the shadow map)
+    hand_vb: wgpu::Buffer,
+    hand_ib: wgpu::Buffer,
+    hand_v: Vec<Vertex>,
+    hand_i: Vec<u32>,
     line_scratch: Vec<LineVertex>,
     hud: Hud,
     ui_slots: Vec<(f32, f32, f32, f32, UiSlot)>,
@@ -365,6 +374,13 @@ pub struct Renderer {
     in_settings_menu: bool,
     in_achievements: bool,
     in_skills: bool,
+    /// survival death screen state
+    dead: bool,
+    death_timer: f32,
+    /// first-person viewmodel animation timers (swing on use/attack, raise after switching)
+    hand_swing: f32,
+    hand_equip: f32,
+    hand_last: Option<(usize, u16)>,
     epoch: u8,
     current_slot: usize,
     world_slots: Vec<Option<crate::world::SaveMeta>>,
@@ -1146,6 +1162,18 @@ impl Renderer {
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let hand_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hand_vb"),
+            size: (HAND_V_CAP * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let hand_ib = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hand_ib"),
+            size: (HAND_I_CAP * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let model_globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("model_globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -1278,6 +1306,10 @@ impl Renderer {
             mob_ib,
             mob_v: Vec::with_capacity(MOB_V_CAP),
             mob_i: Vec::with_capacity(MOB_I_CAP),
+            hand_vb,
+            hand_ib,
+            hand_v: Vec::with_capacity(HAND_V_CAP),
+            hand_i: Vec::with_capacity(HAND_I_CAP),
             line_scratch: Vec::with_capacity(LINE_CAP),
             hud: Hud::new(width as f32, height as f32),
             ui_slots: Vec::new(),
@@ -1297,6 +1329,11 @@ impl Renderer {
             in_settings_menu: false,
             in_achievements: false,
             in_skills: false,
+            dead: false,
+            death_timer: 0.0,
+            hand_swing: 0.0,
+            hand_equip: 0.0,
+            hand_last: None,
             epoch: 0,
             current_slot,
             world_slots: Vec::new(),
@@ -1779,6 +1816,8 @@ impl Renderer {
         self.loading = None;
         self.in_menu = false;
         self.inventory_open = false;
+        self.dead = false;
+        self.death_timer = 0.0;
         self.fade = 1.0;
         self.prev_health = self.player.health;
         self.foot_accum = 0.0;
@@ -2129,6 +2168,8 @@ impl Renderer {
         self.release_cursor();
         self.inventory_open = false;
         self.drag = None;
+        self.dead = false;
+        self.death_timer = 0.0;
         self.in_menu = true;
         self.in_worlds_menu = false;
         self.in_skin_editor = false;
@@ -2185,6 +2226,12 @@ impl Renderer {
                 self.lan_error = None;
             }
             UiAction::ToggleLan => self.toggle_lan(),
+            UiAction::DeathRespawn => self.respawn_after_death(),
+            UiAction::DeathToMenu => {
+                self.dead = false;
+                self.death_timer = 0.0;
+                self.save_and_to_menu();
+            }
         }
     }
 
@@ -4760,6 +4807,18 @@ impl Renderer {
             if self.loading.is_some() {
                 return;
             }
+            if self.dead {
+                match code {
+                    KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::KeyR => self.respawn_after_death(),
+                    KeyCode::Escape => {
+                        self.dead = false;
+                        self.death_timer = 0.0;
+                        self.save_and_to_menu();
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if code == KeyCode::KeyM {
                 let muted = self.audio.toggle_mute();
                 self.audio.save_settings();
@@ -5358,16 +5417,31 @@ impl Renderer {
             }
             self.jump_pressed = false;
             let mut death_cued = false;
-            // survival death: drop the whole inventory where the player died, then respawn
-            if self.player.health <= 0.0 && self.player.mode == GameMode::Survival {
+            // survival death: drop the inventory where the player fell and show the death screen
+            if self.player.health <= 0.0 && self.player.mode == GameMode::Survival && !self.dead {
                 self.audio.play(Sfx::PlayerDeath, None);
                 death_cued = true;
                 self.drop_inventory_on_death();
-                self.player.respawn();
-                self.return_to_overworld_spawn();
-                self.toast = Some(("YOU DIED - ITEMS DROPPED".into(), 3.0));
+                self.dead = true;
+                self.death_timer = 0.0;
+                self.toast = None;
+                self.breaking = None;
+                self.break_progress = 0.0;
+                self.mouse_left = false;
+                self.mouse_right = false;
+                self.release_cursor();
             }
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
+            self.hand_swing = (self.hand_swing - dt * 4.0).max(0.0);
+            self.hand_equip = (self.hand_equip - dt * 4.5).max(0.0);
+            let held_key = (self.player.selected, self.player.held().map(|s| s.id).unwrap_or(0));
+            if self.hand_last != Some(held_key) {
+                let had_one = self.hand_last.is_some();
+                self.hand_last = Some(held_key);
+                if had_one {
+                    self.hand_equip = 1.0;
+                }
+            }
             self.spell_cooldown = (self.spell_cooldown - dt).max(0.0);
             self.grapple_cd = (self.grapple_cd - dt).max(0.0);
             self.parachute_timer = (self.parachute_timer - dt).max(0.0);
@@ -6046,6 +6120,9 @@ impl Renderer {
             if self.inventory_open && !self.in_menu && self.loading.is_none() {
                 self.world.tick_furnaces(dt);
             }
+        }
+        if self.dead {
+            self.death_timer = (self.death_timer + dt).min(30.0);
         }
         if self.net.is_some() && self.loading.is_none() && !self.in_menu {
             self.update_net(dt);
@@ -8228,6 +8305,9 @@ impl Renderer {
         let hit = self.world.raycast(eye, dir, PLAYER_REACH);
         self.debug_target = hit.map(|h| (def(h.id).name.to_string(), h.block));
         let rclick = std::mem::take(&mut self.right_click_pressed);
+        if rclick {
+            self.hand_swing = 0.9;
+        }
         let held = self.player.held();
         let creative = self.player.mode == GameMode::Creative;
         self.break_need_hint = None;
@@ -8332,6 +8412,7 @@ impl Renderer {
                     }
                     self.audio.play(Sfx::BowShoot, None);
                     self.bow_shot_cooldown = 0.35;
+                            self.hand_swing = 1.0;
                 } else {
                     self.toast = Some(("NO ARROWS".into(), 1.2));
                     self.audio.play(Sfx::CraftFail, None);
@@ -9086,6 +9167,7 @@ impl Renderer {
         if self.mouse_left && villager_is_target && self.attack_cooldown <= 0.0 {
             if let Some((idx, t)) = villager_hit {
                 self.attack_cooldown = items::attack_cooldown(held);
+                self.hand_swing = 1.0;
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
                 let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.player.rune_damage_bonus() + self.mob_rng.f32() * 0.5;
@@ -9114,6 +9196,7 @@ impl Renderer {
         if self.mouse_left && mob_is_target && self.attack_cooldown <= 0.0 {
             if let Some((idx, t)) = mob_hit {
                 self.attack_cooldown = items::attack_cooldown(held);
+                self.hand_swing = 1.0;
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
                 let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.player.rune_damage_bonus() + self.mob_rng.f32() * 0.5;
@@ -9208,6 +9291,7 @@ impl Renderer {
         if self.mouse_left && player_is_target && self.attack_cooldown <= 0.0 {
             if let Some((idx, t)) = player_hit {
                 self.attack_cooldown = items::attack_cooldown(held);
+                self.hand_swing = 1.0;
                 let point = eye + dir * t;
                 let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.player.rune_damage_bonus() + self.mob_rng.f32() * 0.5;
                 let target = self.remote_players[idx].id;
@@ -9264,6 +9348,7 @@ impl Renderer {
                             }
                             if self.mining_sfx_timer <= 0.0 {
                                 self.mining_sfx_timer = 0.22;
+                                self.hand_swing = self.hand_swing.max(0.75);
                                 let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5);
                                 self.audio.play(Sfx::MiningHit(h.id), Some(c));
                             }
@@ -9364,6 +9449,7 @@ impl Renderer {
                                 self.consume_held(1);
                             }
                             self.place_cooldown = 0.18;
+                            self.hand_swing = 0.85;
                         }
                     }
                 }
@@ -9852,9 +9938,11 @@ impl Renderer {
             (eye, dir, 64.0f32.to_radians())
         } else {
             let right = self.player.right();
-            let bob_x = (self.player.walk_phase).sin() * 0.03 * self.player.view_bob;
-            let bob_y = (self.player.walk_phase * 2.0).sin().abs() * 0.035 * self.player.view_bob;
-            let eye = self.player.eye() + right * bob_x + Vec3::new(0.0, bob_y, 0.0);
+            let bp = self.player.walk_phase;
+            let bob_x = bp.sin() * 0.028 * self.player.view_bob;
+            // smooth cosine bob (no cusp at the bottom of the step, unlike abs(sin))
+            let bob_y = (0.5 - 0.5 * (bp * 2.0).cos()) * 0.042 * self.player.view_bob;
+            let eye = self.player.eye() + right * bob_x + Vec3::new(0.0, -bob_y, 0.0);
             let zoomed = self.player.held().map_or(false, |s| s.id == items::ITEM_SPYGLASS) && self.mouse_right;
             (eye, self.player.forward(), if zoomed { 28.0f32.to_radians() } else { 72.0f32.to_radians() })
         };
@@ -10131,6 +10219,24 @@ impl Renderer {
             self.queue.write_buffer(&self.mob_ib, 0, bytemuck::cast_slice(&self.mob_i[..mob_i_n]));
         }
 
+        // first-person viewmodel (right arm + held item): main pass only
+        self.hand_v.clear();
+        self.hand_i.clear();
+        let show_hand = !cinematic && !self.inventory_open && !self.dead && self.loading.is_none();
+        if show_hand {
+            let right = self.player.right();
+            let up = right.cross(forward);
+            let (tick, swing, equip) = (self.tick, self.hand_swing, self.hand_equip);
+            let Renderer { player, hand_v, hand_i, .. } = self;
+            append_viewmodel(player, tick, swing, equip, hand_v, hand_i, eye, right, up, forward);
+        }
+        let hand_v_n = self.hand_v.len().min(HAND_V_CAP);
+        let hand_i_n = self.hand_i.len().min(HAND_I_CAP);
+        if hand_i_n > 0 {
+            self.queue.write_buffer(&self.hand_vb, 0, bytemuck::cast_slice(&self.hand_v[..hand_v_n]));
+            self.queue.write_buffer(&self.hand_ib, 0, bytemuck::cast_slice(&self.hand_i[..hand_i_n]));
+        }
+
         // ---- frustum planes for chunk culling (main camera and sun shadow ortho box) ----
         let main_planes = frustum_planes(view_proj);
         let sun_up = !dark_dim && sun_dir.y > 0.03;
@@ -10238,6 +10344,13 @@ impl Renderer {
                 pass.draw_indexed(0..mob_i_n as u32, 0, 0..1);
             }
 
+            // first-person viewmodel (arm + held item), drawn with the opaque terrain pipeline
+            if hand_i_n > 0 {
+                pass.set_vertex_buffer(0, self.hand_vb.slice(..));
+                pass.set_index_buffer(self.hand_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..hand_i_n as u32, 0, 0..1);
+            }
+
             // sky: drawn after opaque geometry, depth-tested LessEqual, so early-z skips every
             // pixel already covered by terrain/mobs (the sky shader only runs on visible sky)
             pass.set_pipeline(&self.sky_pipeline);
@@ -10289,7 +10402,7 @@ impl Renderer {
                 let (hx, hy) = self.preview_hover;
                 let yaw = hx.clamp(-1.0, 1.0) * 0.85;
                 let head_pitch = (-hy.clamp(-1.0, 1.0)) * 0.5;
-                let swing = (self.tick * 1.8).sin() * 0.06;
+                let swing = (self.tick * 1.1).sin() * 0.035;
                 build_player_model(yaw, head_pitch, swing, &self.player.inv.armor, &mut verts, &mut idx);
                 let n_idx = idx.len().min(1536);
                 if n_idx > 0 {
@@ -10973,6 +11086,54 @@ impl Renderer {
         let bh2 = 38.0 * u;
         self.worlds_button(w * 0.5 - bw2 * 0.5, y + 10.0 * u, bw2, bh2, "BACK", UiSlot::WorldsBack, u);
         self.hud.text_centered(w * 0.5, h - 28.0 * u, "LOAD / NEW / DELETE (CLICK TWICE)   -   ESC: BACK", 1.15 * u, rgba(0.80, 0.84, 0.90, 0.85));
+    }
+
+    fn build_death_hud(&mut self, w: f32, h: f32, u: f32) {
+        let t = (self.death_timer / 0.9).clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - t) * (1.0 - t);
+        // dark red-tinted vignette that fades in
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.26, 0.02, 0.02, 0.25 + 0.55 * ease));
+        self.hud.rect(0.0, 0.0, w, h * 0.16, rgba(0.0, 0.0, 0.0, 0.22 * ease));
+        self.hud.rect(0.0, h * 0.84, w, h * 0.16, rgba(0.0, 0.0, 0.0, 0.22 * ease));
+        // title with a large shadow
+        let title_sc = 5.2 * u * (0.86 + 0.14 * ease);
+        let ty = h * 0.28;
+        let tw = Hud::text_width("YOU DIED", title_sc) - title_sc;
+        let tx = w * 0.5 - tw * 0.5;
+        self.hud.text(tx + title_sc * 0.55, ty + title_sc * 0.60, "YOU DIED", title_sc, rgba(0.0, 0.0, 0.0, 0.55 * ease));
+        self.hud.text(tx, ty, "YOU DIED", title_sc, rgba(1.0, 0.22, 0.18, 1.0));
+        self.hud.text_centered(w * 0.5, h * 0.28 + 5.2 * u * 7.0 + 22.0 * u, "YOUR ITEMS ARE DROPPED WHERE YOU FELL", 1.35 * u, rgba(1.0, 0.80, 0.72, 0.92));
+        let day = (self.world.time / DAY_LENGTH) as i64 + 1;
+        self.hud.text_centered(
+            w * 0.5,
+            h * 0.28 + 5.2 * u * 7.0 + 46.0 * u,
+            &format!("DAY {}  -  LEVEL {}", day, self.player.level),
+            1.1 * u,
+            rgba(0.90, 0.78, 0.75, 0.80),
+        );
+        let bw = 360.0 * u;
+        let bh = 42.0 * u;
+        let gap = 10.0 * u;
+        let bx = w * 0.5 - bw * 0.5;
+        let mut by = h * 0.58;
+        self.ui_button(bx, by, bw, bh, "RESPAWN", UiAction::DeathRespawn, u, true);
+        by += bh + gap;
+        self.ui_button(bx, by, bw, bh, "QUIT TO MENU", UiAction::DeathToMenu, u, false);
+        self.hud.text_centered(w * 0.5, h - 34.0 * u, "ENTER: RESPAWN   -   ESC: MAIN MENU", 1.1 * u, rgba(1.0, 0.90, 0.86, 0.85));
+    }
+
+    fn respawn_after_death(&mut self) {
+        if !self.dead {
+            return;
+        }
+        self.dead = false;
+        self.death_timer = 0.0;
+        self.player.respawn();
+        self.return_to_overworld_spawn();
+        self.capture_cursor_inner();
+        self.fade = 1.0;
+        self.hand_equip = 1.0;
+        self.audio.play(Sfx::UiClick, None);
     }
 
     fn build_pause_hud(&mut self, w: f32, h: f32, u: f32) {
@@ -12463,6 +12624,10 @@ impl Renderer {
             self.build_loading_hud(w, h, u);
             return;
         }
+        if self.dead {
+            self.build_death_hud(w, h, u);
+            return;
+        }
         if self.in_menu {
             if self.in_skin_editor {
                 self.build_skin_editor_hud(w, h, u);
@@ -12978,6 +13143,133 @@ fn create_bloom_targets(device: &wgpu::Device, config: &wgpu::SurfaceConfigurati
 }
 
 /// Append small rotating cubes for dropped item entities to the shared dynamic mesh buffers.
+/// Rotate a camera-space point around `pivot` by pitch (x), yaw (y) and roll (z).
+fn cam_rot_about(p: Vec3, pivot: Vec3, rx: f32, ry: f32, rz: f32) -> Vec3 {
+    let mut q = p - pivot;
+    if rx != 0.0 {
+        let (s, c) = rx.sin_cos();
+        q = Vec3::new(q.x, q.y * c - q.z * s, q.y * s + q.z * c);
+    }
+    if ry != 0.0 {
+        let (s, c) = ry.sin_cos();
+        q = Vec3::new(q.x * c + q.z * s, q.y, -q.x * s + q.z * c);
+    }
+    if rz != 0.0 {
+        let (s, c) = rz.sin_cos();
+        q = Vec3::new(q.x * c - q.y * s, q.x * s + q.y * c, q.z);
+    }
+    pivot + q
+}
+
+/// One textured box in camera-local space (x = right, y = up, z = forward), rotated about
+/// `pivot` then mapped to world space with the camera basis.
+fn push_cam_box(
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    eye: Vec3,
+    right: Vec3,
+    up: Vec3,
+    fwd: Vec3,
+    center: Vec3,
+    size: Vec3,
+    pivot: Vec3,
+    rx: f32,
+    ry: f32,
+    rz: f32,
+    tiles: [u8; 6],
+) {
+    for d in 0..6 {
+        if verts.len() + 4 > HAND_V_CAP || indices.len() + 6 > HAND_I_CAP {
+            return;
+        }
+        let corners = CORNERS[d];
+        let uv_set = if d == 2 || d == 3 { FLAT_UV } else { SIDE_UV };
+        let start = verts.len() as u32;
+        for k in 0..4 {
+            let c = corners[k];
+            let p = Vec3::new(
+                center.x + (c[0] as f32 - 0.5) * size.x,
+                center.y + (c[1] as f32 - 0.5) * size.y,
+                center.z + (c[2] as f32 - 0.5) * size.z,
+            );
+            let q = cam_rot_about(p, pivot, rx, ry, rz);
+            let wp = eye + right * q.x + up * q.y + fwd * q.z;
+            verts.push(Vertex {
+                pos: [wp.x, wp.y, wp.z],
+                uv: mesh::tile_uv(tiles[d], uv_set[k][0], uv_set[k][1]),
+                light: FACE_SHADE[d] * 1.08,
+                wave: 0.0,
+                sky: 0.88,
+                blk: 0.18,
+            });
+        }
+        indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+    }
+}
+
+/// First-person viewmodel: blocky right arm (sleeve + skin + fist) and the held item, animated
+/// with walk bob, idle sway, equip raise and a smooth arc swing on use/attack.
+fn append_viewmodel(
+    player: &crate::player::Player,
+    tick: f32,
+    swing: f32,
+    equip: f32,
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    eye: Vec3,
+    right: Vec3,
+    up: Vec3,
+    fwd: Vec3,
+) {
+    use crate::atlas::t;
+    let walk = player.view_bob;
+    let ph = player.walk_phase;
+    let bob_x = ph.sin() * 0.020 * walk;
+    let bob_y = -(0.5 - 0.5 * (ph * 2.0).cos()) * 0.028 * walk;
+    let idle_x = (tick * 1.35).sin() * 0.005;
+    let idle_y = (tick * 1.7).cos() * 0.005;
+    // swing: hand_swing runs 1 -> 0; map it to a smooth 0 -> 1 -> 0 arc
+    let s = (1.0 - swing.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let arc = (s * std::f32::consts::PI).sin();
+    // equip: item starts low and rises
+    let e = equip.clamp(0.0, 1.0);
+    let drop = e * e;
+    let base = Vec3::new(
+        bob_x + idle_x - arc * 0.035,
+        bob_y + idle_y - drop * 0.42 - arc * 0.085,
+        arc * 0.07,
+    );
+    let pivot = Vec3::new(0.44, -0.50, 0.40);
+    let rx = -arc * 1.05 + drop * 0.55;
+    let ry = arc * 0.22;
+    let rz = -arc * 0.42 - drop * 0.35;
+    let pv = pivot + base;
+
+    // sleeve, forearm and fist
+    push_cam_box(verts, indices, eye, right, up, fwd,
+        Vec3::new(0.47, -0.53, 0.42) + base, Vec3::new(0.19, 0.19, 0.26), pv, rx, ry, rz, [t::PLAYER_SHIRT; 6]);
+    push_cam_box(verts, indices, eye, right, up, fwd,
+        Vec3::new(0.42, -0.40, 0.58) + base, Vec3::new(0.15, 0.15, 0.34), pv, rx, ry, rz, [t::PLAYER_SKIN; 6]);
+    push_cam_box(verts, indices, eye, right, up, fwd,
+        Vec3::new(0.37, -0.31, 0.76) + base, Vec3::new(0.17, 0.17, 0.17), pv, rx, ry, rz, [t::PLAYER_SKIN; 6]);
+
+    if let Some(stack) = player.held() {
+        if let Some(block_id) = items::block_of_item(stack.id) {
+            let d = def(block_id);
+            let tiles = [d.side, d.side, d.top, d.bottom, d.side, d.side];
+            let c = Vec3::new(0.31, -0.17, 0.86);
+            push_cam_box(verts, indices, eye, right, up, fwd, c + base, Vec3::new(0.27, 0.27, 0.27),
+                pv, rx - arc * 0.45, ry + 0.62, rz + arc * 0.25, tiles);
+        } else {
+            // flat card showing the item's icon texture, tilted like a held tool
+            let tile = items::item_props(stack.id).tile;
+            let c = Vec3::new(0.27, -0.13, 0.88);
+            push_cam_box(verts, indices, eye, right, up, fwd, c + base, Vec3::new(0.36, 0.36, 0.04),
+                pv, rx - arc * 0.5 + 0.12, ry - 0.30, rz + 0.40 + arc * 0.25, [tile; 6]);
+        }
+    }
+}
+
 fn append_item_entities(entities: &[ItemEntity], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
     for e in entities {
         let tile = items::item_props(e.item.id).tile;
@@ -13049,40 +13341,144 @@ fn push_dyn_box(verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, center: Vec3, s
     }
 }
 
+/// Box rotated around yaw (Y) and then rolled around its local X axle (wheels).
+fn push_dyn_box_roll(verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, center: Vec3, size: [f32; 3], yaw: f32, roll: f32, tile: u8) {
+    if verts.len() + 24 > 65000 {
+        return;
+    }
+    let (sa, ca) = yaw.sin_cos();
+    let (sr, cr) = roll.sin_cos();
+    for d in 0..6 {
+        let corners = CORNERS[d];
+        let uv_set = if d == 2 || d == 3 { FLAT_UV } else { SIDE_UV };
+        let start = verts.len() as u32;
+        for k in 0..4 {
+            let cc = corners[k];
+            let lx = (cc[0] as f32 - 0.5) * size[0];
+            let ly0 = (cc[1] as f32 - 0.5) * size[1];
+            let lz0 = (cc[2] as f32 - 0.5) * size[2];
+            let ly = ly0 * cr - lz0 * sr;
+            let lz = ly0 * sr + lz0 * cr;
+            let wx = lx * ca + lz * sa;
+            let wz = -lx * sa + lz * ca;
+            verts.push(Vertex {
+                pos: [center.x + wx, center.y + ly, center.z + wz],
+                uv: mesh::tile_uv(tile, uv_set[k][0], uv_set[k][1]),
+                light: FACE_SHADE[d] * 1.05,
+                wave: 0.0,
+                sky: 1.0,
+                blk: 0.0,
+            });
+        }
+        indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+    }
+}
+
+/// Wandering trader caravan: a covered wagon with rolling spoked wheels, striped awning,
+/// cargo, a harnessed pack horse that steps as it pulls, and two traders walking alongside.
 fn append_caravans(caravan: &Option<Caravan>, verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    use crate::atlas::t;
     let Some(c) = caravan else { return };
     let yaw = c.yaw;
-    let bob = (c.phase * 2.0).sin() * 0.03;
-    let body = yaw_offset(c.pos, yaw, 0.0, 0.62 + bob, 0.0);
-    push_dyn_box(verts, indices, body, [1.15, 0.5, 1.75], yaw, atlas::t::PLANKS);
-    let canopy = yaw_offset(c.pos, yaw, 0.0, 1.08 + bob, -0.05);
-    push_dyn_box(verts, indices, canopy, [1.2, 0.44, 1.5], yaw, atlas::t::WOOL_WHITE + 1);
-    for (wx, wz) in [(-0.66f32, 0.52f32), (0.66, 0.52), (-0.66, -0.52), (0.66, -0.52)] {
-        let wp = yaw_offset(c.pos, yaw, wx, 0.36, wz);
-        push_dyn_box(verts, indices, wp, [0.16, 0.5, 0.5], yaw, atlas::t::LOG_TOP);
+    let ph = c.phase;
+    let put = |verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, x: f32, y: f32, z: f32, size: [f32; 3], tile: u8| {
+        push_dyn_box(verts, indices, yaw_offset(c.pos, yaw, x, y, z), size, yaw, tile);
+    };
+
+    // ---- wagon bed, rails and undercarriage ----
+    put(verts, indices, 0.0, 0.60, 0.0, [1.10, 0.42, 1.78], t::PLANKS);
+    put(verts, indices, -0.56, 0.84, 0.0, [0.07, 0.14, 1.80], t::LOG_TOP);
+    put(verts, indices, 0.56, 0.84, 0.0, [0.07, 0.14, 1.80], t::LOG_TOP);
+    put(verts, indices, 0.0, 0.84, 0.90, [1.14, 0.14, 0.07], t::LOG_TOP);
+    put(verts, indices, 0.0, 0.84, -0.90, [1.14, 0.14, 0.07], t::LOG_TOP);
+    put(verts, indices, 0.0, 0.36, 0.0, [0.95, 0.10, 1.55], t::LEG_DARK);
+    // cargo: crates and sacks tucked under the awning
+    put(verts, indices, -0.30, 0.97, -0.48, [0.34, 0.30, 0.34], t::CRAFT_TOP);
+    put(verts, indices, -0.28, 0.93, 0.28, [0.30, 0.26, 0.30], t::BARREL);
+    put(verts, indices, 0.30, 0.93, 0.62, [0.28, 0.24, 0.28], t::WOOL_WHITE + 2);
+    put(verts, indices, 0.32, 0.94, -0.50, [0.26, 0.26, 0.26], t::LEAVES);
+
+    // ---- rolling spoked wheels (axle along local X) ----
+    let roll = ph * 1.35;
+    for (wx, wz) in [(-0.64f32, 0.55f32), (0.64, 0.55), (-0.64, -0.55), (0.64, -0.55)] {
+        let wc = yaw_offset(c.pos, yaw, wx, 0.36, wz);
+        push_dyn_box_roll(verts, indices, wc, [0.08, 0.68, 0.14], yaw, roll, t::LOG_TOP);
+        push_dyn_box_roll(verts, indices, wc, [0.08, 0.14, 0.68], yaw, roll, t::LOG_TOP);
+        push_dyn_box_roll(verts, indices, wc, [0.11, 0.16, 0.16], yaw, roll, t::IRON_INGOT);
     }
-    // pack animal pulling the wagon
-    let pa = yaw_offset(c.pos, yaw, 0.0, 0.95 + bob * 2.0, 1.75);
-    push_dyn_box(verts, indices, pa, [0.55, 0.72, 1.0], yaw, atlas::t::HORSE_SKIN);
-    let head = yaw_offset(c.pos, yaw, 0.0, 1.35 + bob * 2.0, 2.35);
-    push_dyn_box(verts, indices, head, [0.32, 0.5, 0.34], yaw, atlas::t::HORSE_FACE);
-    for (lx, lz) in [(-0.2f32, 0.36f32), (0.2, 0.36), (-0.2, -0.36), (0.2, -0.36)] {
-        let lp = yaw_offset(c.pos, yaw, lx, 0.42, 1.75 + lz);
-        push_dyn_box(verts, indices, lp, [0.14, 0.55, 0.14], yaw, atlas::t::LEG_DARK);
+
+    // ---- awning posts and striped cloth roof ----
+    for (px, pz) in [(-0.50f32, -0.74f32), (0.50, -0.74), (-0.50, 0.74), (0.50, 0.74)] {
+        put(verts, indices, px, 1.06, pz, [0.08, 0.48, 0.08], t::PLANKS);
     }
-    // two traders walking beside the wagon
-    for oz in [-0.25f32, 0.55f32] {
-        let swing = (c.phase * 2.0 + oz * 3.0).sin() * 0.14;
-        let legs_l = yaw_offset(c.pos, yaw, 1.18, 0.42 + swing * 0.4, oz - 0.12);
-        let legs_r = yaw_offset(c.pos, yaw, 1.18, 0.42 - swing * 0.4, oz + 0.12);
-        push_dyn_box(verts, indices, legs_l, [0.22, 0.72, 0.22], yaw, atlas::t::LEG_DARK);
-        push_dyn_box(verts, indices, legs_r, [0.22, 0.72, 0.22], yaw, atlas::t::LEG_DARK);
-        let torso = yaw_offset(c.pos, yaw, 1.18, 1.08 + bob, oz);
-        push_dyn_box(verts, indices, torso, [0.42, 0.62, 0.3], yaw, atlas::t::ARMOR_CLOTH);
-        let headp = yaw_offset(c.pos, yaw, 1.18, 1.56 + bob, oz);
-        push_dyn_box(verts, indices, headp, [0.38, 0.38, 0.38], yaw, atlas::t::SHEEP_FACE);
-        let hat = yaw_offset(c.pos, yaw, 1.18, 1.79 + bob, oz);
-        push_dyn_box(verts, indices, hat, [0.46, 0.1, 0.46], yaw, atlas::t::WOOL_WHITE + 3);
+    for k in 0..5 {
+        let z = -0.68 + k as f32 * 0.34;
+        let tile = if k % 2 == 0 { atlas::t::WOOL_WHITE + 1 } else { t::WOOL_WHITE };
+        put(verts, indices, 0.0, 1.34, z, [1.16, 0.10, 0.34], tile);
+    }
+    // hanging scalloped side flaps
+    for sx in [-0.60f32, 0.60] {
+        for k in 0..4 {
+            let z = -0.60 + k as f32 * 0.40;
+            let tile = if (k + if sx > 0.0 { 1 } else { 0 }) % 2 == 0 { atlas::t::WOOL_WHITE + 1 } else { t::WOOL_WHITE };
+            put(verts, indices, sx, 1.22, z, [0.04, 0.14, 0.40], tile);
+        }
+    }
+    // lantern at the wagon front
+    put(verts, indices, 0.0, 1.12, 0.91, [0.12, 0.16, 0.12], t::LANTERN);
+
+    // ---- shafts + crossbar linking the wagon to the horse ----
+    put(verts, indices, -0.30, 0.64, 1.36, [0.06, 0.06, 1.02], t::LOG_TOP);
+    put(verts, indices, 0.30, 0.64, 1.36, [0.06, 0.06, 1.02], t::LOG_TOP);
+    put(verts, indices, 0.0, 0.64, 1.82, [0.66, 0.06, 0.06], t::LOG_TOP);
+
+    // ---- pack horse pulling the wagon (diagonal leg gait) ----
+    let hz = 1.92f32;
+    put(verts, indices, 0.0, 0.96, hz, [0.55, 0.62, 1.05], t::HORSE_SKIN);
+    put(verts, indices, 0.0, 1.28, hz + 0.38, [0.26, 0.46, 0.30], t::HORSE_SKIN);
+    put(verts, indices, 0.0, 1.50, hz + 0.58, [0.28, 0.30, 0.42], t::HORSE_FACE);
+    put(verts, indices, -0.11, 1.70, hz + 0.44, [0.07, 0.13, 0.05], t::HORSE_SKIN);
+    put(verts, indices, 0.11, 1.70, hz + 0.44, [0.07, 0.13, 0.05], t::HORSE_SKIN);
+    put(verts, indices, 0.0, 1.52, hz + 0.22, [0.08, 0.10, 0.42], t::LEG_DARK);
+    // tail sway
+    let tail_x = (ph * 2.0).sin() * 0.08;
+    put(verts, indices, tail_x, 0.94, hz - 0.56, [0.09, 0.44, 0.09], t::LEG_DARK);
+    // harness strap + saddle blanket
+    put(verts, indices, 0.0, 0.98, hz + 0.12, [0.58, 0.10, 0.14], t::LOG_TOP);
+    put(verts, indices, 0.0, 1.30, hz + 0.02, [0.60, 0.08, 0.50], t::WOOL_WHITE + 1);
+    for (lx, lz, off) in [
+        (-0.18f32, 0.38f32, std::f32::consts::PI),
+        (0.18, 0.38, 0.0),
+        (-0.18, -0.38, 0.0),
+        (0.18, -0.38, std::f32::consts::PI),
+    ] {
+        let s = (ph * 2.0 + off).sin();
+        let lift = s.max(0.0) * 0.06;
+        put(verts, indices, lx, 0.36 + lift, hz + lz + s * 0.13, [0.14, 0.72, 0.14], t::LEG_DARK);
+    }
+
+    // ---- two traders walking beside the wagon ----
+    for (ti, oz) in [(-0.45f32, 1.16f32), (0.70f32, 1.12f32)] {
+        let x = oz;
+        let step = ph * 2.0 + ti as f32 * 1.3;
+        let leg = step.sin();
+        let bob = (step * 2.0).sin().abs() * 0.015;
+        for (side, ph_off) in [(-1.0f32, 0.0f32), (1.0f32, std::f32::consts::PI)] {
+            let ls = (step + ph_off).sin();
+            let lz = oz + side * 0.11 + ls * 0.16;
+            let lift = ls.max(0.0) * 0.05;
+            put(verts, indices, x, 0.34 + lift, lz, [0.20, 0.68, 0.20], t::PLAYER_PANTS);
+            put(verts, indices, x, 0.07 + lift, lz + 0.03, [0.22, 0.14, 0.26], t::PLAYER_SHOES);
+        }
+        put(verts, indices, x, 0.96 + bob, oz, [0.40, 0.58, 0.28], t::ARMOR_CLOTH);
+        // arms swing opposite to the legs
+        for side in [-1.0f32, 1.0f32] {
+            let az = oz + side * 0.25 - leg * 0.16;
+            put(verts, indices, x + side * 0.26, 1.12 + bob, az, [0.13, 0.26, 0.13], t::ARMOR_CLOTH);
+            put(verts, indices, x + side * 0.26, 0.94 + bob, az, [0.11, 0.34, 0.11], t::PLAYER_SKIN);
+        }
+        put(verts, indices, x, 1.42 + bob, oz, [0.36, 0.36, 0.36], t::PLAYER_FACE);
+        put(verts, indices, x, 1.65 + bob, oz, [0.44, 0.10, 0.44], t::WOOL_WHITE + 3);
     }
 }
 
@@ -13685,6 +14081,50 @@ fn placement_supported(block: u8, hit_id: u8, hit_normal: IVec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewmodel_arm_and_item_sit_in_front_of_the_camera() {
+        // camera looking along -Z: right = +X, up = +Y, forward = -Z
+        let eye = Vec3::new(10.0, 70.0, 5.0);
+        let right = Vec3::new(1.0, 0.0, 0.0);
+        let fwd = Vec3::new(0.0, 0.0, -1.0);
+        let up = right.cross(fwd);
+        let mut p = crate::player::Player::new(eye);
+        p.inv.slots[0] = Some(ItemStack::new(crate::block::COBBLE as u16, 8));
+        let mut verts = Vec::new();
+        let mut idx = Vec::new();
+        append_viewmodel(&p, 0.0, 0.0, 0.0, &mut verts, &mut idx, eye, right, up, fwd);
+        assert!(!verts.is_empty() && !idx.is_empty(), "viewmodel emits geometry");
+        assert_eq!(verts.len() % 4, 0);
+        assert!(idx.len() % 6 == 0 && idx.iter().all(|&i| (i as usize) < verts.len()));
+        for v in &verts {
+            assert!(v.pos[0].is_finite() && v.pos[1].is_finite() && v.pos[2].is_finite());
+            // in front of the eye, close to the camera, on the lower-right side of the view
+            let rel = Vec3::new(v.pos[0], v.pos[1], v.pos[2]) - eye;
+            assert!(rel.z < -0.2 && rel.z > -1.6, "viewmodel depth out of range: {}", rel.z);
+            assert!(rel.x > -0.2 && rel.x < 1.0, "viewmodel x out of range: {}", rel.x);
+            assert!(rel.y > -1.2 && rel.y < 0.4, "viewmodel y out of range: {}", rel.y);
+        }
+        // empty hand still shows the arm
+        let empty = crate::player::Player::new(eye);
+        let (mut ev, mut ei) = (Vec::new(), Vec::new());
+        append_viewmodel(&empty, 0.0, 0.0, 0.0, &mut ev, &mut ei, eye, right, up, fwd);
+        assert!(!ev.is_empty() && ev.len() < verts.len(), "empty hand shows arm only");
+        // swing and equip change the pose
+        let (mut sv, mut si) = (Vec::new(), Vec::new());
+        append_viewmodel(&p, 0.0, 0.5, 0.0, &mut sv, &mut si, eye, right, up, fwd);
+        assert!(sv.iter().zip(&verts).any(|(a, b)| (a.pos[1] - b.pos[1]).abs() > 0.005), "swing must move the hand");
+    }
+
+    #[test]
+    fn camera_rotation_helper_matches_right_hand_rule() {
+        let p = cam_rot_about(Vec3::new(0.0, 1.0, 0.0), Vec3::ZERO, std::f32::consts::FRAC_PI_2, 0.0, 0.0);
+        assert!((p.z - 1.0).abs() < 1e-4 && p.y.abs() < 1e-4, "pitch +90 maps up to +z: {p:?}");
+        let q = cam_rot_about(Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO, 0.0, 0.0, std::f32::consts::FRAC_PI_2);
+        assert!((q.y - 1.0).abs() < 1e-4 && q.x.abs() < 1e-4, "roll +90 maps right to up: {q:?}");
+        let r = cam_rot_about(Vec3::new(0.0, 2.0, 1.0), Vec3::new(0.0, 1.0, 0.0), 0.0, 0.0, 0.0);
+        assert_eq!(r, Vec3::new(0.0, 2.0, 1.0));
+    }
 
     #[test]
     fn shift_click_quick_craft_makes_all_and_stops_when_full() {

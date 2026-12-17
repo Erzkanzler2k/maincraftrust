@@ -327,7 +327,36 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   сланец — Stone, кристаллы/тёмное стекло — Glass), у каждого свой уникальный голос.
 - Все 11 блоков есть в креативе/инвентаре, дропают себя, имеют рецепты и иконки из новых
   тайлов атласа; тесты проверяют цвета и непрозрачность тайлов, рецепты, дропы, свет и
-  генерацию жил (всего **211 тестов**).
+  генерацию жил (всего **213 тестов**).
+
+## Экран смерти, руки и анимация
+
+- **Экран смерти**: при гибели в режиме выживания игра больше не возрождает мгновенно —
+  инвентарь выпадает на месте гибели, курсор освобождается и поверх мира появляется
+  затемнённый красно-чёрный экран с заголовком **YOU DIED** (плавное появление за 0.9 с),
+  подсказкой «предметы выпали там, где вы погибли», строкой `DAY N - LEVEL M` и кнопками
+  **RESPAWN** (или Enter/Space/R) и **QUIT TO MENU** (или Esc). Мир на экране смерти стоит на
+  паузе; после возрождения игрок появляется на спавне (если погиб в Нетере/Aether — сначала
+  возврат в Обычный мир), здоровье и мана восстановлены, курсор снова захвачен.
+- **Модельки в руках (вид от первого лица)**: добавлен viewmodel — блочная правая рука
+  (рукав + кожа + кулак) и **предмет в руке**:
+  - блоки рисуются мини-кубом с настоящими гранями (верх/низ/бок из тайлов блока);
+  - инструменты, оружие, еда и прочие предметы — наклонной карточкой с иконкой тайла
+    (прозрачный фон отсекается шейдером);
+  - пустая рука показывает только руку.
+  Viewmodel рисуется в основном проходе (не попадает в карту теней), скрыт в меню,
+  инвентаре и на экране смерти, на ночное время слегка подсвечен.
+- **Анимация**: плавный дуговой замах руки (`hand_swing`) при ударе, добыче блока,
+  установке/использовании предмета и выстреле из лука; подъём предмета после смены слота
+  (`hand_equip`); покачивание при ходьбе и лёгкое дыхание в покое. Камера теперь качается по
+  гладкой косинусной кривой (убран излом `abs(sin)` в нижней точке шага), анимация в
+  инвентарном превью стала спокойнее.
+- **Караван переработан** (был «странный»): колёса с крестом-спицами теперь катятся по
+  земле (вращение вокруг оси), кузов стоит на осях, есть фургон с полосатым красно-белым
+  тентом на столбах, груз (ящик, бочка, тюк, листва), фонарь, оглобли и перекладина к
+  лошади; лошадь получила шею, голову, уши, гриву, хвост с покачиванием, седло-попону и
+  диагональный шаг четырёх ног; два торговца рядом идут с машущими в противофазе ногами и
+  руками, покачиванием корпуса и шляпами (все модели стоят на земле, без «левитации»).
 
 ## Система эпох
 
@@ -1955,7 +1984,7 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs, redstone-logic-2, graphics-materials, shift-quick-craft)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs, redstone-logic-2, graphics-materials, shift-quick-craft, death-screen-viewmodel)
 docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs)
 ```
 
