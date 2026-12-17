@@ -91,6 +91,12 @@ struct DragState {
     moved: bool,
 }
 
+/// Active LAN multiplayer session: either hosting or joined to a host.
+enum NetSession {
+    Host { host: crate::net::Host },
+    Client { client: crate::net::Client, id: u32 },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum UiAction {
     Play,
@@ -102,6 +108,10 @@ enum UiAction {
     OpenWorlds,
     OpenMods,
     OpenSettings,
+    OpenLan,
+    LanJoin,
+    LanBack,
+    ToggleLan,
 }
 
 struct LoadingState {
@@ -320,6 +330,18 @@ pub struct Renderer {
     shader_packs: Vec<crate::shaderpacks::ShaderPack>,
     shader_pack_idx: usize,
     shader_params: crate::shaderpacks::PostParams,
+    /// LAN multiplayer state
+    net: Option<NetSession>,
+    remote_players: Vec<crate::net::NetPlayer>,
+    chat_open: bool,
+    chat_input: String,
+    chat_log: Vec<(String, f32)>,
+    in_lan_menu: bool,
+    lan_addr: String,
+    lan_error: Option<String>,
+    net_tick: f32,
+    mob_sync_tick: f32,
+    hud_vp: Mat4,
     /// active click-drag across inventory slots
     drag: Option<DragState>,
     /// chunk streaming scan throttle + last player chunk
@@ -1260,6 +1282,17 @@ impl Renderer {
             shader_packs,
             shader_pack_idx,
             shader_params,
+            net: None,
+            remote_players: Vec::new(),
+            chat_open: false,
+            chat_input: String::new(),
+            chat_log: Vec::new(),
+            in_lan_menu: false,
+            lan_addr: "127.0.0.1:25565".to_string(),
+            lan_error: None,
+            net_tick: 0.0,
+            mob_sync_tick: 0.0,
+            hud_vp: Mat4::IDENTITY,
             break_particles_pending: None,
             audio: crate::sound::AudioEngine::new(),
             prev_health: 20.0,
@@ -1647,6 +1680,11 @@ impl Renderer {
         self.festival_cd = 160.0;
         self.festival_left = 0.0;
         self.festival_burst_timer = 0.0;
+        self.net = None;
+        self.remote_players.clear();
+        self.chat_open = false;
+        self.chat_input.clear();
+        self.chat_log.clear();
         self.debug = false;
         self.toast = None;
         self.loaded_from_save = false;
@@ -1705,6 +1743,9 @@ impl Renderer {
         self.toast = None;
         self.save_timer = 0.0;
         self.portal_cooldown = 1.5;
+        self.net = None;
+        self.remote_players.clear();
+        self.chat_log.clear();
         self.release_cursor();
         log::info!("loaded save slot {} ({}): seed {}", slot + 1, path, self.world.seed);
     }
@@ -1873,6 +1914,10 @@ impl Renderer {
 
     fn save_and_to_menu(&mut self) {
         self.save_game();
+        self.net = None;
+        self.remote_players.clear();
+        self.chat_open = false;
+        self.chat_log.clear();
         self.release_cursor();
         self.inventory_open = false;
         self.drag = None;
@@ -1918,6 +1963,372 @@ impl Renderer {
                 self.in_worlds_menu = false;
                 self.in_skin_editor = false;
                 self.in_settings_menu = false;
+            }
+            UiAction::OpenLan => {
+                self.in_lan_menu = true;
+                self.in_worlds_menu = false;
+                self.in_mods_menu = false;
+                self.in_enabled_menus_off();
+                self.lan_error = None;
+            }
+            UiAction::LanJoin => self.join_lan(),
+            UiAction::LanBack => {
+                self.in_lan_menu = false;
+                self.lan_error = None;
+            }
+            UiAction::ToggleLan => self.toggle_lan(),
+        }
+    }
+
+    fn in_enabled_menus_off(&mut self) {
+        self.in_skin_editor = false;
+        self.in_settings_menu = false;
+    }
+
+    fn net_is_client(&self) -> bool {
+        matches!(self.net, Some(NetSession::Client { .. }))
+    }
+
+    fn net_is_host(&self) -> bool {
+        matches!(self.net, Some(NetSession::Host { .. }))
+    }
+
+    fn add_chat(&mut self, text: String) {
+        self.chat_log.push((text, 9.0));
+        if self.chat_log.len() > 8 {
+            let excess = self.chat_log.len() - 8;
+            self.chat_log.drain(0..excess);
+        }
+    }
+
+    fn broadcast_net(&mut self, msg: &crate::net::ServerMsg) {
+        if let Some(NetSession::Host { host }) = self.net.as_mut() {
+            host.broadcast(msg);
+        }
+    }
+
+    fn net_block_changed(&mut self, x: i32, y: i32, z: i32, id: u8) {
+        match self.net.as_mut() {
+            Some(NetSession::Host { host }) => host.broadcast(&crate::net::ServerMsg::Block { x, y, z, id }),
+            Some(NetSession::Client { client, .. }) => client.send(&crate::net::ClientMsg::Block { x, y, z, id }),
+            None => {}
+        }
+    }
+
+    fn send_chat(&mut self, text: String) {
+        let t = text.trim().to_string();
+        if t.is_empty() {
+            return;
+        }
+        if self.net_is_host() {
+            let name = crate::net::local_name();
+            self.add_chat(format!("{}: {}", name, t));
+            let msg = crate::net::ServerMsg::Chat { from: name, text: t };
+            self.broadcast_net(&msg);
+        } else if self.net_is_client() {
+            if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
+                client.send(&crate::net::ClientMsg::Chat { text: t });
+            }
+        } else {
+            self.add_chat(format!("(local) {}", t));
+        }
+    }
+
+    fn update_net(&mut self, dt: f32) {
+        for c in self.chat_log.iter_mut() {
+            c.1 -= dt;
+        }
+        self.chat_log.retain(|c| c.1 > 0.0);
+        self.net_tick += dt;
+        self.mob_sync_tick += dt;
+        let host_events = match self.net.as_mut() {
+            Some(NetSession::Host { host }) => host.poll(),
+            _ => Vec::new(),
+        };
+        for ev in host_events {
+            match ev {
+                crate::net::HostEvent::Join { id, name } => {
+                    let edits = self.world_edit_snapshot();
+                    let players = self.net_players_local();
+                    let welcome = crate::net::ServerMsg::Welcome {
+                        id,
+                        seed: self.world.seed,
+                        time: self.world.time,
+                        dimension: self.world.dimension.index(),
+                        spawn: [self.player.spawn.x, self.player.spawn.y, self.player.spawn.z],
+                        edits,
+                        players,
+                    };
+                    let joined = crate::net::ServerMsg::Joined { id, name: name.clone() };
+                    if let Some(NetSession::Host { host }) = self.net.as_mut() {
+                        host.send(id, &welcome);
+                        host.broadcast_except(id, &joined);
+                    }
+                    self.add_chat(format!("{} joined the game", name));
+                    self.toast = Some((format!("{} JOINED LAN", name), 1.8));
+                }
+                crate::net::HostEvent::Block { id, x, y, z, bid } => {
+                    self.world.add_edit(x, y, z, bid);
+                    let msg = crate::net::ServerMsg::Block { x, y, z, id: bid };
+                    if let Some(NetSession::Host { host }) = self.net.as_mut() {
+                        host.broadcast_except(id, &msg);
+                    }
+                }
+                crate::net::HostEvent::Chat { id, text } => {
+                    let from = match self.net.as_ref() {
+                        Some(NetSession::Host { host }) => host.player_name(id),
+                        _ => "?".to_string(),
+                    };
+                    self.add_chat(format!("{}: {}", from, text));
+                    let msg = crate::net::ServerMsg::Chat { from, text };
+                    self.broadcast_net(&msg);
+                }
+                crate::net::HostEvent::HitMob { idx, dmg } => {
+                    if let Some(m) = self.mobs.get_mut(idx as usize) {
+                        if m.health > 0.0 {
+                            m.health -= dmg;
+                            m.hurt_timer = 0.35;
+                        }
+                    }
+                }
+                crate::net::HostEvent::Left { id, name } => {
+                    self.remote_players.retain(|p| p.id != id);
+                    let msg = crate::net::ServerMsg::Left { id };
+                    self.broadcast_net(&msg);
+                    self.add_chat(format!("{} left the game", name));
+                }
+            }
+        }
+        if self.net_is_host() && self.net_tick >= 0.08 && self.loading.is_none() && self.playing {
+            self.net_tick = 0.0;
+            let local = crate::net::NetPlayer {
+                id: 0,
+                name: crate::net::local_name(),
+                x: self.player.pos.x,
+                y: self.player.pos.y,
+                z: self.player.pos.z,
+                yaw: self.player.yaw,
+                pitch: self.player.pitch,
+            };
+            let mut list = vec![local];
+            if let Some(NetSession::Host { host }) = self.net.as_ref() {
+                list.extend(host.players());
+            }
+            let msg = crate::net::ServerMsg::Players { time: self.world.time, dimension: self.world.dimension.index(), players: list };
+            self.broadcast_net(&msg);
+            let remote = match self.net.as_ref() {
+                Some(NetSession::Host { host }) => host.players(),
+                _ => Vec::new(),
+            };
+            self.remote_players = remote;
+            if self.mob_sync_tick >= 0.12 {
+                self.mob_sync_tick = 0.0;
+                let mobs_list: Vec<crate::net::NetMob> = self
+                    .mobs
+                    .iter()
+                    .filter(|m| m.health > 0.0)
+                    .take(64)
+                    .map(|m| crate::net::NetMob { kind: m.kind.index(), x: m.pos.x, y: m.pos.y, z: m.pos.z, yaw: m.yaw, health: m.health })
+                    .collect();
+                let msg = crate::net::ServerMsg::Mobs { list: mobs_list };
+                self.broadcast_net(&msg);
+            }
+        }
+        let client_events = match self.net.as_mut() {
+            Some(NetSession::Client { client, .. }) => client.poll(),
+            _ => Vec::new(),
+        };
+        for ev in client_events {
+            match ev {
+                crate::net::ClientEvent::Disconnected => {
+                    self.net = None;
+                    self.remote_players.clear();
+                    self.chat_open = false;
+                    self.toast = Some(("DISCONNECTED FROM LAN".into(), 2.5));
+                    self.add_chat("Disconnected from LAN host".into());
+                    break;
+                }
+                crate::net::ClientEvent::Msg(msg) => self.handle_server_msg(msg),
+            }
+        }
+        if self.net_is_client() && self.net_tick >= 0.08 && self.loading.is_none() && self.playing {
+            self.net_tick = 0.0;
+            let msg = crate::net::ClientMsg::Move {
+                x: self.player.pos.x,
+                y: self.player.pos.y,
+                z: self.player.pos.z,
+                yaw: self.player.yaw,
+                pitch: self.player.pitch,
+            };
+            if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
+                client.send(&msg);
+            }
+        }
+    }
+
+    fn world_edit_snapshot(&self) -> Vec<(i32, i32, i32, u8)> {
+        let mut out = Vec::new();
+        for (&(cx, cz), map) in &self.world.edits {
+            for (&idx, &bid) in map {
+                let lx = (idx as usize) % 16;
+                let lz = ((idx as usize) / 16) % 16;
+                let y = (idx as usize) / 256;
+                out.push((cx * 16 + lx as i32, y as i32, cz * 16 + lz as i32, bid));
+            }
+        }
+        out
+    }
+
+    fn net_players_local(&self) -> Vec<crate::net::NetPlayer> {
+        let mut v = vec![crate::net::NetPlayer {
+            id: 0,
+            name: crate::net::local_name(),
+            x: self.player.pos.x,
+            y: self.player.pos.y,
+            z: self.player.pos.z,
+            yaw: self.player.yaw,
+            pitch: self.player.pitch,
+        }];
+        if let Some(NetSession::Host { host }) = self.net.as_ref() {
+            v.extend(host.players());
+        }
+        v
+    }
+
+    fn handle_server_msg(&mut self, msg: crate::net::ServerMsg) {
+        match msg {
+            crate::net::ServerMsg::Welcome { .. } => {}
+            crate::net::ServerMsg::Joined { name, .. } => {
+                self.add_chat(format!("{} joined the game", name));
+            }
+            crate::net::ServerMsg::Left { id } => {
+                self.remote_players.retain(|p| p.id != id);
+            }
+            crate::net::ServerMsg::Players { time, dimension: _, players } => {
+                self.world.time = time;
+                let my_id = match self.net.as_ref() {
+                    Some(NetSession::Client { id, .. }) => *id,
+                    _ => 0,
+                };
+                self.remote_players = players.into_iter().filter(|p| p.id != my_id).collect();
+            }
+            crate::net::ServerMsg::Block { x, y, z, id } => {
+                self.world.add_edit(x, y, z, id);
+            }
+            crate::net::ServerMsg::Chat { from, text } => {
+                self.add_chat(format!("{}: {}", from, text));
+            }
+            crate::net::ServerMsg::Mobs { list } => {
+                let mut new_mobs = Vec::with_capacity(list.len());
+                for nm in list {
+                    if let Some(kind) = mobs::MobKind::from_index(nm.kind) {
+                        let mut m = mobs::Mob::new(kind, Vec3::new(nm.x, nm.y, nm.z));
+                        m.yaw = nm.yaw;
+                        m.health = nm.health;
+                        new_mobs.push(m);
+                    }
+                }
+                self.mobs = new_mobs;
+            }
+        }
+    }
+
+    fn toggle_lan(&mut self) {
+        if self.net_is_host() {
+            self.net = None;
+            self.remote_players.clear();
+            self.toast = Some(("LAN CLOSED".into(), 1.6));
+            self.add_chat("LAN host closed".into());
+            return;
+        }
+        if self.net.is_some() {
+            self.toast = Some(("DISCONNECT FROM HOST FIRST".into(), 1.8));
+            return;
+        }
+        match crate::net::Host::start(crate::net::DEFAULT_PORT) {
+            Ok(host) => {
+                let msg = format!("LAN OPEN: {}:{}", host.ip, host.port);
+                self.toast = Some((msg.clone(), 3.5));
+                self.add_chat(msg);
+                self.net = Some(NetSession::Host { host });
+                self.net_tick = 0.0;
+                self.mob_sync_tick = 0.0;
+                self.audio.play(Sfx::UiOpen, None);
+            }
+            Err(e) => {
+                self.toast = Some((format!("LAN FAILED: {}", e), 2.5));
+                self.audio.play(Sfx::CraftFail, None);
+            }
+        }
+    }
+
+    fn join_lan(&mut self) {
+        let addr = self.lan_addr.trim().to_string();
+        if addr.is_empty() {
+            self.lan_error = Some("ENTER HOST ADDRESS".into());
+            return;
+        }
+        let name = crate::net::local_name();
+        let mut client = match crate::net::Client::connect(&addr, &name) {
+            Ok(c) => c,
+            Err(e) => {
+                self.lan_error = Some(format!("CONNECT FAILED: {}", e));
+                self.audio.play(Sfx::CraftFail, None);
+                return;
+            }
+        };
+        let welcome = match client.wait_welcome(std::time::Duration::from_secs(4)) {
+            Ok(w) => w,
+            Err(e) => {
+                self.lan_error = Some(format!("NO ANSWER: {}", e));
+                self.audio.play(Sfx::CraftFail, None);
+                return;
+            }
+        };
+        let crate::net::ServerMsg::Welcome { id, seed, time, dimension, spawn, edits, players } = welcome else { return };
+        self.fresh_world_in(self.current_slot);
+        let dim = Dimension::from_index(dimension);
+        let mut world = World::new_with_dimension(seed, dim);
+        world.seed = seed;
+        world.time = time;
+        for (x, y, z, bid) in edits {
+            world.add_edit(x, y, z, bid);
+        }
+        let pos = Vec3::new(spawn[0], spawn[1], spawn[2]);
+        world.spawn = pos;
+        self.world = world;
+        self.player = Player::new(pos);
+        self.player.pos = pos;
+        self.player.spawn = pos;
+        self.remote_players = players.into_iter().filter(|p| p.id != id).collect();
+        self.mobs.clear();
+        self.villagers.clear();
+        self.villager_villages.clear();
+        self.villager_timer = 0.0;
+        self.in_lan_menu = false;
+        self.lan_error = None;
+        self.in_menu = false;
+        self.release_cursor();
+        self.loading = Some(LoadingState { timer: 0.0, to_game: true });
+        self.fade = 1.0;
+        self.net = Some(NetSession::Client { client, id });
+        self.net_tick = 0.0;
+        self.add_chat(format!("Joined LAN game as {}", name));
+        log::info!("joined LAN {} as {} (seed {})", addr, name, seed);
+    }
+
+    pub fn on_text(&mut self, text: &str) {
+        if self.in_menu && self.in_lan_menu {
+            for c in text.chars() {
+                if !c.is_control() && self.lan_addr.len() < 40 {
+                    self.lan_addr.push(c);
+                }
+            }
+        } else if self.chat_open {
+            for c in text.chars() {
+                if !c.is_control() && self.chat_input.len() < 140 {
+                    self.chat_input.push(c);
+                }
             }
         }
     }
@@ -3234,6 +3645,9 @@ impl Renderer {
     }
 
     fn save_game_impl(&mut self, sync: bool) {
+        if self.net_is_client() {
+            return;
+        }
         let save = PlayerSave::from_player(&self.player);
         let mob_saves: Vec<MobSave> = self.mobs.iter().filter(|m| m.health > 0.0).take(64).map(MobSave::from_mob).collect();
         let data = self.world.encode_save6(&save, &mob_saves, self.other_world.as_ref());
@@ -3281,6 +3695,18 @@ impl Renderer {
                     if code == KeyCode::Escape {
                         self.in_skin_editor = false;
                     }
+                } else if self.in_lan_menu {
+                    match code {
+                        KeyCode::Escape => {
+                            self.in_lan_menu = false;
+                            self.lan_error = None;
+                        }
+                        KeyCode::Enter | KeyCode::NumpadEnter => self.join_lan(),
+                        KeyCode::Backspace => {
+                            self.lan_addr.pop();
+                        }
+                        _ => {}
+                    }
                 } else if self.in_worlds_menu {
                     if code == KeyCode::Escape || code == KeyCode::Backspace {
                         self.in_worlds_menu = false;
@@ -3318,6 +3744,29 @@ impl Renderer {
                         _ => {}
                     }
                 }
+                return;
+            }
+            if self.chat_open {
+                match code {
+                    KeyCode::Escape => {
+                        self.chat_open = false;
+                        self.chat_input.clear();
+                    }
+                    KeyCode::Enter | KeyCode::NumpadEnter => {
+                        let t = std::mem::take(&mut self.chat_input);
+                        self.chat_open = false;
+                        self.send_chat(t);
+                    }
+                    KeyCode::Backspace => {
+                        self.chat_input.pop();
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if code == KeyCode::KeyT && self.playing && !self.inventory_open && !self.in_achievements {
+                self.chat_open = true;
+                self.chat_input.clear();
                 return;
             }
             self.keys.insert(code);
@@ -3895,7 +4344,9 @@ impl Renderer {
                 self.foot_accum = 0.0;
                 self.swim_accum = 0.0;
             }
-            let tick = {
+            let tick = if self.net_is_client() {
+                mobs::MobTick::default()
+            } else {
                 let Renderer { world, player, mobs, arrows, mob_rng, .. } = self;
                 mobs::update_mobs(world, mobs, player, arrows, dt, mob_rng)
             };
@@ -4107,18 +4558,18 @@ impl Renderer {
                     self.update_villagers_spawn();
                 }
                 self.spawn_timer += dt;
-                if self.spawn_timer > 2.5 && self.mobs.len() < 14 {
+                if self.spawn_timer > 2.5 && self.mobs.len() < 14 && !self.net_is_client() {
                     self.spawn_timer = 0.0;
                     let Renderer { world, mobs, mob_rng, player, .. } = self;
                     mobs::try_spawn(world, mobs, player.pos, mob_rng, false);
                 }
                 self.spawner_timer += dt;
-                if self.spawner_timer > 3.2 {
+                if self.spawner_timer > 3.2 && !self.net_is_client() {
                     self.spawner_timer = 0.0;
                     self.tick_spawners();
                 }
                 self.cave_spawn_timer += dt;
-                if self.cave_spawn_timer > 2.2 {
+                if self.cave_spawn_timer > 2.2 && !self.net_is_client() {
                     self.cave_spawn_timer = 0.0;
                     let Renderer { world, mobs, mob_rng, player, .. } = self;
                     mobs::try_spawn_cave(world, mobs, player.pos, mob_rng);
@@ -4126,7 +4577,7 @@ impl Renderer {
                 // nightly raid on the nearest loaded village: up to 3 waves of raiders
                 let day = (self.world.time / DAY_LENGTH) as i64;
                 let night = self.world.daylight() < 0.25;
-                if night && day != self.raid_day {
+                if !self.net_is_client() && night && day != self.raid_day {
                     self.raid_day = day;
                     if let Some(center) = self.villagers.first().map(|v| v.center) {
                         self.raid_wave = 1;
@@ -4136,6 +4587,7 @@ impl Renderer {
                         self.toast = Some(("RAID WAVE 1 ON THE VILLAGE!".into(), 2.6));
                     }
                 }
+                if !self.net_is_client() {
                 if let Some(center) = self.raid_center {
                     if self.raid_wave > 0 && self.raid_wave < 3 {
                         let raiders = self.mobs.iter().filter(|m| m.kind == mobs::MobKind::Raider && m.health > 0.0).count();
@@ -4155,17 +4607,20 @@ impl Renderer {
                         self.raid_wave = 0;
                     }
                 }
-                self.update_events(dt);
+                }
+                if !self.net_is_client() {
+                    self.update_events(dt);
+                }
             } else {
                 self.spawn_timer += dt;
                 if self.world.dimension == Dimension::Nether {
                     // nether: zombie piglins and wither skeletons on nether ground
-                    if self.spawn_timer > 2.8 && self.mobs.len() < 12 {
+                    if self.spawn_timer > 2.8 && self.mobs.len() < 12 && !self.net_is_client() {
                         self.spawn_timer = 0.0;
                         let Renderer { world, mobs, mob_rng, player, .. } = self;
                         mobs::try_spawn_nether(world, mobs, player.pos, mob_rng);
                     }
-                } else if self.spawn_timer > 3.0 && self.mobs.len() < 12 {
+                } else if self.spawn_timer > 3.0 && self.mobs.len() < 12 && !self.net_is_client() {
                     // end: endermen on end stone
                     self.spawn_timer = 0.0;
                     let Renderer { world, mobs, mob_rng, player, .. } = self;
@@ -4328,6 +4783,9 @@ impl Renderer {
             if self.inventory_open && !self.in_menu && self.loading.is_none() {
                 self.world.tick_furnaces(dt);
             }
+        }
+        if self.net.is_some() && self.loading.is_none() && !self.in_menu {
+            self.update_net(dt);
         }
         if self.loading.is_none() {
             self.update_chunks(dt);
@@ -5312,6 +5770,11 @@ impl Renderer {
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
                 let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.mob_rng.f32() * 0.5;
+                if self.net_is_client() {
+                    if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
+                        client.send(&crate::net::ClientMsg::HitMob { idx: idx as u32, dmg });
+                    }
+                }
                 let tile;
                 let mob_kind;
                 {
@@ -5470,6 +5933,7 @@ impl Renderer {
                             if sel == FURNACE { self.ach("furnace"); }
                             let pc = Vec3::new(target.x as f32 + 0.5, target.y as f32 + 0.5, target.z as f32 + 0.5);
                             self.audio.play(Sfx::BlockPlace(sel), Some(pc));
+                            self.net_block_changed(target.x, target.y, target.z, sel);
                             if !creative {
                                 self.consume_held(1);
                             }
@@ -5514,6 +5978,7 @@ impl Renderer {
         }
         self.world.set_block(pos.x, pos.y, pos.z, AIR);
         self.world.notify_fluid(pos.x, pos.y, pos.z);
+        self.net_block_changed(pos.x, pos.y, pos.z, AIR);
         if id == OBSIDIAN {
             self.world.clear_portal_near(pos.x, pos.y, pos.z);
         }
@@ -5521,6 +5986,7 @@ impl Renderer {
         if is_plant(above) && above != DOOR_OPEN {
             self.world.set_block(pos.x, pos.y + 1, pos.z, AIR);
             self.world.notify_fluid(pos.x, pos.y + 1, pos.z);
+            self.net_block_changed(pos.x, pos.y + 1, pos.z, AIR);
         }
         if self.world.get_block(pos.x, pos.y - 1, pos.z) == STALACTITE {
             // a hanging spike loses its ceiling anchor together with the block above it
@@ -6062,6 +6528,7 @@ impl Renderer {
         }
 
         // ---- HUD geometry ----
+        self.hud_vp = view_proj;
         self.build_hud(w, h);
         let hud_verts = self.hud.verts.len().min(HUD_CAP);
         if hud_verts > 0 {
@@ -6075,6 +6542,7 @@ impl Renderer {
         append_minecarts(&self.minecarts, &mut self.mob_v, &mut self.mob_i);
         append_caravans(&self.caravan, &mut self.mob_v, &mut self.mob_i);
         append_meteors(&self.meteors, &mut self.mob_v, &mut self.mob_i);
+        append_remote_players(&self.remote_players, &mut self.mob_v, &mut self.mob_i);
         let mob_v_n = self.mob_v.len().min(MOB_V_CAP);
         let mob_i_n = self.mob_i.len().min(MOB_I_CAP);
         if mob_i_n > 0 {
@@ -6410,6 +6878,30 @@ impl Renderer {
         self.hud.text_centered(w * 0.5, h - 30.0 * u, "V0.2  -  MAIN CRAFTRUST", 1.1 * u, rgba(0.62, 0.66, 0.72, 0.85));
     }
 
+    fn build_lan_hud(&mut self, w: f32, h: f32, u: f32) {
+        self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.06, 0.62));
+        self.draw_logo(w * 0.5, h * 0.12, "MULTIPLAYER", 4.0 * u);
+        let bw = 420.0 * u;
+        let bx = w * 0.5 - bw * 0.5;
+        let mut y = h * 0.34;
+        self.hud.text_centered(w * 0.5, y, "JOIN A LAN GAME  -  TYPE HOST IP:PORT", 1.2 * u, rgba(0.86, 0.92, 1.0, 0.9));
+        y += 24.0 * u;
+        self.hud.rect(bx, y, bw, 36.0 * u, rgba(0.05, 0.06, 0.09, 0.92));
+        self.hud.frame(bx, y, bw, 36.0 * u, 1.5 * u, rgba(0.75, 0.90, 0.65, 0.85));
+        let addr = format!("{}_", self.lan_addr);
+        self.hud.text(bx + 10.0 * u, y + 9.0 * u, &addr, 1.35 * u, rgba(1.0, 1.0, 1.0, 0.95));
+        y += 36.0 * u + 14.0 * u;
+        self.ui_button(bx, y, bw, 38.0 * u, "JOIN", UiAction::LanJoin, u, true);
+        y += 38.0 * u + 8.0 * u;
+        self.ui_button(bx, y, bw, 36.0 * u, "BACK", UiAction::LanBack, u, false);
+        y += 36.0 * u + 18.0 * u;
+        self.hud.text_centered(w * 0.5, y, "HOST: ESC PAUSE MENU -> OPEN TO LAN", 1.1 * u, rgba(0.86, 0.90, 0.96, 0.85));
+        if let Some(err) = &self.lan_error {
+            self.hud.text_centered(w * 0.5, y + 22.0 * u, err, 1.1 * u, rgba(1.0, 0.55, 0.45, 0.95));
+        }
+        self.hud.text_centered(w * 0.5, h - 34.0 * u, "ENTER: JOIN   -   ESC: BACK   -   BACKSPACE: DELETE", 1.05 * u, rgba(0.75, 0.80, 0.88, 0.85));
+    }
+
     fn build_menu_hud(&mut self, w: f32, h: f32, u: f32) {
         // tint + darker bands for readability
         self.hud.rect(0.0, 0.0, w, h, rgba(0.02, 0.03, 0.06, 0.24));
@@ -6443,6 +6935,8 @@ impl Renderer {
         self.ui_button(bx, by, bw, bh, "NEW WORLD", UiAction::NewWorld, u, false);
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "WORLDS", UiAction::OpenWorlds, u, false);
+        by += bh + gap;
+        self.ui_button(bx, by, bw, bh, "MULTIPLAYER (LAN)", UiAction::OpenLan, u, false);
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "MODS", UiAction::OpenMods, u, false);
         by += bh + gap;
@@ -6792,15 +7286,29 @@ impl Renderer {
         let bh = 38.0 * u;
         let gap = 8.0 * u;
         let bx = w * 0.5 - bw * 0.5;
-        let mut by = h * 0.24;
+        let mut by = h * 0.19;
         self.ui_button(bx, by, bw, bh, "RESUME", UiAction::Resume, u, true);
+        by += bh + gap;
+        let lan_label = if self.net_is_host() { "CLOSE LAN" } else { "OPEN TO LAN" };
+        self.ui_button(bx, by, bw, bh, lan_label, UiAction::ToggleLan, u, false);
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "SAVE & QUIT TO MENU", UiAction::SaveToMenu, u, false);
         by += bh + gap;
         self.ui_button(bx, by, bw, bh, "QUIT GAME", UiAction::Quit, u, false);
+        let mut lan_note = false;
+        if let Some(NetSession::Host { host }) = self.net.as_ref() {
+            self.hud.text_centered(
+                w * 0.5,
+                by + bh + 6.0 * u,
+                &format!("LAN OPEN: {}:{}  -  PLAYERS {}", host.ip, host.port, host.player_count()),
+                1.15 * u,
+                rgba(0.65, 0.95, 0.85, 0.95),
+            );
+            lan_note = true;
+        }
 
         // sound controls: three draggable sliders (MASTER / SFX / MUSIC) + mute hint
-        let sy = by + bh + 14.0 * u;
+        let sy = by + bh + if lan_note { 20.0 * u } else { 14.0 * u };
         self.hud.text_centered(w * 0.5, sy, "SOUND  -  PRESS M TO MUTE", 1.15 * u, rgba(0.85, 0.90, 0.97, 0.9));
         let row_h = 26.0 * u;
         let mut y = sy + 20.0 * u;
@@ -7914,6 +8422,8 @@ impl Renderer {
         if self.in_menu {
             if self.in_skin_editor {
                 self.build_skin_editor_hud(w, h, u);
+            } else if self.in_lan_menu {
+                self.build_lan_hud(w, h, u);
             } else if self.in_worlds_menu {
                 self.build_worlds_hud(w, h, u);
             } else if self.in_mods_menu {
@@ -8045,6 +8555,51 @@ impl Renderer {
                 let fill = ((hunger - i as f32 * 2.0) / 2.0).clamp(0.0, 1.0);
                 self.hud.food(fx0 + i as f32 * heart_w, hy, heart_px, fill);
             }
+        }
+
+        // remote player name tags (projected from world space)
+        if !self.remote_players.is_empty() {
+            let vp = self.hud_vp;
+            let eye = self.player.eye();
+            for p in &self.remote_players {
+                let clip = vp * glam::Vec4::new(p.x, p.y + 2.15, p.z, 1.0);
+                if clip.w > 0.01 {
+                    let nx = clip.x / clip.w;
+                    let ny = clip.y / clip.w;
+                    if nx.abs() < 1.0 && ny.abs() < 1.0 {
+                        let dist = (Vec3::new(p.x, p.y, p.z) - eye).length();
+                        if dist < 48.0 {
+                            let sx = (nx * 0.5 + 0.5) * w;
+                            let sy = (0.5 - ny * 0.5) * h;
+                            let label = p.name.clone();
+                            let sc = 1.05 * u;
+                            let tw = Hud::text_width(&label, sc) - sc;
+                            self.hud.text_shadow(sx - tw * 0.5, sy - 10.0 * u, &label, sc, rgba(1.0, 1.0, 1.0, 0.92));
+                        }
+                    }
+                }
+            }
+        }
+
+        // chat log (bottom-left) and input line
+        if !self.chat_log.is_empty() {
+            let bx = 16.0 * u;
+            let mut cy = y0 - 30.0 * u - self.chat_log.len() as f32 * 20.0 * u;
+            for (msg, t) in &self.chat_log {
+                let a = t.clamp(0.0, 1.0);
+                self.hud.text_shadow(bx, cy, msg, 1.1 * u, rgba(1.0, 1.0, 1.0, 0.92 * a));
+                cy += 20.0 * u;
+            }
+        }
+        if self.chat_open {
+            let cw = 560.0 * u;
+            let ch = 26.0 * u;
+            let cx0 = (w - cw) * 0.5;
+            let cy0 = h - 66.0 * u;
+            self.hud.rect(cx0, cy0, cw, ch, rgba(0.0, 0.0, 0.0, 0.68));
+            self.hud.frame(cx0, cy0, cw, ch, 1.0 * u, rgba(1.0, 1.0, 1.0, 0.45));
+            let txt = format!("CHAT: {}_", self.chat_input);
+            self.hud.text(cx0 + 8.0 * u, cy0 + 6.0 * u, &txt, 1.15 * u, rgba(1.0, 1.0, 1.0, 0.95));
         }
 
         // toast
@@ -8415,6 +8970,22 @@ fn append_meteors(meteors: &[Meteor], verts: &mut Vec<Vertex>, indices: &mut Vec
         let s = 0.42 + 0.06 * ((i as f32) + m.pos.x).sin().abs();
         push_dyn_box(verts, indices, m.pos, [s, s, s], 0.7, atlas::t::LAVA);
         push_dyn_box(verts, indices, m.pos, [s * 0.55, s * 0.55, s * 0.55], 0.3, atlas::t::GOLD_BLOCK);
+    }
+}
+
+fn append_remote_players(players: &[crate::net::NetPlayer], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    for p in players {
+        let c = Vec3::new(p.x, p.y, p.z);
+        let yaw = p.yaw;
+        // legs, torso, arms, head using the painted player-skin atlas tiles
+        push_dyn_box(verts, indices, yaw_offset(c, yaw, -0.12, 0.42, 0.0), [0.22, 0.84, 0.24], yaw, atlas::t::PLAYER_PANTS);
+        push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.12, 0.42, 0.0), [0.22, 0.84, 0.24], yaw, atlas::t::PLAYER_PANTS);
+        push_dyn_box(verts, indices, yaw_offset(c, yaw, -0.12, 0.06, 0.04), [0.24, 0.14, 0.32], yaw, atlas::t::PLAYER_SHOES);
+        push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.12, 0.06, 0.04), [0.24, 0.14, 0.32], yaw, atlas::t::PLAYER_SHOES);
+        push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 1.12, 0.0), [0.5, 0.62, 0.28], yaw, atlas::t::PLAYER_SHIRT);
+        push_dyn_box(verts, indices, yaw_offset(c, yaw, -0.36, 1.12, 0.0), [0.16, 0.6, 0.2], yaw, atlas::t::PLAYER_SKIN);
+        push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.36, 1.12, 0.0), [0.16, 0.6, 0.2], yaw, atlas::t::PLAYER_SKIN);
+        push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 1.66, 0.0), [0.46, 0.46, 0.46], yaw, atlas::t::PLAYER_FACE);
     }
 }
 

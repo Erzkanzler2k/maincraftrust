@@ -5431,6 +5431,39 @@ impl World {
         }
     }
 
+    /// Record a block edit coming from the network (or a remote player): always stored in the
+    /// chunk edit map so future chunk generation reproduces it, and applied immediately when the
+    /// target chunk is already loaded (with neighbour remesh flags).
+    pub fn add_edit(&mut self, x: i32, y: i32, z: i32, id: u8) {
+        if !(0..WORLD_HEIGHT as i32).contains(&y) {
+            return;
+        }
+        let cx = x >> 4;
+        let cz = z >> 4;
+        let idx = chunk_idx((x & 15) as usize, y as usize, (z & 15) as usize);
+        self.edits.entry((cx, cz)).or_default().insert(idx as u16, id);
+        let mut changed = false;
+        if let Some(ch) = self.chunks.get_mut(&(cx, cz)) {
+            if ch.blocks[idx] != id {
+                ch.blocks[idx] = id;
+                ch.dirty = true;
+                changed = true;
+            }
+        }
+        if changed {
+            for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+                if let Some(n) = self.chunks.get_mut(&(cx + dx, cz + dz)) {
+                    n.dirty = true;
+                }
+            }
+            if is_redstone_component(id) {
+                self.redstone_cells.insert((x, y, z));
+            } else {
+                self.redstone_cells.remove(&(x, y, z));
+            }
+        }
+    }
+
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: u8) -> bool {
         if y < 0 || y >= WORLD_HEIGHT as i32 {
             return false;

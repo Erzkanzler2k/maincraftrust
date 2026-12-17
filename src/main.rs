@@ -6,6 +6,7 @@ mod hud;
 mod items;
 mod mesh;
 mod mobs;
+mod net;
 mod mods;
 mod packfs;
 mod noise;
@@ -79,6 +80,11 @@ impl ApplicationHandler for App {
                 renderer.resize(s.width, s.height);
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed {
+                    if let Some(text) = event.text.as_ref() {
+                        renderer.on_text(text);
+                    }
+                }
                 if let PhysicalKey::Code(code) = event.physical_key {
                     renderer.on_key(code, event.state == ElementState::Pressed);
                 }

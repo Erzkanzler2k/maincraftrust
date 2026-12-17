@@ -328,6 +328,31 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   Shift+клик работают как раньше (действие применяется на отпускании кнопки, если не было
   протягивания).
 
+## Мультиплеер по LAN
+
+- **Хостинг**: в игре нажмите `Esc` (пауза) → **OPEN TO LAN**. Порт по умолчанию `25565`
+  (если занят — берётся следующий из 10); в паузе показывается `LAN OPEN: <ip>:<port> - PLAYERS N`.
+  Кнопка меняется на **CLOSE LAN**.
+- **Подключение**: главное меню → **MULTIPLAYER (LAN)** → введите `IP:порт` хоста (текст
+  вводится с клавиатуры, Backspace — стереть) → **JOIN** / `Enter`. При ошибке показывается
+  причина, при обрыве связи — тост `DISCONNECTED FROM LAN`.
+- **Что синхронизируется** (TCP, построчный JSON):
+  - **Мир**: при входе клиент получает сид, время, измерение, точку спавна и снимок всех
+    правок блоков хоста; мир генерируется детерминированно из сида + правки. Ломание и
+    установка блоков любым игроком рассылается всем (хост — авторитет, применяет правки
+    клиентов и ретранслирует остальным).
+  - **Игроки**: позиция/поворот 12 раз в секунду; удалённые игроки рисуются модельками
+    с именем над головой. Локальный хост имеет id 0.
+  - **Мобы**: хост 8 раз в секунду рассылает снимок мобов (вид, позиция, поворот, HP);
+    клиенты не запускают локальный ИИ/спавн мобов, а отображают снимок; удары клиента по
+    мобу (`HitMob`) применяются на хосте.
+  - **Чат**: `T` — открыть ввод, `Enter` — отправить, `Esc` — закрыть; последние сообщения
+    показываются слева над хотбаром.
+  - Время суток на клиенте идёт от хоста.
+- **Ограничения**: инвентарь/сундуки у каждого свои (не синхронизируются), смена измерения
+  не транслируется, дроп с мобов/лут остаётся у хоста; Java-моды и т.п. не передаются.
+  Для игры в локальной сети порт `25565` (25565–25574) должен быть доступен в файрволе.
+
 ## Моды и шейдеры из Minecraft (совместимость)
 
 Полноценные Java-моды (Forge/Fabric) и GLSL-шейдеры выполнить в Rust/wgpu-движке нельзя,
@@ -1276,8 +1301,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer)
 ```
 
 ## Чего пока нет
