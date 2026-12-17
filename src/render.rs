@@ -193,6 +193,23 @@ struct Minecart {
     yaw: f32,
 }
 
+/// A fishing bobber cast into water.
+struct FishingState {
+    bobber: Vec3,
+    wait: f32,
+    window: f32,
+    biting: bool,
+    cast_from: Vec3,
+}
+
+/// A rideable boat floating on water.
+struct Boat {
+    pos: Vec3,
+    vel: Vec3,
+    yaw: f32,
+    phase: f32,
+}
+
 /// A wandering trader caravan: a wagon pulled by a pack animal with two traders.
 struct Caravan {
     pos: Vec3,
@@ -313,6 +330,10 @@ pub struct Renderer {
     item_entities: Vec<ItemEntity>,
     minecarts: Vec<Minecart>,
     riding_cart: Option<usize>,
+    fishing: Option<FishingState>,
+    boats: Vec<Boat>,
+    riding_boat: Option<usize>,
+    riding_horse: Option<usize>,
     raid_day: i64,
     raid_wave: u32,
     raid_timer: f32,
@@ -1190,6 +1211,10 @@ impl Renderer {
             item_entities: Vec::new(),
             minecarts: Vec::new(),
             riding_cart: None,
+            fishing: None,
+            boats: Vec::new(),
+            riding_boat: None,
+            riding_horse: None,
             raid_day: -1,
             raid_wave: 0,
             raid_timer: 0.0,
@@ -1671,6 +1696,10 @@ impl Renderer {
         self.item_entities.clear();
         self.minecarts.clear();
         self.riding_cart = None;
+        self.fishing = None;
+        self.boats.clear();
+        self.riding_boat = None;
+        self.riding_horse = None;
         self.caravan = None;
         self.caravan_offers.clear();
         self.meteors.clear();
@@ -4263,6 +4292,10 @@ impl Renderer {
             let prev_vel_y = self.player.vel.y;
             if self.riding_cart.is_some() {
                 self.update_minecart(dt, input);
+            } else if self.riding_boat.is_some() {
+                self.update_boat(dt, input);
+            } else if self.riding_horse.is_some() {
+                self.update_riding_horse(dt, input);
             } else {
                 let Renderer { world, player, .. } = self;
                 player.update(dt, world, input);
@@ -4279,7 +4312,13 @@ impl Renderer {
                 self.toast = Some(("YOU DIED - ITEMS DROPPED".into(), 3.0));
             }
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
-            if !self.in_achievements && self.riding_cart.is_none() { self.update_interaction(dt); }
+            if !self.in_achievements
+                && self.riding_cart.is_none()
+                && self.riding_boat.is_none()
+                && self.riding_horse.is_none()
+            {
+                self.update_interaction(dt);
+            }
             // ---- lava contact & burning for the player ----
             let ppos = self.player.pos;
             let eye_p = self.player.eye();
@@ -4805,6 +4844,7 @@ impl Renderer {
                 self.audio.play(Sfx::Pickup, None);
             }
             self.update_particles(dt);
+            self.update_fishing(dt);
             self.spawn_ambient_particles(dt);
             self.save_timer += dt;
             if self.save_timer > 20.0 {
@@ -5292,6 +5332,216 @@ impl Renderer {
         }
     }
 
+    fn find_water_target(&self, eye: Vec3, dir: Vec3) -> Option<Vec3> {
+        let mut t = 0.8f32;
+        while t <= 28.0 {
+            let p = eye + dir * t;
+            let (bx, by, bz) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+            if !self.world.is_loaded(bx, bz) {
+                return None;
+            }
+            let b = self.world.get_block(bx, by, bz);
+            if b == WATER {
+                return Some(Vec3::new(p.x.floor() as f32 + 0.5, by as f32 + 0.88, p.z.floor() as f32 + 0.5));
+            }
+            if b != AIR && !is_plant(b) && b != FALLING_WATER {
+                return None;
+            }
+            t += 0.25;
+        }
+        None
+    }
+
+    fn roll_fishing_loot(&mut self) -> (u16, u8) {
+        let r = self.mob_rng.f32();
+        if r < 0.68 {
+            (items::ITEM_RAW_FISH, 1)
+        } else if r < 0.86 {
+            (items::ITEM_COOKED_FISH, 1)
+        } else if r < 0.92 {
+            (items::ITEM_GOLDEN_FISH, 1)
+        } else {
+            let treasure = [
+                items::ITEM_IRON_INGOT,
+                items::ITEM_GOLD_INGOT,
+                items::ITEM_STRING,
+                items::ITEM_BONE,
+                items::ITEM_AMETHYST_SHARD,
+                items::ITEM_DIAMOND,
+            ];
+            let i = (self.mob_rng.f32() * treasure.len() as f32) as usize % treasure.len();
+            (treasure[i], 1)
+        }
+    }
+
+    fn update_fishing(&mut self, dt: f32) {
+        let Some(mut f) = self.fishing.take() else { return };
+        let eye = self.player.eye();
+        if f.cast_from.distance(eye) > 8.0 || f.bobber.distance(eye) > 30.0 {
+            return;
+        }
+        f.cast_from = eye;
+        if !f.biting {
+            f.wait -= dt;
+            if f.wait <= 0.0 {
+                f.biting = true;
+                f.window = 2.0;
+                self.toast = Some(("A BITE! RIGHT CLICK TO REEL".into(), 1.8));
+                self.audio.play(Sfx::Splash, Some(f.bobber));
+            }
+        } else {
+            f.window -= dt;
+            if f.window <= 0.0 {
+                f.biting = false;
+                f.wait = 2.0 + self.mob_rng.f32() * 4.0;
+            }
+        }
+        if self.mob_rng.f32() < dt * 2.5 {
+            let life = 0.4;
+            let c = if f.biting { [0.9, 0.95, 1.0, 1.0] } else { [0.65, 0.82, 0.95, 1.0] };
+            self.particles.push(Particle {
+                pos: f.bobber + Vec3::new((self.mob_rng.f32() - 0.5) * 0.4, 0.02, (self.mob_rng.f32() - 0.5) * 0.4),
+                vel: Vec3::new(0.0, 0.5, 0.0),
+                life,
+                max_life: life,
+                color: c,
+                gravity: -1.0,
+            });
+        }
+        self.fishing = Some(f);
+    }
+
+    fn update_boat(&mut self, dt: f32, input: Input) {
+        let Some(bi) = self.riding_boat else { return };
+        if bi >= self.boats.len() {
+            self.riding_boat = None;
+            return;
+        }
+        if input.sneak {
+            let p = self.boats[bi].pos;
+            self.player.pos = p + Vec3::new(0.0, 1.05, 0.0);
+            self.player.vel = Vec3::ZERO;
+            self.riding_boat = None;
+            return;
+        }
+        let f = self.player.forward();
+        let fh = Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
+        let rh = self.player.right();
+        let mut wish = Vec3::ZERO;
+        if input.forward {
+            wish += fh;
+        }
+        if input.back {
+            wish -= fh;
+        }
+        if input.right {
+            wish += rh;
+        }
+        if input.left {
+            wish -= rh;
+        }
+        let want = wish.normalize_or_zero() * 4.8;
+        let (cpos, cvel, cyaw) = {
+            let b = &self.boats[bi];
+            (b.pos, b.vel, b.yaw)
+        };
+        let k = 1.0 - (-4.5 * dt).exp();
+        let nvel = Vec3::new(cvel.x + (want.x - cvel.x) * k, 0.0, cvel.z + (want.z - cvel.z) * k);
+        let nx = cpos.x + nvel.x * dt;
+        let nz = cpos.z + nvel.z * dt;
+        let (bx, bz) = (nx.floor() as i32, nz.floor() as i32);
+        let by = cpos.y.floor() as i32;
+        let mut surface = None;
+        for yy in [by, by - 1, by + 1] {
+            if self.world.get_block(bx, yy, bz) == WATER {
+                surface = Some(yy as f32 + 0.86);
+                break;
+            }
+        }
+        let (npos, nvel, nyaw) = if let Some(sy) = surface {
+            let yaw = if nvel.length_squared() > 0.05 { nvel.x.atan2(nvel.z) } else { cyaw };
+            (Vec3::new(nx, sy, nz), nvel, yaw)
+        } else {
+            (cpos, Vec3::ZERO, cyaw)
+        };
+        let b = &mut self.boats[bi];
+        b.pos = npos;
+        b.vel = nvel;
+        b.yaw = nyaw;
+        b.phase += dt * (1.0 + nvel.length() * 0.8);
+        self.player.pos = npos + Vec3::new(0.0, 0.55, 0.0);
+        self.player.vel = Vec3::ZERO;
+        self.player.on_ground = true;
+        self.player.fall_distance = 0.0;
+    }
+
+    fn update_riding_horse(&mut self, dt: f32, input: Input) {
+        let Some(hi) = self.riding_horse else { return };
+        if hi >= self.mobs.len() || self.mobs[hi].kind != mobs::MobKind::Horse || self.mobs[hi].health <= 0.0 {
+            if let Some(m) = self.mobs.get_mut(hi) {
+                m.ridden = false;
+            }
+            self.riding_horse = None;
+            return;
+        }
+        if input.sneak {
+            let p = self.mobs[hi].pos;
+            self.mobs[hi].ridden = false;
+            self.riding_horse = None;
+            self.player.pos = p + Vec3::new(0.0, 1.1, 0.0);
+            self.player.vel = Vec3::ZERO;
+            return;
+        }
+        let f = self.player.forward();
+        let fh = Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
+        let rh = self.player.right();
+        let mut wish = Vec3::ZERO;
+        if input.forward {
+            wish += fh;
+        }
+        if input.back {
+            wish -= fh;
+        }
+        if input.right {
+            wish += rh;
+        }
+        if input.left {
+            wish -= rh;
+        }
+        let want = wish.normalize_or_zero() * 6.5;
+        let (mpos, mvel, mon_ground, myaw, mhealth) = {
+            let m = &self.mobs[hi];
+            (m.pos, m.vel, m.on_ground, m.yaw, m.health)
+        };
+        let k = 1.0 - (-6.0 * dt).exp();
+        let mut vel = Vec3::new(mvel.x + (want.x - mvel.x) * k, mvel.y, mvel.z + (want.z - mvel.z) * k);
+        if input.jump && mon_ground {
+            vel.y = 8.6;
+        }
+        vel.y = (vel.y - 28.0 * dt).max(-50.0);
+        let hw = self.mobs[hi].kind.half_width();
+        let h = self.mobs[hi].kind.height();
+        let mut pos = mpos;
+        let mut on_ground = mon_ground;
+        mobs::move_mob(&self.world, &mut pos, &mut vel, hw, h, dt, &mut on_ground, true);
+        let hs = (vel.x * vel.x + vel.z * vel.z).sqrt();
+        let yaw = if hs > 0.3 { vel.x.atan2(vel.z) } else { myaw };
+        let m = &mut self.mobs[hi];
+        m.pos = pos;
+        m.vel = vel;
+        m.on_ground = on_ground;
+        m.yaw = yaw;
+        m.walking = hs > 0.3;
+        if m.walking {
+            m.walk_phase += dt * (4.0 + hs * 1.8);
+        }
+        m.health = mhealth;
+        self.player.pos = pos + Vec3::new(0.0, 1.35, 0.0);
+        self.player.vel = Vec3::ZERO;
+        self.player.on_ground = on_ground;
+        self.player.fall_distance = 0.0;
+    }
+
     fn update_minecart(&mut self, dt: f32, input: Input) {
         let Some(ci) = self.riding_cart else { return; };
         if ci >= self.minecarts.len() {
@@ -5504,6 +5754,88 @@ impl Renderer {
                 }
             }
         }
+        // fishing rod: cast into water, then reel on the bite
+        if rclick && !rclick_used && held.map_or(false, |s| s.id == items::ITEM_FISHING_ROD) && !creative {
+            if let Some(f) = self.fishing.take() {
+                if f.biting && f.window > 0.0 {
+                    let (item, count) = self.roll_fishing_loot();
+                    self.give_or_drop(ItemStack::new(item, count));
+                    self.toast = Some((format!("CAUGHT {}", items::item_props(item).name), 1.8));
+                    self.audio.play(Sfx::Splash, Some(f.bobber));
+                    if matches!(item, items::ITEM_RAW_FISH | items::ITEM_COOKED_FISH | items::ITEM_GOLDEN_FISH) {
+                        self.ach("fishing");
+                    }
+                    let i = self.player.selected.min(8);
+                    let mut broke = false;
+                    if let Some(s) = self.player.inv.slots[i].as_mut() {
+                        if s.id == items::ITEM_FISHING_ROD {
+                            if items::wears_down(s) {
+                                s.dur = s.dur.saturating_sub(1);
+                            }
+                            if s.dur == 0 {
+                                broke = true;
+                            }
+                        }
+                    }
+                    if broke {
+                        self.player.inv.slots[i] = None;
+                        self.toast = Some(("ROD BROKE".into(), 1.5));
+                    }
+                } else {
+                    self.toast = Some(("REELED IN".into(), 1.0));
+                }
+                self.audio.play(Sfx::UiClick, None);
+                rclick_used = true;
+            } else if let Some(bob) = self.find_water_target(eye, dir) {
+                self.fishing = Some(FishingState {
+                    bobber: bob,
+                    wait: 2.0 + self.mob_rng.f32() * 4.0,
+                    window: 0.0,
+                    biting: false,
+                    cast_from: eye,
+                });
+                self.audio.play(Sfx::Splash, Some(bob));
+                rclick_used = true;
+            } else {
+                self.toast = Some(("AIM AT WATER".into(), 1.2));
+                self.audio.play(Sfx::CraftFail, None);
+                rclick_used = true;
+            }
+        }
+        // boat: place on water (mounts right away) or board a nearby boat
+        if rclick && !rclick_used && held.map_or(false, |s| s.id == items::ITEM_BOAT) && !creative {
+            if let Some(bob) = self.find_water_target(eye, dir) {
+                self.boats.push(Boat { pos: bob, vel: Vec3::ZERO, yaw: self.player.yaw, phase: 0.0 });
+                let i = self.boats.len() - 1;
+                self.consume_held(1);
+                self.riding_boat = Some(i);
+                self.player.pos = bob + Vec3::new(0.0, 0.55, 0.0);
+                self.player.vel = Vec3::ZERO;
+                self.audio.play(Sfx::Splash, Some(bob));
+                self.toast = Some(("BOAT - WASD TO ROW, SHIFT TO DISMOUNT".into(), 2.0));
+                rclick_used = true;
+            }
+        }
+        if rclick && !rclick_used && !held.map_or(false, |s| s.id == items::ITEM_BOAT) {
+            let mut best: Option<(f32, usize)> = None;
+            for (i, b) in self.boats.iter().enumerate() {
+                let to = (b.pos + Vec3::new(0.0, 0.3, 0.0)) - eye;
+                let d = to.length();
+                if d < 4.5 && to.normalize_or_zero().dot(dir) > 0.55 {
+                    if best.map_or(true, |(bd, _)| d < bd) {
+                        best = Some((d, i));
+                    }
+                }
+            }
+            if let Some((_, i)) = best {
+                self.riding_boat = Some(i);
+                self.player.pos = self.boats[i].pos + Vec3::new(0.0, 0.55, 0.0);
+                self.player.vel = Vec3::ZERO;
+                self.audio.play(Sfx::Splash, Some(self.boats[i].pos));
+                self.toast = Some(("BOAT - WASD TO ROW, SHIFT TO DISMOUNT".into(), 1.8));
+                rclick_used = true;
+            }
+        }
         // Crystal Idol / Frozen Idol summon their bosses
         if rclick && !rclick_used {
             if let Some(st) = held {
@@ -5649,12 +5981,20 @@ impl Renderer {
                 rclick_used = true;
             }
         }
-        // taming: right-click an untamed wolf while holding a bone
+        // right-click mobs: ride horses, tame pets (wolf + bone, cat + raw fish), sit/follow
         if rclick && !rclick_used && mob_is_target {
             if let Some((idx, t)) = mob_hit {
-                let is_wolf = self.mobs[idx].kind == mobs::MobKind::Wolf;
-                let has_bone = held.map(|s| s.id == items::ITEM_BONE).unwrap_or(false);
-                if is_wolf && has_bone && !self.mobs[idx].tamed {
+                let kind = self.mobs[idx].kind;
+                let held_id = held.map(|s| s.id);
+                if kind == mobs::MobKind::Horse && !self.mobs[idx].ridden && self.riding_cart.is_none() && self.riding_boat.is_none() {
+                    self.riding_horse = Some(idx);
+                    self.mobs[idx].ridden = true;
+                    self.player.pos = self.mobs[idx].pos + Vec3::new(0.0, 1.35, 0.0);
+                    self.player.vel = Vec3::ZERO;
+                    self.audio.play(Sfx::MobAmbient(kind), Some(self.mobs[idx].pos));
+                    self.toast = Some(("RIDING HORSE - WASD / SPACE JUMP / SHIFT DISMOUNT".into(), 2.0));
+                    rclick_used = true;
+                } else if kind == mobs::MobKind::Wolf && !self.mobs[idx].tamed && held_id == Some(items::ITEM_BONE) {
                     self.mobs[idx].tamed = true;
                     self.mobs[idx].hurt_timer = 0.0;
                     self.mobs[idx].flee_timer = 0.0;
@@ -5663,7 +6003,30 @@ impl Renderer {
                     self.spawn_particles_at(point, atlas::t::WOLF_FACE, 10);
                     self.audio.play(Sfx::MobAmbient(mobs::MobKind::Wolf), Some(point));
                     self.toast = Some(("WOLF TAMED".into(), 1.4));
+                    self.ach("pet");
                     self.place_cooldown = 0.25;
+                    rclick_used = true;
+                } else if kind == mobs::MobKind::Cat && !self.mobs[idx].tamed && held_id == Some(items::ITEM_RAW_FISH) {
+                    self.mobs[idx].tamed = true;
+                    self.mobs[idx].hurt_timer = 0.0;
+                    self.mobs[idx].flee_timer = 0.0;
+                    self.consume_held(1);
+                    let point = eye + dir * t;
+                    self.spawn_particles_at(point, atlas::t::WOOL_WHITE + 2, 10);
+                    self.audio.play(Sfx::MobAmbient(mobs::MobKind::Cat), Some(point));
+                    self.toast = Some(("CAT TAMED".into(), 1.4));
+                    self.ach("pet");
+                    self.place_cooldown = 0.25;
+                    rclick_used = true;
+                } else if self.mobs[idx].tamed
+                    && (kind == mobs::MobKind::Wolf || kind == mobs::MobKind::Cat)
+                    && held_id != Some(items::ITEM_BONE)
+                {
+                    let sit = !self.mobs[idx].sitting;
+                    self.mobs[idx].sitting = sit;
+                    let point = eye + dir * t;
+                    self.audio.play(Sfx::MobAmbient(kind), Some(point));
+                    self.toast = Some((if sit { "PET SITTING" } else { "PET FOLLOWING" }.into(), 1.4));
                     rclick_used = true;
                 }
             }
@@ -6550,6 +6913,24 @@ impl Renderer {
             self.line_scratch.push(LineVertex { pos: (back + side).to_array(), color: c });
             self.line_scratch.push(LineVertex { pos: (back - side).to_array(), color: c });
         }
+        if let Some(f) = &self.fishing {
+            let tip = eye + forward * 0.55 + Vec3::new(0.0, -0.12, 0.0);
+            let line_col = [0.82, 0.86, 0.92, 0.85];
+            self.line_scratch.push(LineVertex { pos: tip.to_array(), color: line_col });
+            self.line_scratch.push(LineVertex { pos: f.bobber.to_array(), color: line_col });
+            let b = f.bobber;
+            let col = if f.biting { [1.0, 0.32, 0.22, 1.0] } else { [0.92, 0.92, 0.86, 0.95] };
+            let s = if f.biting { 0.11 } else { 0.06 };
+            let pts = [
+                ([b.x - s, b.y, b.z], [b.x + s, b.y, b.z]),
+                ([b.x, b.y - s, b.z], [b.x, b.y + s, b.z]),
+                ([b.x, b.y, b.z - s], [b.x, b.y, b.z + s]),
+            ];
+            for (a3, b3) in pts {
+                self.line_scratch.push(LineVertex { pos: a3, color: col });
+                self.line_scratch.push(LineVertex { pos: b3, color: col });
+            }
+        }
         for p in &self.particles {
             let a = (p.life / p.max_life).clamp(0.0, 1.0);
             let c = [p.color[0], p.color[1], p.color[2], a];
@@ -6586,6 +6967,7 @@ impl Renderer {
         append_caravans(&self.caravan, &mut self.mob_v, &mut self.mob_i);
         append_meteors(&self.meteors, &mut self.mob_v, &mut self.mob_i);
         append_remote_players(&self.remote_players, &mut self.mob_v, &mut self.mob_i);
+        append_boats(&self.boats, &mut self.mob_v, &mut self.mob_i);
         let mob_v_n = self.mob_v.len().min(MOB_V_CAP);
         let mob_i_n = self.mob_i.len().min(MOB_I_CAP);
         if mob_i_n > 0 {
@@ -7469,6 +7851,7 @@ impl Renderer {
             } else if st.id == items::ITEM_CRYSTAL_BLADE { items::CRYSTAL_BLADE_DUR as f32
             } else if st.id == items::ITEM_FROST_CLEAVER { items::FROST_CLEAVER_DUR as f32
             } else if st.id == items::ITEM_VENOM_BLADE { items::VENOM_BLADE_DUR as f32
+            } else if st.id == items::ITEM_FISHING_ROD { items::FISHING_ROD_DURABILITY as f32
             } else {
                 0.0
             };
@@ -7898,6 +8281,10 @@ impl Renderer {
         self.item_entities.clear();
         self.minecarts.clear();
         self.riding_cart = None;
+        self.fishing = None;
+        self.boats.clear();
+        self.riding_boat = None;
+        self.riding_horse = None;
         self.caravan = None;
         self.caravan_offers.clear();
         self.meteors.clear();
@@ -9123,6 +9510,23 @@ fn append_meteors(meteors: &[Meteor], verts: &mut Vec<Vertex>, indices: &mut Vec
         let s = 0.42 + 0.06 * ((i as f32) + m.pos.x).sin().abs();
         push_dyn_box(verts, indices, m.pos, [s, s, s], 0.7, atlas::t::LAVA);
         push_dyn_box(verts, indices, m.pos, [s * 0.55, s * 0.55, s * 0.55], 0.3, atlas::t::GOLD_BLOCK);
+    }
+}
+
+fn append_boats(boats: &[Boat], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    for b in boats {
+        let yaw = b.yaw;
+        let bob = (b.phase * 2.2).sin() * 0.03;
+        let base = Vec3::new(b.pos.x, b.pos.y + bob, b.pos.z);
+        push_dyn_box(verts, indices, yaw_offset(base, yaw, 0.0, 0.12, 0.0), [0.95, 0.18, 1.7], yaw, atlas::t::PLANKS);
+        for ox in [-0.48f32, 0.48] {
+            push_dyn_box(verts, indices, yaw_offset(base, yaw, ox, 0.27, 0.0), [0.08, 0.28, 1.7], yaw, atlas::t::PLANKS);
+        }
+        for oz in [-0.83f32, 0.83] {
+            push_dyn_box(verts, indices, yaw_offset(base, yaw, 0.0, 0.27, oz), [0.95, 0.28, 0.08], yaw, atlas::t::PLANKS);
+        }
+        push_dyn_box(verts, indices, yaw_offset(base, yaw, 0.0, 0.2, 0.3), [0.7, 0.08, 0.3], yaw, atlas::t::LOG_TOP);
+        push_dyn_box(verts, indices, yaw_offset(base, yaw, 0.0, 0.2, -0.35), [0.7, 0.08, 0.3], yaw, atlas::t::LOG_TOP);
     }
 }
 

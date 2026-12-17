@@ -6,7 +6,7 @@ pub struct Achievement {
     pub desc: &'static str,
 }
 
-pub const LIST: [Achievement; 26] = [
+pub const LIST: [Achievement; 28] = [
     Achievement { key: "wood", name: "Getting Wood", desc: "Break a tree log" },
     Achievement { key: "bench", name: "Benchmarking", desc: "Place a crafting table" },
     Achievement { key: "stone_age", name: "Stone Age", desc: "Mine stone" },
@@ -33,6 +33,8 @@ pub const LIST: [Achievement; 26] = [
     Achievement { key: "frost_titan", name: "Thawed", desc: "Defeat the Frost Titan" },
     Achievement { key: "enchant", name: "Enchanter", desc: "Enchant an item at an anvil" },
     Achievement { key: "quest", name: "Contractor", desc: "Complete a village contract" },
+    Achievement { key: "fishing", name: "Angler", desc: "Catch a fish with a fishing rod" },
+    Achievement { key: "pet", name: "Best Friend", desc: "Tame a pet" },
 ];
 
 pub fn index_of(key: &str) -> Option<usize> {

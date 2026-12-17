@@ -33,6 +33,7 @@ pub enum MobKind {
     IceWraith,
     CrystalWarden,
     FrostTitan,
+    Cat,
 }
 
 impl MobKind {
@@ -60,6 +61,7 @@ impl MobKind {
             MobKind::IceWraith => 19,
             MobKind::CrystalWarden => 20,
             MobKind::FrostTitan => 21,
+            MobKind::Cat => 22,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -86,6 +88,7 @@ impl MobKind {
             19 => Some(MobKind::IceWraith),
             20 => Some(MobKind::CrystalWarden),
             21 => Some(MobKind::FrostTitan),
+            22 => Some(MobKind::Cat),
             _ => None,
         }
     }
@@ -132,6 +135,7 @@ impl MobKind {
             MobKind::IceWraith => 16.0,
             MobKind::CrystalWarden => 260.0,
             MobKind::FrostTitan => 340.0,
+            MobKind::Cat => 8.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -158,6 +162,7 @@ impl MobKind {
             MobKind::IceWraith => 0.38,
             MobKind::CrystalWarden => 0.8,
             MobKind::FrostTitan => 0.95,
+            MobKind::Cat => 0.3,
         }
     }
     pub fn height(self) -> f32 {
@@ -184,6 +189,7 @@ impl MobKind {
             MobKind::IceWraith => 2.0,
             MobKind::CrystalWarden => 3.5,
             MobKind::FrostTitan => 4.0,
+            MobKind::Cat => 0.55,
         }
     }
     pub fn speed(self) -> f32 {
@@ -210,6 +216,7 @@ impl MobKind {
             MobKind::IceWraith => 2.2,
             MobKind::CrystalWarden => 1.5,
             MobKind::FrostTitan => 1.4,
+            MobKind::Cat => 2.8,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -236,6 +243,7 @@ impl MobKind {
             MobKind::IceWraith => t::ICE,
             MobKind::CrystalWarden => t::AMETHYST_BLOCK,
             MobKind::FrostTitan => t::ICE,
+            MobKind::Cat => t::WOOL_WHITE + 2,
         }
     }
     pub fn name(self) -> &'static str {
@@ -262,6 +270,7 @@ impl MobKind {
             MobKind::IceWraith => "Ice Wraith",
             MobKind::CrystalWarden => "Crystal Warden",
             MobKind::FrostTitan => "Frost Titan",
+            MobKind::Cat => "Cat",
         }
     }
 }
@@ -471,6 +480,19 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
             bx(0.0, 3.95, 0.05, 0.18, 0.5, 0.18, t::SNOW, None, 0, 0.0),
             bx(0.25, 3.85, 0.05, 0.18, 0.4, 0.18, t::ICE, None, 0, 0.0),
         ],
+        MobKind::Cat => {
+            let mut v = vec![
+                bx(0.0, 0.36, 0.0, 0.36, 0.3, 0.62, t::WOOL_WHITE + 2, None, 0, 0.0),
+                bx(0.0, 0.55, 0.42, 0.36, 0.34, 0.34, t::WOOL_WHITE + 2, Some(t::SHEEP_FACE), 0, 0.0),
+                bx(-0.11, 0.76, 0.42, 0.08, 0.1, 0.06, t::WOOL_WHITE + 2, None, 0, 0.0),
+                bx(0.11, 0.76, 0.42, 0.08, 0.1, 0.06, t::WOOL_WHITE + 2, None, 0, 0.0),
+                bx(0.0, 0.5, -0.48, 0.1, 0.1, 0.45, t::WOOL_WHITE + 2, None, 0, 0.0),
+            ];
+            for (sx, sz, sw) in [(-0.13f32, 0.2f32, 1), (0.13, 0.2, 2), (-0.13, -0.2, 2), (0.13, -0.2, 1)] {
+                v.push(bx(sx, 0.12, sz, 0.12, 0.24, 0.12, t::WOOL_WHITE + 2, None, sw, 0.24));
+            }
+            v
+        }
         MobKind::Enderman => {
             let mut v = vec![
                 bx(0.0, 1.25, 0.0, 0.34, 1.0, 0.26, t::WOOL_WHITE + 7, None, 0, 0.0),
@@ -538,8 +560,12 @@ pub struct Mob {
     /// seconds left burning after lava contact (not saved)
     pub burning: f32,
     pub burn_tick: f32,
-    /// tamed wolf companion (transient, set by right-clicking a wolf with a bone)
+    /// tamed pet companion (wolf with bone or cat with raw fish)
     pub tamed: bool,
+    /// pet is sitting in place (toggled by right-clicking a tamed pet)
+    pub sitting: bool,
+    /// currently ridden by the player (AI skipped; movement driven by renderer)
+    pub ridden: bool,
 }
 
 impl Mob {
@@ -566,6 +592,8 @@ impl Mob {
             burning: 0.0,
             burn_tick: 0.0,
             tamed: false,
+            sitting: false,
+            ridden: false,
         }
     }
 
@@ -868,6 +896,11 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
         .map(|(i, x)| (i, x.pos))
         .collect();
     let mut attacks: Vec<(usize, f32, Vec3)> = Vec::new();
+    let tame_cats: Vec<Vec3> = mobs
+        .iter()
+        .filter(|m| m.kind == MobKind::Cat && m.tamed && !m.sitting)
+        .map(|m| m.pos)
+        .collect();
 
     for m in mobs.iter_mut() {
         m.hurt_timer = (m.hurt_timer - dt).max(0.0);
@@ -875,6 +908,9 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
         m.flee_timer = (m.flee_timer - dt).max(0.0);
         m.shoot_timer = (m.shoot_timer - dt).max(0.0);
         m.leap_timer = (m.leap_timer - dt).max(0.0);
+        if m.ridden {
+            continue;
+        }
 
         if m.kind == MobKind::EnderDragon {
             if m.health <= 0.0 {
@@ -1102,6 +1138,14 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                         }
                     }
                     MobKind::Creeper => {
+                        let fleeing_cat = tame_cats
+                            .iter()
+                            .find(|c| c.distance(m.pos) < 6.0)
+                            .map(|c| Vec3::new(m.pos.x - c.x, 0.0, m.pos.z - c.z).normalize_or_zero());
+                        if let Some(away) = fleeing_cat {
+                            wish = away;
+                            m.fuse = 0.0;
+                        } else {
                         if horiz_dist > 1.2 {
                             wish = dir;
                         }
@@ -1121,6 +1165,7 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                             if m.fuse > 0.0 {
                                 wish *= 0.4;
                             }
+                        }
                         }
                     }
                     _ => {
@@ -1204,6 +1249,9 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
             }
         } else if m.kind == MobKind::Wolf && m.tamed {
             // tamed wolf: guard the player from nearby hostiles, otherwise follow them
+            if m.sitting {
+                wish = Vec3::ZERO;
+            } else {
             let mut target: Option<(usize, Vec3)> = None;
             let mut best = 12.0f32;
             for &(hi, hp) in &hostiles {
@@ -1231,6 +1279,20 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                     m.wander_timer = 2.0 + rng.f32() * 4.0;
                     let a = rng.f32() * std::f32::consts::TAU;
                     m.wander_dir = if rng.f32() < 0.5 { Vec3::ZERO } else { Vec3::new(a.cos(), 0.0, a.sin()) };
+                }
+                wish = m.wander_dir;
+            }
+            }
+        } else if m.kind == MobKind::Cat && m.tamed {
+            // tamed cat: follows the player closely; sitting cats stay put
+            if !m.sitting && horiz_dist > 3.0 {
+                wish = Vec3::new(to_player.x, 0.0, to_player.z).normalize_or_zero();
+            } else {
+                m.wander_timer -= dt;
+                if m.wander_timer <= 0.0 {
+                    m.wander_timer = 2.5 + rng.f32() * 4.0;
+                    let a = rng.f32() * std::f32::consts::TAU;
+                    m.wander_dir = if rng.f32() < 0.5 { Vec3::ZERO } else { Vec3::new(a.cos(), 0.0, a.sin()) * 0.5 };
                 }
                 wish = m.wander_dir;
             }
@@ -1346,6 +1408,18 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                     // pick a fresh direction away from the obstacle
                     let a = m.yaw + std::f32::consts::FRAC_PI_2 + rng.f32() * std::f32::consts::PI;
                     m.wander_dir = Vec3::new(a.sin(), 0.0, a.cos());
+                }
+            }
+        }
+        if m.tamed && (m.kind == MobKind::Wolf || m.kind == MobKind::Cat) && !m.ridden && m.pos.distance(player_feet) > 12.0 {
+            let a = rng.f32() * std::f32::consts::TAU;
+            let d = 1.5 + rng.f32() * 2.0;
+            let tx = (player_feet.x + a.cos() * d).floor() as i32;
+            let tz = (player_feet.z + a.sin() * d).floor() as i32;
+            if world.is_loaded(tx, tz) {
+                if let Some(top) = world.highest_solid(tx, tz) {
+                    m.pos = Vec3::new(tx as f32 + 0.5, top as f32 + 1.02, tz as f32 + 0.5);
+                    m.vel = Vec3::ZERO;
                 }
             }
         }
@@ -1515,6 +1589,8 @@ pub fn try_spawn(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut
                 MobKind::Wolf
             } else if roll < 0.30 && matches!(biome, Biome::Plains | Biome::Savanna | Biome::Moor) {
                 MobKind::Horse
+            } else if roll < 0.40 && matches!(biome, Biome::Plains | Biome::Forest | Biome::FlowerMeadow | Biome::BirchGrove) {
+                MobKind::Cat
             } else {
                 match rng.int(3) {
                     0 => MobKind::Pig,

@@ -281,13 +281,13 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 
 ## Достижения
 
-- **26 достижений** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
+- **28 достижений** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
   первое бревно, верстак, камень, печь, первый инструмент, медный инструмент, железный слиток,
   алмаз, обсидиановый инструмент, убийство враждебного моба, вход в Незер, вход в Энд,
   победа над драконом, торговля с жителем, варка зелья, выпитое зелье, еда, поджог TNT,
   аметист, открытие рюкзака, торговля с караваном, добыча метеоритного осколка,
   победа над Crystal Warden и над Frost Titan, зачарование предмета на наковальне,
-  выполнение контракта на доске заданий.
+  выполнение контракта на доске заданий, поимка рыбы удочкой, приручение питомца.
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
@@ -328,6 +328,33 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   целевые слоты подсвечиваются зелёной рамкой во время протягивания. Обычный клик и
   Shift+клик работают как раньше (действие применяется на отпускании кнопки, если не было
   протягивания).
+
+## Рыбалка, транспорт и питомцы
+
+**Рыбалка**
+- **Fishing Rod** (рецепт: 2 нити + 3 палки, прочность 64): ПКМ по воде — заброс (леска и
+  поплавок рисуются в мире, идут круги по воде). Через 2–6 с — поклёвка (поплавок краснеет,
+  тост `A BITE! RIGHT CLICK TO REEL`); успейте нажать ПКМ за 2 с — иначе рыба сорвётся и
+  придётся ждать снова. ПКМ до поклёвки — просто смотать леску; удочка тратит прочность.
+- Улов: **Raw Fish** (~68%, еда +2; готовится в печи в **Cooked Fish**, +5), **Cooked Fish**
+  (~18%), **Golden Fish** (~6%, еда +10), а также ~8% сокровища: железо/золото, нить, кость,
+  аметистовый осколок или алмаз. Достижение «Angler».
+
+**Транспорт**
+- **Boat** (рецепт: 5 досок): ПКМ по воде — лодка ставится и игрок сразу садится; ПКМ по
+  лодке рядом — сесть; **W/A/S/D** — грести (до 4.8 б/с по воде, лодка поворачивается по
+  ходу, покачивается), **Shift** — сойти. Модель — дощатый корпус с бортами и банками.
+- **Лошади**: ПКМ по лошади — сесть (WASD — до 6.5 б/с, **Space** — прыжок, **Shift** —
+  сойти); ИИ лошади на время езды отключается, физика и прыжки через `move_mob`.
+
+**Питомцы**
+- **Кот** (новый моб: 8 HP, спавнится на равнинах/в лесах/на лугах/в берёзовых рощах и
+  мяукает): приручается **Raw Fish** по ПКМ; приручённый кот ходит за игроком, телепортируется
+  следом при отставании >12 блоков и **отпугивает криперов** (радиус 6 блоков — крипер
+  убегает и не взрывается).
+- **Волк** (приручается костью, как и раньше) теперь тоже умеет сидеть.
+- ПКМ по приручённому волку/коту без кости — переключить **сидеть/следовать**
+  (`PET SITTING` / `PET FOLLOWING`). Достижение «Best Friend».
 
 ## Квесты и контракты (доска заданий)
 
@@ -1319,8 +1346,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets)
 ```
 
 ## Чего пока нет

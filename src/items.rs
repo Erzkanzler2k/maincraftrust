@@ -111,6 +111,12 @@ pub const CRYSTAL_BLADE_DUR: u16 = 900;
 pub const FROST_CLEAVER_DUR: u16 = 950;
 pub const VENOM_BLADE_DUR: u16 = 420;
 pub const ITEM_AMETHYST_SHARD: u16 = 346;
+pub const ITEM_FISHING_ROD: u16 = 347;
+pub const ITEM_RAW_FISH: u16 = 348;
+pub const ITEM_COOKED_FISH: u16 = 349;
+pub const ITEM_GOLDEN_FISH: u16 = 350;
+pub const ITEM_BOAT: u16 = 351;
+pub const FISHING_ROD_DURABILITY: u16 = 64;
 
 // ---- enchantments ----
 pub const ENCH_SHARPNESS: u8 = 0;
@@ -379,6 +385,7 @@ impl ItemStack {
         } else if id == ITEM_CRYSTAL_BLADE { CRYSTAL_BLADE_DUR
         } else if id == ITEM_FROST_CLEAVER { FROST_CLEAVER_DUR
         } else if id == ITEM_VENOM_BLADE { VENOM_BLADE_DUR
+        } else if id == ITEM_FISHING_ROD { FISHING_ROD_DURABILITY
         } else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
@@ -563,6 +570,11 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_FROST_CLEAVER => ItemProps { name: "FROST CLEAVER", tile: t::HAMMER, max_stack: 1, tool: None, food: None },
         ITEM_VENOM_BLADE => ItemProps { name: "VENOM BLADE", tile: t::COPPER_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
         ITEM_AMETHYST_SHARD => ItemProps { name: "AMETHYST SHARD", tile: t::AMETHYST_BLOCK, max_stack: 64, tool: None, food: None },
+        ITEM_FISHING_ROD => ItemProps { name: "FISHING ROD", tile: t::STICK, max_stack: 1, tool: None, food: None },
+        ITEM_RAW_FISH => ItemProps { name: "RAW FISH", tile: t::FOOD_BASE, max_stack: 64, tool: None, food: Some((2.0, false)) },
+        ITEM_COOKED_FISH => ItemProps { name: "COOKED FISH", tile: t::FOOD_BASE + 1, max_stack: 64, tool: None, food: Some((5.0, false)) },
+        ITEM_GOLDEN_FISH => ItemProps { name: "GOLDEN FISH", tile: t::GOLD_INGOT, max_stack: 16, tool: None, food: Some((10.0, false)) },
+        ITEM_BOAT => ItemProps { name: "BOAT", tile: t::PLANKS, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -720,7 +732,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -836,7 +848,7 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::IceWraith => vec![ItemStack::new(ITEM_FROZEN_CORE, 1 + (rng.int(2) as u8).min(1))],
         MobKind::CrystalWarden => vec![ItemStack::new(ITEM_CRYSTAL_HEART, 2 + rng.int(2) as u8)],
         MobKind::FrostTitan => vec![ItemStack::new(ITEM_TITAN_HEART, 2 + rng.int(2) as u8)],
-        MobKind::Creeper | MobKind::Bat | MobKind::Wolf | MobKind::Horse => vec![],
+        MobKind::Creeper | MobKind::Bat | MobKind::Wolf | MobKind::Horse | MobKind::Cat => vec![],
     };
     let target = kind.name().to_ascii_lowercase().replace(' ', "_");
     out.extend(crate::mods::roll_loot(&target, rng));
@@ -1390,6 +1402,16 @@ pub fn recipes() -> &'static [Recipe] {
             key: key(vec![('S', Item(ITEM_METEOR_SHARD)), ('T', Item(ITEM_STICK))]),
         });
         v.push(Recipe {
+            result: ItemStack::new(ITEM_FISHING_ROD, 1),
+            pattern: &["  S", " TS", "T  "],
+            key: key(vec![('S', Item(ITEM_STRING)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BOAT, 1),
+            pattern: &["P P", "PPP"],
+            key: key(vec![('P', Item(OAK_PLANKS as u16))]),
+        });
+        v.push(Recipe {
             result: ItemStack::new(QUEST_BOARD as u16, 1),
             pattern: &["PPP", " S ", " S "],
             key: key(vec![('P', Item(OAK_PLANKS as u16)), ('S', Item(ITEM_STICK))]),
@@ -1539,6 +1561,7 @@ pub fn smelt_result(id: u16) -> Option<u16> {
         x if x == FOOD_ITEM_BASE => Some(FOOD_ITEM_BASE + 1),
         x if x == FOOD_ITEM_BASE + 2 => Some(FOOD_ITEM_BASE + 3),
         x if x == FOOD_ITEM_BASE + 4 => Some(FOOD_ITEM_BASE + 5),
+        x if x == ITEM_RAW_FISH => Some(ITEM_COOKED_FISH),
         _ => None,
     }
 }

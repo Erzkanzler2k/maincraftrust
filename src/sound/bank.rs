@@ -857,6 +857,14 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
             synth::lowpass(&mut v, 2200.0, SR);
             (v, dur)
         }
+        MobKind::Cat => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (620.0, 480.0, 0.42, 0.18),
+                "hurt" => (780.0, 640.0, 0.2, 0.08),
+                _ => (560.0, 300.0, 0.45, 0.2),
+            };
+            animal_call(f0, f1, dur, 0.03, decay, 6.0, 0.025, 1800.0, 0.25, rng)
+        }
         MobKind::FrostTitan => {
             let (f0, f1, dur, decay) = match text {
                 "ambient" => (62.0, 42.0, 1.1, 0.45),
