@@ -261,6 +261,8 @@ struct ItemEntity {
     age: f32,
     pickup_delay: f32,
     on_ground: bool,
+    /// shared-drop network id (0 = local only, e.g. single-player)
+    net_id: u32,
 }
 
 const PLAYER_REACH: f32 = 6.0;
@@ -402,6 +404,14 @@ pub struct Renderer {
     lan_error: Option<String>,
     net_tick: f32,
     mob_sync_tick: f32,
+    /// last chest snapshot sent/synced while a chest UI is open
+    last_chest_pos: Option<(i32, i32, i32)>,
+    last_chest_net: Vec<Option<crate::net::NetStack>>,
+    chest_sync_ready: bool,
+    /// last quest state broadcast/sent in LAN
+    last_quest_net: Option<(u32, Option<crate::net::QuestNet>)>,
+    /// host-assigned id for the next shared item drop
+    next_item_id: u32,
     hud_vp: Mat4,
     /// active click-drag across inventory slots
     drag: Option<DragState>,
@@ -1366,6 +1376,11 @@ impl Renderer {
             lan_error: None,
             net_tick: 0.0,
             mob_sync_tick: 0.0,
+            last_chest_pos: None,
+            last_chest_net: Vec::new(),
+            chest_sync_ready: false,
+            last_quest_net: None,
+            next_item_id: 1,
             hud_vp: Mat4::IDENTITY,
             break_particles_pending: None,
             audio: crate::sound::AudioEngine::new(),
@@ -1768,6 +1783,11 @@ impl Renderer {
         self.festival_burst_timer = 0.0;
         self.net = None;
         self.remote_players.clear();
+        self.last_chest_pos = None;
+        self.last_chest_net.clear();
+        self.chest_sync_ready = false;
+        self.last_quest_net = None;
+        self.next_item_id = 1;
         self.chat_open = false;
         self.chat_input.clear();
         self.chat_log.clear();
@@ -2094,6 +2114,12 @@ impl Renderer {
         }
     }
 
+    fn broadcast_net_chest(&mut self, pos: (i32, i32, i32), slots: Vec<Option<crate::net::NetStack>>) {
+        if let Some(NetSession::Host { host }) = self.net.as_mut() {
+            host.broadcast(&crate::net::ServerMsg::Chest { x: pos.0, y: pos.1, z: pos.2, slots });
+        }
+    }
+
     fn net_block_changed(&mut self, x: i32, y: i32, z: i32, id: u8) {
         match self.net.as_mut() {
             Some(NetSession::Host { host }) => host.broadcast(&crate::net::ServerMsg::Block { x, y, z, id }),
@@ -2137,6 +2163,11 @@ impl Renderer {
                 crate::net::HostEvent::Join { id, name } => {
                     let edits = self.world_edit_snapshot();
                     let players = self.net_players_local();
+                    let achievements: Vec<String> = crate::achievements::LIST
+                        .iter()
+                        .filter(|a| self.world.has_achievement(a.key))
+                        .map(|a| a.key.to_string())
+                        .collect();
                     let welcome = crate::net::ServerMsg::Welcome {
                         id,
                         seed: self.world.seed,
@@ -2145,17 +2176,44 @@ impl Renderer {
                         spawn: [self.player.spawn.x, self.player.spawn.y, self.player.spawn.z],
                         edits,
                         players,
+                        achievements,
+                    };
+                    let quests = crate::net::ServerMsg::Quests {
+                        completed: self.world.quests_completed,
+                        active: self.world.active_quest.as_ref().map(quest_to_net),
                     };
                     let joined = crate::net::ServerMsg::Joined { id, name: name.clone() };
                     if let Some(NetSession::Host { host }) = self.net.as_mut() {
                         host.send(id, &welcome);
+                        host.send(id, &quests);
                         host.broadcast_except(id, &joined);
                     }
                     self.add_chat(format!("{} joined the game", name));
                     self.toast = Some((format!("{} JOINED LAN", name), 1.8));
                 }
                 crate::net::HostEvent::Block { id, x, y, z, bid } => {
+                    let old = self.world.get_block(x, y, z);
                     self.world.add_edit(x, y, z, bid);
+                    if is_crop(bid) {
+                        // client-planted crops register with the host's growth scheduler
+                        if crate::block::crop_stage(bid) < 2 {
+                            self.world.crop_growth.entry((x, y, z)).or_insert(0.0);
+                        }
+                    } else {
+                        self.world.crop_growth.remove(&(x, y, z));
+                    }
+                    if bid == CHEST || bid == BARREL {
+                        // player-placed containers start empty for everyone
+                        self.world.chests.insert((x, y, z), items::ChestState::default());
+                    } else if bid == AIR && matches!(old, CHEST | BARREL) {
+                        // remote player broke a container: host drops its contents as shared items
+                        let state = self.world.chests.remove(&(x, y, z))
+                            .unwrap_or_else(|| self.generated_chest_loot_at((x, y, z)));
+                        let c = Vec3::new(x as f32 + 0.5, y as f32 + 0.6, z as f32 + 0.5);
+                        for st in state.slots.into_iter().flatten() {
+                            self.scatter_item(c, st);
+                        }
+                    }
                     let msg = crate::net::ServerMsg::Block { x, y, z, id: bid };
                     if let Some(NetSession::Host { host }) = self.net.as_mut() {
                         host.broadcast_except(id, &msg);
@@ -2178,6 +2236,127 @@ impl Renderer {
                         }
                     }
                 }
+                crate::net::HostEvent::HitPlayer { id, target, dmg } => {
+                    let mut apply_self: Option<String> = None;
+                    let mut send_to: Option<(u32, crate::net::ServerMsg)> = None;
+                    if let Some(NetSession::Host { host }) = self.net.as_ref() {
+                        let from = host.player_name(id);
+                        let apos = host.player_pos(id);
+                        let tpos = if target == 0 {
+                            Some((self.player.pos.x, self.player.pos.y, self.player.pos.z))
+                        } else {
+                            host.player_pos(target)
+                        };
+                        if let (Some(a), Some(b)) = (apos, tpos) {
+                            let dx = a.0 - b.0;
+                            let dy = a.1 - b.1;
+                            let dz = a.2 - b.2;
+                            if target == 0 || dx * dx + dy * dy + dz * dz <= 100.0 {
+                                if target == 0 {
+                                    apply_self = Some(from);
+                                } else {
+                                    send_to = Some((target, crate::net::ServerMsg::Damage { from, dmg }));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(from) = apply_self {
+                        if self.player.mode != GameMode::Creative {
+                            self.player.damage(dmg);
+                        }
+                        self.audio.play(Sfx::PlayerHurt, None);
+                        self.toast = Some((format!("HIT BY {}", from), 1.8));
+                    }
+                    if let Some((tid, msg)) = send_to {
+                        if let Some(NetSession::Host { host }) = self.net.as_mut() {
+                            host.send(tid, &msg);
+                        }
+                    }
+                }
+                crate::net::HostEvent::ChestGet { id, x, y, z } => {
+                    let pos = (x, y, z);
+                    if !self.world.chests.contains_key(&pos) {
+                        let loot = self.generated_chest_loot_at(pos);
+                        self.world.chests.insert(pos, loot);
+                    }
+                    let slots = chest_to_net(&self.world.chests[&pos]);
+                    let msg = crate::net::ServerMsg::Chest { x, y, z, slots };
+                    if let Some(NetSession::Host { host }) = self.net.as_mut() {
+                        host.send(id, &msg);
+                    }
+                }
+                crate::net::HostEvent::ChestSet { id, x, y, z, slots } => {
+                    let cpos = {
+                        let cp = match self.net.as_ref() {
+                            Some(NetSession::Host { host }) => host.player_pos(id),
+                            _ => None,
+                        };
+                        cp.map_or(false, |(px, py, pz)| {
+                            let dx = px - x as f32;
+                            let dy = py - y as f32;
+                            let dz = pz - z as f32;
+                            dx * dx + dy * dy + dz * dz <= 144.0
+                        })
+                    };
+                    if cpos && matches!(self.world.get_block(x, y, z), CHEST | BARREL) {
+                        let chest = apply_net_chest(&slots);
+                        let net = chest_to_net(&chest);
+                        self.world.chests.insert((x, y, z), chest);
+                        self.broadcast_net(&crate::net::ServerMsg::Chest { x, y, z, slots: net });
+                    }
+                }
+                crate::net::HostEvent::ItemSpawnReq { id, item, x, y, z, vx, vy, vz } => {
+                    let near = match self.net.as_ref() {
+                        Some(NetSession::Host { host }) => host.player_pos(id).map_or(false, |(px, py, pz)| {
+                            let dx = px - x;
+                            let dy = py - y;
+                            let dz = pz - z;
+                            dx * dx + dy * dy + dz * dz <= 256.0
+                        }),
+                        _ => false,
+                    };
+                    if near {
+                        if let Some(st) = from_net_stack(item) {
+                            self.spawn_item_entity(Vec3::new(x, y, z), st, Vec3::new(vx, vy, vz));
+                        }
+                    }
+                }
+                crate::net::HostEvent::ItemPickup { id, item_id } => {
+                    let cpos = match self.net.as_ref() {
+                        Some(NetSession::Host { host }) => host.player_pos(id),
+                        _ => None,
+                    };
+                    let found = self.item_entities.iter().position(|e| e.net_id == item_id && e.net_id != 0);
+                    if let (Some(i), Some(cp)) = (found, cpos) {
+                        let e = &self.item_entities[i];
+                        let dx = cp.0 - e.pos.x;
+                        let dy = cp.1 - e.pos.y;
+                        let dz = cp.2 - e.pos.z;
+                        let near = dx * dx + dy * dy + dz * dz <= 36.0;
+                        let stack = e.item;
+                        let nid = e.net_id;
+                        if near {
+                            self.item_entities.remove(i);
+                            self.broadcast_net(&crate::net::ServerMsg::ItemRemove { id: nid });
+                            if let Some(NetSession::Host { host }) = self.net.as_mut() {
+                                host.send(id, &crate::net::ServerMsg::GiveItem { item: to_net_stack(stack) });
+                            }
+                        }
+                    }
+                }
+                crate::net::HostEvent::Achieve { id, key } => {
+                    if crate::achievements::index_of(&key).is_some() && self.world.unlock_achievement(&key) {
+                        let by = match self.net.as_ref() {
+                            Some(NetSession::Host { host }) => host.player_name(id),
+                            _ => "?".to_string(),
+                        };
+                        self.broadcast_net(&crate::net::ServerMsg::Achievement { key, by });
+                    }
+                }
+                crate::net::HostEvent::Quests { id: _, completed, active } => {
+                    self.world.quests_completed = completed.max(self.world.quests_completed).min(1_000_000);
+                    self.world.active_quest = active.as_ref().map(quest_from_net);
+                }
                 crate::net::HostEvent::Left { id, name } => {
                     self.remote_players.retain(|p| p.id != id);
                     let msg = crate::net::ServerMsg::Left { id };
@@ -2196,6 +2375,7 @@ impl Renderer {
                 z: self.player.pos.z,
                 yaw: self.player.yaw,
                 pitch: self.player.pitch,
+                health: self.player.health,
             };
             let mut list = vec![local];
             if let Some(NetSession::Host { host }) = self.net.as_ref() {
@@ -2230,6 +2410,10 @@ impl Renderer {
                 crate::net::ClientEvent::Disconnected => {
                     self.net = None;
                     self.remote_players.clear();
+                    self.last_chest_pos = None;
+                    self.last_chest_net.clear();
+                    self.chest_sync_ready = false;
+                    self.last_quest_net = None;
                     self.chat_open = false;
                     self.toast = Some(("DISCONNECTED FROM LAN".into(), 2.5));
                     self.add_chat("Disconnected from LAN host".into());
@@ -2246,10 +2430,60 @@ impl Renderer {
                 z: self.player.pos.z,
                 yaw: self.player.yaw,
                 pitch: self.player.pitch,
+                hp: self.player.health,
             };
             if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
                 client.send(&msg);
             }
+        }
+        // shared quest state: host broadcasts changes, client proposes its changes to the host
+        if self.loading.is_none() && !self.in_menu {
+            let cur = (self.world.quests_completed, self.world.active_quest.as_ref().map(quest_to_net));
+            if self.last_quest_net.as_ref() != Some(&cur) {
+                self.last_quest_net = Some(cur.clone());
+                if self.net_is_host() {
+                    self.broadcast_net(&crate::net::ServerMsg::Quests { completed: cur.0, active: cur.1 });
+                } else if self.net_is_client() {
+                    if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
+                        client.send(&crate::net::ClientMsg::Quests { completed: cur.0, active: cur.1 });
+                    }
+                }
+            }
+            self.update_chest_sync();
+        }
+    }
+
+    /// Keep an open chest in sync across the LAN: host broadcasts its changes, the client sends
+    /// its edits (after receiving the host's authoritative contents) as a full 27-slot snapshot.
+    fn update_chest_sync(&mut self) {
+        let InvUi::Chest(pos) = self.inv_ui else {
+            self.last_chest_pos = None;
+            self.last_chest_net.clear();
+            return;
+        };
+        if !self.inventory_open || self.loading.is_some() || self.net.is_none() {
+            return;
+        }
+        if self.net_is_client() && !self.chest_sync_ready {
+            return;
+        }
+        let slots = match self.world.chests.get(&pos) {
+            Some(c) => chest_to_net(c),
+            None => vec![None; items::CHEST_SIZE],
+        };
+        if self.last_chest_pos == Some(pos) && self.last_chest_net == slots {
+            return;
+        }
+        self.last_chest_pos = Some(pos);
+        self.last_chest_net = slots.clone();
+        match self.net.as_mut() {
+            Some(NetSession::Host { host }) => {
+                host.broadcast(&crate::net::ServerMsg::Chest { x: pos.0, y: pos.1, z: pos.2, slots });
+            }
+            Some(NetSession::Client { client, .. }) => {
+                client.send(&crate::net::ClientMsg::ChestSet { x: pos.0, y: pos.1, z: pos.2, slots });
+            }
+            None => {}
         }
     }
 
@@ -2275,6 +2509,7 @@ impl Renderer {
             z: self.player.pos.z,
             yaw: self.player.yaw,
             pitch: self.player.pitch,
+            health: self.player.health,
         }];
         if let Some(NetSession::Host { host }) = self.net.as_ref() {
             v.extend(host.players());
@@ -2304,6 +2539,65 @@ impl Renderer {
             }
             crate::net::ServerMsg::Chat { from, text } => {
                 self.add_chat(format!("{}: {}", from, text));
+            }
+            crate::net::ServerMsg::Chest { x, y, z, slots } => {
+                let pos = (x, y, z);
+                let chest = apply_net_chest(&slots);
+                let net = chest_to_net(&chest);
+                self.world.chests.insert(pos, chest);
+                if matches!(self.inv_ui, InvUi::Chest(p) if p == pos) {
+                    self.chest_sync_ready = true;
+                    self.last_chest_pos = Some(pos);
+                    self.last_chest_net = net;
+                }
+            }
+            crate::net::ServerMsg::Damage { from, dmg } => {
+                if self.player.mode != GameMode::Creative {
+                    self.player.damage(dmg);
+                }
+                self.audio.play(Sfx::PlayerHurt, None);
+                self.toast = Some((format!("HIT BY {}", from), 1.8));
+            }
+            crate::net::ServerMsg::GiveItem { item } => {
+                if let Some(st) = from_net_stack(item) {
+                    self.give_or_drop(st);
+                    self.audio.play(Sfx::Pickup, None);
+                }
+            }
+            crate::net::ServerMsg::ItemSpawn { id, item, x, y, z, vx, vy, vz } => {
+                if id != 0 {
+                    if let Some(st) = from_net_stack(item) {
+                        self.item_entities.push(ItemEntity {
+                            pos: Vec3::new(x, y, z),
+                            vel: Vec3::new(vx, vy, vz),
+                            item: st,
+                            age: 0.0,
+                            pickup_delay: 0.35,
+                            on_ground: false,
+                            net_id: id,
+                        });
+                    }
+                }
+            }
+            crate::net::ServerMsg::ItemRemove { id } => {
+                self.item_entities.retain(|e| e.net_id != id);
+            }
+            crate::net::ServerMsg::Achievement { key, by } => {
+                if let Some(def) = crate::achievements::def(&key) {
+                    if self.world.unlock_achievement(&key) {
+                        let me = crate::net::local_name();
+                        if by != me {
+                            self.add_chat(format!("{} unlocked {}", by, def.name));
+                            self.toast = Some((format!("{}: {}", by, def.name), 2.6));
+                        }
+                        self.audio.play(Sfx::Craft, None);
+                    }
+                }
+            }
+            crate::net::ServerMsg::Quests { completed, active } => {
+                self.world.quests_completed = completed.min(1_000_000);
+                self.world.active_quest = active.as_ref().map(quest_from_net);
+                self.last_quest_net = Some((self.world.quests_completed, active));
             }
             crate::net::ServerMsg::Mobs { list } => {
                 let mut new_mobs = Vec::with_capacity(list.len());
@@ -2372,12 +2666,15 @@ impl Renderer {
                 return;
             }
         };
-        let crate::net::ServerMsg::Welcome { id, seed, time, dimension, spawn, edits, players } = welcome else { return };
+        let crate::net::ServerMsg::Welcome { id, seed, time, dimension, spawn, edits, players, achievements } = welcome else { return };
         self.fresh_world_in(self.current_slot);
         let dim = Dimension::from_index(dimension);
         let mut world = World::new_with_dimension(seed, dim);
         world.seed = seed;
         world.time = time;
+        for key in &achievements {
+            world.unlock_achievement(key);
+        }
         for (x, y, z, bid) in edits {
             world.add_edit(x, y, z, bid);
         }
@@ -2401,6 +2698,10 @@ impl Renderer {
         self.fade = 1.0;
         self.net = Some(NetSession::Client { client, id });
         self.net_tick = 0.0;
+        self.last_chest_pos = None;
+        self.last_chest_net.clear();
+        self.chest_sync_ready = false;
+        self.last_quest_net = Some((self.world.quests_completed, self.world.active_quest.as_ref().map(quest_to_net)));
         self.add_chat(format!("Joined LAN game as {}", name));
         log::info!("joined LAN {} as {} (seed {})", addr, name, seed);
     }
@@ -2484,12 +2785,26 @@ impl Renderer {
             self.world.furnaces.entry(pos).or_default();
         }
         if let InvUi::Chest(pos) = ui {
-            // generated chests roll their loot once, on first open; from then on the contents
-            // live in world.chests and are saved with the world
-            if !self.world.chests.contains_key(&pos) {
-                let loot = self.generated_chest_loot_at(pos);
-                self.world.chests.insert(pos, loot);
+            self.last_chest_pos = None;
+            self.last_chest_net.clear();
+            if self.net_is_client() {
+                // ask the host for the authoritative chest contents; keep an empty placeholder
+                self.chest_sync_ready = false;
+                self.world.chests.entry(pos).or_default();
+                if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
+                    client.send(&crate::net::ClientMsg::ChestGet { x: pos.0, y: pos.1, z: pos.2 });
+                }
+            } else {
+                self.chest_sync_ready = true;
+                if !self.world.chests.contains_key(&pos) {
+                    // generated chests roll their loot once, on first open; from then on the contents
+                    // live in world.chests and are saved with the world
+                    let loot = self.generated_chest_loot_at(pos);
+                    self.world.chests.insert(pos, loot);
+                }
             }
+        } else {
+            self.chest_sync_ready = false;
         }
         self.inv_ui = ui;
         if matches!(ui, InvUi::Creative) {
@@ -2592,6 +2907,14 @@ impl Renderer {
                 self.toast = Some((format!("ACHIEVEMENT: {}", def.name), 2.6));
             }
             self.audio.play(Sfx::Craft, None);
+            if self.net_is_host() {
+                let by = crate::net::local_name();
+                self.broadcast_net(&crate::net::ServerMsg::Achievement { key: key.to_string(), by });
+            } else if self.net_is_client() {
+                if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
+                    client.send(&crate::net::ClientMsg::Achieve { key: key.to_string() });
+                }
+            }
         }
     }
 
@@ -2635,7 +2958,30 @@ impl Renderer {
         if item.count == 0 {
             return;
         }
-        self.item_entities.push(ItemEntity { pos, vel, item, age: 0.0, pickup_delay: 0.35, on_ground: false });
+        if self.net_is_client() {
+            // shared drops are authoritative on the host: ask it to spawn the item for everyone
+            if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
+                client.send(&crate::net::ClientMsg::ItemSpawnReq {
+                    item: to_net_stack(item),
+                    x: pos.x, y: pos.y, z: pos.z,
+                    vx: vel.x, vy: vel.y, vz: vel.z,
+                });
+            }
+            return;
+        }
+        let net_id = if self.net_is_host() {
+            let id = self.next_item_id.max(1);
+            self.next_item_id = self.next_item_id.wrapping_add(1).max(1);
+            self.broadcast_net(&crate::net::ServerMsg::ItemSpawn {
+                id, item: to_net_stack(item),
+                x: pos.x, y: pos.y, z: pos.z,
+                vx: vel.x, vy: vel.y, vz: vel.z,
+            });
+            id
+        } else {
+            0
+        };
+        self.item_entities.push(ItemEntity { pos, vel, item, age: 0.0, pickup_delay: 0.35, on_ground: false, net_id });
         if self.item_entities.len() > 300 {
             self.item_entities.remove(0);
         }
@@ -3168,68 +3514,95 @@ impl Renderer {
     fn update_item_entities(&mut self, dt: f32) -> (usize, Vec<u16>) {
         let mut picked = 0usize;
         let mut picked_ids: Vec<u16> = Vec::new();
-        let Renderer { item_entities, world, player, .. } = self;
-        let center = player.pos + Vec3::new(0.0, 0.9, 0.0);
-        let survival = player.mode == GameMode::Survival;
-        for e in item_entities.iter_mut() {
-            e.age += dt;
-            e.pickup_delay = (e.pickup_delay - dt).max(0.0);
-            let to_player = center - e.pos;
-            let d = to_player.length();
-            if survival && e.pickup_delay <= 0.0 && d < ITEM_PICKUP_RADIUS {
-                // magnet toward the player, pick up when close enough
-                let step = to_player.normalize_or_zero() * (9.0 * dt).min(d);
-                e.pos += step;
-                if d < 0.9 {
-                    e.pickup_delay = -1.0;
-                }
-                continue;
-            }
-            if e.on_ground {
-                // gentle idle bob is only visual; stay put
-                continue;
-            }
-            e.vel.y -= ITEM_GRAVITY * dt;
-            let nx = e.pos.x + e.vel.x * dt;
-            let ny = e.pos.y + e.vel.y * dt;
-            let nz = e.pos.z + e.vel.z * dt;
-            let ground_solid = is_solid(world.get_block(nx.floor() as i32, (ny - 0.16).floor() as i32, nz.floor() as i32));
-            if e.vel.y < 0.0 && ground_solid {
-                e.pos = Vec3::new(nx, (ny - 0.16).floor() + 1.0 + 0.17, nz);
-                e.vel = Vec3::ZERO;
-                e.on_ground = true;
-            } else if is_solid(world.get_block(nx.floor() as i32, ny.floor() as i32, nz.floor() as i32)) {
-                e.vel = Vec3::new(0.0, 0.0, 0.0);
-                e.on_ground = true;
-            } else {
-                e.pos = Vec3::new(nx, ny, nz);
-            }
-        }
-        // pickups
-        let mut i = 0;
-        while i < item_entities.len() {
-            if item_entities[i].pickup_delay < 0.0 {
-                let stack = item_entities[i].item;
-                match player.inv.add(stack) {
-                    None => {
-                        picked += 1;
-                        picked_ids.push(stack.id);
-                        item_entities.remove(i);
-                        continue;
-                    }
-                    Some(left) => {
-                        if left.count != stack.count {
-                            picked += 1;
-                            picked_ids.push(stack.id);
+        let client = self.net_is_client();
+        let mut removed_net: Vec<u32> = Vec::new();
+        let mut pickup_reqs: Vec<u32> = Vec::new();
+        {
+            let Renderer { item_entities, world, player, .. } = self;
+            let center = player.pos + Vec3::new(0.0, 0.9, 0.0);
+            let survival = player.mode == GameMode::Survival;
+            for e in item_entities.iter_mut() {
+                e.age += dt;
+                e.pickup_delay = (e.pickup_delay - dt).max(0.0);
+                let to_player = center - e.pos;
+                let d = to_player.length();
+                if survival && e.pickup_delay <= 0.0 && d < ITEM_PICKUP_RADIUS {
+                    // magnet toward the player, pick up when close enough
+                    let step = to_player.normalize_or_zero() * (9.0 * dt).min(d);
+                    e.pos += step;
+                    if d < 0.9 {
+                        if client {
+                            if e.net_id != 0 {
+                                pickup_reqs.push(e.net_id);
+                                e.pickup_delay = 0.5;
+                            }
+                        } else {
+                            e.pickup_delay = -1.0;
                         }
-                        item_entities[i].item = left;
-                        item_entities[i].pickup_delay = 0.6;
                     }
+                    continue;
+                }
+                if e.on_ground {
+                    // gentle idle bob is only visual; stay put
+                    continue;
+                }
+                e.vel.y -= ITEM_GRAVITY * dt;
+                let nx = e.pos.x + e.vel.x * dt;
+                let ny = e.pos.y + e.vel.y * dt;
+                let nz = e.pos.z + e.vel.z * dt;
+                let ground_solid = is_solid(world.get_block(nx.floor() as i32, (ny - 0.16).floor() as i32, nz.floor() as i32));
+                if e.vel.y < 0.0 && ground_solid {
+                    e.pos = Vec3::new(nx, (ny - 0.16).floor() + 1.0 + 0.17, nz);
+                    e.vel = Vec3::ZERO;
+                    e.on_ground = true;
+                } else if is_solid(world.get_block(nx.floor() as i32, ny.floor() as i32, nz.floor() as i32)) {
+                    e.vel = Vec3::new(0.0, 0.0, 0.0);
+                    e.on_ground = true;
+                } else {
+                    e.pos = Vec3::new(nx, ny, nz);
                 }
             }
-            i += 1;
+            // pickups (host/local only; clients get items via GiveItem after host confirms)
+            if !client {
+                let mut i = 0;
+                while i < item_entities.len() {
+                    if item_entities[i].pickup_delay < 0.0 {
+                        let stack = item_entities[i].item;
+                        match player.inv.add(stack) {
+                            None => {
+                                picked += 1;
+                                picked_ids.push(stack.id);
+                                if item_entities[i].net_id != 0 {
+                                    removed_net.push(item_entities[i].net_id);
+                                }
+                                item_entities.remove(i);
+                                continue;
+                            }
+                            Some(left) => {
+                                if left.count != stack.count {
+                                    picked += 1;
+                                    picked_ids.push(stack.id);
+                                }
+                                item_entities[i].item = left;
+                                item_entities[i].pickup_delay = 0.6;
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            item_entities.retain(|e| e.age < ITEM_LIFETIME && e.pos.y > -40.0);
         }
-        item_entities.retain(|e| e.age < ITEM_LIFETIME && e.pos.y > -40.0);
+        for id in removed_net {
+            self.broadcast_net(&crate::net::ServerMsg::ItemRemove { id });
+        }
+        if !pickup_reqs.is_empty() {
+            if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
+                for id in pickup_reqs {
+                    client.send(&crate::net::ClientMsg::ItemPickup { id });
+                }
+            }
+        }
         (picked, picked_ids)
     }
 
@@ -6372,11 +6745,24 @@ impl Renderer {
                 }
             }
         }
+        // remote LAN players under the crosshair (PvP)
+        let mut player_hit: Option<(usize, f32)> = None;
+        for (i, p) in self.remote_players.iter().enumerate() {
+            let min = Vec3::new(p.x - 0.32, p.y, p.z - 0.32);
+            let max = Vec3::new(p.x + 0.32, p.y + 1.85, p.z + 0.32);
+            if let Some(t) = ray_aabb(eye, dir, min, max) {
+                if t <= PLAYER_REACH && player_hit.map_or(true, |(_, bd)| t < bd) {
+                    player_hit = Some((i, t));
+                }
+            }
+        }
+        let player_dist = player_hit.map(|(_, t)| t).unwrap_or(f32::MAX);
         let block_dist = hit.map_or(f32::MAX, |h| h.dist);
         let mob_dist = mob_hit.map(|(_, t)| t).unwrap_or(f32::MAX);
         let villager_dist = villager_hit.map(|(_, t)| t).unwrap_or(f32::MAX);
-        let mob_is_target = mob_hit.map_or(false, |(_, t)| t <= block_dist && t <= villager_dist);
-        let villager_is_target = villager_hit.map_or(false, |(_, t)| t <= block_dist && t <= mob_dist);
+        let mob_is_target = mob_hit.map_or(false, |(_, t)| t <= block_dist && t <= villager_dist && t <= player_dist);
+        let villager_is_target = villager_hit.map_or(false, |(_, t)| t <= block_dist && t <= mob_dist && t <= player_dist);
+        let player_is_target = player_hit.map_or(false, |(_, t)| t <= block_dist && t <= mob_dist && t <= villager_dist);
         self.debug_mob = if mob_is_target {
             mob_hit.map(|(i, t)| (self.mobs[i].kind.name().to_string(), self.mobs[i].health, t))
         } else if villager_is_target {
@@ -7147,8 +7533,33 @@ impl Renderer {
             }
         }
 
+        // ---- PvP: attack a remote LAN player under the crosshair ----
+        if self.mouse_left && player_is_target && self.attack_cooldown <= 0.0 {
+            if let Some((idx, t)) = player_hit {
+                self.attack_cooldown = items::attack_cooldown(held);
+                let point = eye + dir * t;
+                let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.mob_rng.f32() * 0.5;
+                let target = self.remote_players[idx].id;
+                let from = crate::net::local_name();
+                if self.net_is_host() {
+                    if let Some(NetSession::Host { host }) = self.net.as_mut() {
+                        host.send(target, &crate::net::ServerMsg::Damage { from, dmg });
+                    }
+                } else if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
+                    client.send(&crate::net::ClientMsg::HitPlayer { target, dmg });
+                }
+                self.spawn_particles_at(point, atlas::t::WOOL_WHITE + 1, 8);
+                self.audio.play(Sfx::PlayerHurt, Some(point));
+                if held.map_or(false, |s| items::is_durable_held(s.id)) && !creative {
+                    if self.damage_held_tool(1) {
+                        self.audio.play(Sfx::ToolBreak, None);
+                    }
+                }
+            }
+        }
+
         // ---- breaking ----
-        if self.mouse_left && !mob_is_target && !villager_is_target {
+        if self.mouse_left && !mob_is_target && !villager_is_target && !player_is_target {
             if let Some(h) = hit {
                 let hardness = def(h.id).hardness;
                 if hardness < 0.0 {
@@ -7312,12 +7723,17 @@ impl Renderer {
             }
         }
         if id == CHEST || id == BARREL {
-            // drop the stored contents; an unopened village chest still yields its rolled loot
-            let state = self.world.chests.remove(&(pos.x, pos.y, pos.z))
-                .unwrap_or_else(|| self.generated_chest_loot_at((pos.x, pos.y, pos.z)));
-            let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.6, pos.z as f32 + 0.5);
-            for st in state.slots.into_iter().flatten() {
-                self.scatter_item(c, st);
+            if self.net_is_client() {
+                // the host owns container contents and drops them as shared items
+                self.world.chests.remove(&(pos.x, pos.y, pos.z));
+            } else {
+                // drop the stored contents; an unopened village chest still yields its rolled loot
+                let state = self.world.chests.remove(&(pos.x, pos.y, pos.z))
+                    .unwrap_or_else(|| self.generated_chest_loot_at((pos.x, pos.y, pos.z)));
+                let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.6, pos.z as f32 + 0.5);
+                for st in state.slots.into_iter().flatten() {
+                    self.scatter_item(c, st);
+                }
             }
         }
         if id == PISTON || id == STICKY_PISTON || id == PISTON_HEAD {
@@ -10203,7 +10619,11 @@ impl Renderer {
                         if dist < 48.0 {
                             let sx = (nx * 0.5 + 0.5) * w;
                             let sy = (0.5 - ny * 0.5) * h;
-                            let label = p.name.clone();
+                            let label = if p.health < 19.5 {
+                                format!("{}  {:.0} HP", p.name, p.health.max(0.0))
+                            } else {
+                                p.name.clone()
+                            };
                             let sc = 1.05 * u;
                             let tw = Hud::text_width(&label, sc) - sc;
                             self.hud.text_shadow(sx - tw * 0.5, sy - 10.0 * u, &label, sc, rgba(1.0, 1.0, 1.0, 0.92));
@@ -10673,6 +11093,92 @@ fn append_boats(boats: &[Boat], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>)
     }
 }
 
+fn to_net_stack(st: ItemStack) -> crate::net::NetStack {
+    crate::net::NetStack { id: st.id, count: st.count, dur: st.dur, ench: st.ench }
+}
+
+fn from_net_stack(n: crate::net::NetStack) -> Option<ItemStack> {
+    if n.id == 0 || n.count == 0 {
+        return None;
+    }
+    let max_stack = items::item_props(n.id).max_stack.max(1);
+    let mut st = ItemStack::new(n.id, n.count.min(max_stack));
+    if st.dur > 0 && n.dur > 0 {
+        st.dur = n.dur.min(st.dur);
+    }
+    st.ench = n.ench;
+    Some(st)
+}
+
+fn chest_to_net(c: &items::ChestState) -> Vec<Option<crate::net::NetStack>> {
+    c.slots.iter().map(|s| s.map(to_net_stack)).collect()
+}
+
+fn apply_net_chest(slots: &[Option<crate::net::NetStack>]) -> items::ChestState {
+    let mut c = items::ChestState::default();
+    for (i, s) in slots.iter().take(items::CHEST_SIZE).enumerate() {
+        c.slots[i] = s.clone().and_then(from_net_stack);
+    }
+    c
+}
+
+fn quest_to_net(q: &crate::quests::ActiveQuest) -> crate::net::QuestNet {
+    crate::net::QuestNet {
+        kind: if q.kind == crate::quests::QuestKind::Hunt { 1 } else { 0 },
+        target: q.target,
+        need: q.need,
+        progress: q.progress,
+        reward_item: q.reward_item,
+        reward_count: q.reward_count,
+    }
+}
+
+fn quest_from_net(n: &crate::net::QuestNet) -> crate::quests::ActiveQuest {
+    crate::quests::ActiveQuest {
+        kind: if n.kind == 1 { crate::quests::QuestKind::Hunt } else { crate::quests::QuestKind::Collect },
+        target: n.target,
+        need: n.need.max(1),
+        progress: n.progress,
+        reward_item: n.reward_item,
+        reward_count: n.reward_count.max(1),
+    }
+}
+
+/// Ray vs axis-aligned box (slab test); returns the entry distance if it hits in front.
+fn ray_aabb(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
+    let mut tmin = 0.0f32;
+    let mut tmax = f32::MAX;
+    for axis in 0..3 {
+        let (o, d, lo, hi) = match axis {
+            0 => (origin.x, dir.x, min.x, max.x),
+            1 => (origin.y, dir.y, min.y, max.y),
+            _ => (origin.z, dir.z, min.z, max.z),
+        };
+        if d.abs() < 1e-6 {
+            if o < lo || o > hi {
+                return None;
+            }
+            continue;
+        }
+        let inv = 1.0 / d;
+        let mut t1 = (lo - o) * inv;
+        let mut t2 = (hi - o) * inv;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        tmin = tmin.max(t1);
+        tmax = tmax.min(t2);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if tmax < 0.0 {
+        None
+    } else {
+        Some(tmin)
+    }
+}
+
 fn append_remote_players(players: &[crate::net::NetPlayer], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
     for p in players {
         let c = Vec3::new(p.x, p.y, p.z);
@@ -10934,6 +11440,51 @@ fn placement_supported(block: u8, hit_id: u8, hit_normal: IVec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn net_stack_chest_and_quest_roundtrips() {
+        let stack = ItemStack::new(items::ITEM_IRON_INGOT, 5);
+        let net = to_net_stack(stack);
+        assert_eq!(from_net_stack(net).unwrap().id, stack.id);
+        assert_eq!(from_net_stack(crate::net::NetStack { id: 5, count: 5, dur: 0, ench: 0 }).unwrap().count, 5);
+        assert!(from_net_stack(crate::net::NetStack { id: 0, count: 5, dur: 0, ench: 0 }).is_none());
+        assert!(from_net_stack(crate::net::NetStack { id: 5, count: 0, dur: 0, ench: 0 }).is_none());
+        // worn tool keeps its durability across the wire
+        let mut pick = ItemStack::new(items::tool_item(2, ToolKind::Pickaxe), 1);
+        pick.dur = 50;
+        assert_eq!(from_net_stack(to_net_stack(pick)).unwrap().dur, 50);
+        // chest slots survive a roundtrip, unknown slots stay empty
+        let mut chest = items::ChestState::default();
+        chest.slots[3] = Some(stack);
+        chest.slots[26] = Some(ItemStack::new(items::ITEM_BREAD, 7));
+        let back = apply_net_chest(&chest_to_net(&chest));
+        assert_eq!(back.slots[3].unwrap().id, stack.id);
+        assert_eq!(back.slots[26].unwrap().count, 7);
+        assert!(back.slots[0].is_none());
+        // quest state roundtrip
+        let q = crate::quests::ActiveQuest {
+            kind: crate::quests::QuestKind::Hunt,
+            target: 3,
+            need: 4,
+            progress: 2,
+            reward_item: 10,
+            reward_count: 2,
+        };
+        let qn = quest_to_net(&q);
+        let qb = quest_from_net(&qn);
+        assert_eq!(qb.kind, q.kind);
+        assert_eq!((qb.target, qb.need, qb.progress, qb.reward_item, qb.reward_count), (3, 4, 2, 10, 2));
+    }
+
+    #[test]
+    fn ray_aabb_hits_remote_player_and_misses_elsewhere() {
+        let min = Vec3::new(-0.3, 0.0, -0.3);
+        let max = Vec3::new(0.3, 1.8, 0.3);
+        let t = ray_aabb(Vec3::new(0.0, 1.0, 5.0), Vec3::new(0.0, 0.0, -1.0), min, max).expect("straight hit");
+        assert!((t - 4.7).abs() < 1e-3);
+        assert!(ray_aabb(Vec3::new(2.0, 1.0, 5.0), Vec3::new(0.0, 0.0, -1.0), min, max).is_none());
+        assert!(ray_aabb(Vec3::new(0.0, 1.0, 5.0), Vec3::new(0.0, 0.0, 1.0), min, max).is_none());
+    }
 
     #[test]
     fn stations_need_a_solid_top_support() {

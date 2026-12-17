@@ -502,17 +502,38 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
     правок блоков хоста; мир генерируется детерминированно из сида + правки. Ломание и
     установка блоков любым игроком рассылается всем (хост — авторитет, применяет правки
     клиентов и ретранслирует остальным).
-  - **Игроки**: позиция/поворот 12 раз в секунду; удалённые игроки рисуются модельками
-    с именем над головой. Локальный хост имеет id 0.
+  - **Игроки**: позиция/поворот/HP 12 раз в секунду; удалённые игроки рисуются модельками
+    с именем над головой (при неполном здоровье — `NAME  N HP`). Локальный хост имеет id 0.
+  - **PvP**: удар по удалённому игроку (ЛКМ по модельке, учитывается оружие/зачарования и
+    дальность) отправляет `HitPlayer` хосту; хост проверяет цель и дистанцию (≤10 блоков) и
+    пересылает `Damage` жертве (на хосте урон применяется локально). Броня/креатив жертвы
+    учитываются её собственным `player.damage`; урон ограничен, звук `PlayerHurt` и тост
+    `HIT BY <имя>`.
+  - **Сундуки и бочки**: общие. Хост — авторитет по 27 слотам (`ChestGet`/`ChestSet` ↔
+    `Chest`): клиент при открытии запрашивает содержимое у хоста (лут генерируется один раз
+    на хосте), любые перемещения/быстрый перенос/драг отправляют полный снимок слотов, хост
+    проверяет дистанцию (≤12 блоков) и рассылает всем. Сломанный клиентом сундук роняет
+    содержимое на хосте как общие дропы; поставленный клиентом — пустой для всех.
+  - **Общие дропы предметов**: хост выдаёт каждому дропу `net_id` и рассылает `ItemSpawn`
+    (позиция, скорость, стек); дропы клиента идут через `ItemSpawnReq` → хост создаёт
+    авторитетный дроп для всех. Подбор: клиент просит `ItemPickup`, хост проверяет
+    дистанцию (≤6 блоков), удаляет дроп (`ItemRemove` для всех) и шлёт `GiveItem` подобравшему.
+    Так лут, еда, семена, содержимое сундуков и вещи после смерти видны и доступны всем.
+  - **Общий прогресс**: достижения (`Achieve` → хост фиксирует и рассылает `Achievement`
+    всем, при входе — список уже открытых в `Welcome`) и контракты доски квестов
+    (`Quests`: число выполненных и активный контракт синхронизируются в обе стороны через
+    хост). Рост посаженных клиентом культур регистрируется на хосте, зреет по-серверному
+    и рассылается правками блоков.
   - **Мобы**: хост 8 раз в секунду рассылает снимок мобов (вид, позиция, поворот, HP);
     клиенты не запускают локальный ИИ/спавн мобов, а отображают снимок; удары клиента по
     мобу (`HitMob`) применяются на хосте.
   - **Чат**: `T` — открыть ввод, `Enter` — отправить, `Esc` — закрыть; последние сообщения
     показываются слева над хотбаром.
   - Время суток на клиенте идёт от хоста.
-- **Ограничения**: инвентарь/сундуки у каждого свои (не синхронизируются), смена измерения
-  не транслируется, дроп с мобов/лут остаётся у хоста; Java-моды и т.п. не передаются.
-  Для игры в локальной сети порт `25565` (25565–25574) должен быть доступен в файрволе.
+- **Ограничения**: инвентари игроков по-прежнему личные (синхронизируются их дропы,
+  контейнеры и общий прогресс), смена измерения не транслируется, печи/торговля/ремонт
+  локальные; Java-моды и т.п. не передаются. Для игры в локальной сети порт `25565`
+  (25565–25574) должен быть доступен в файрволе.
 
 ## Моды и шейдеры из Minecraft (совместимость)
 
@@ -1533,8 +1554,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep)
 ```
 
 ## Чего пока нет

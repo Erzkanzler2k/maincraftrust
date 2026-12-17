@@ -21,6 +21,27 @@ pub struct NetPlayer {
     pub z: f32,
     pub yaw: f32,
     pub pitch: f32,
+    pub health: f32,
+}
+
+/// Compact item stack for networking (chests, shared drops, give-item packets).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct NetStack {
+    pub id: u16,
+    pub count: u8,
+    pub dur: u16,
+    pub ench: u16,
+}
+
+/// Network form of the active village contract.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct QuestNet {
+    pub kind: u8,
+    pub target: u16,
+    pub need: u32,
+    pub progress: u32,
+    pub reward_item: u16,
+    pub reward_count: u8,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -36,10 +57,17 @@ pub struct NetMob {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum ClientMsg {
     Hello { name: String },
-    Move { x: f32, y: f32, z: f32, yaw: f32, pitch: f32 },
+    Move { x: f32, y: f32, z: f32, yaw: f32, pitch: f32, hp: f32 },
     Block { x: i32, y: i32, z: i32, id: u8 },
     Chat { text: String },
     HitMob { idx: u32, dmg: f32 },
+    HitPlayer { target: u32, dmg: f32 },
+    ChestGet { x: i32, y: i32, z: i32 },
+    ChestSet { x: i32, y: i32, z: i32, slots: Vec<Option<NetStack>> },
+    ItemSpawnReq { item: NetStack, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32 },
+    ItemPickup { id: u32 },
+    Achieve { key: String },
+    Quests { completed: u32, active: Option<QuestNet> },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -52,6 +80,7 @@ pub enum ServerMsg {
         spawn: [f32; 3],
         edits: Vec<(i32, i32, i32, u8)>,
         players: Vec<NetPlayer>,
+        achievements: Vec<String>,
     },
     Joined { id: u32, name: String },
     Left { id: u32 },
@@ -59,6 +88,13 @@ pub enum ServerMsg {
     Block { x: i32, y: i32, z: i32, id: u8 },
     Chat { from: String, text: String },
     Mobs { list: Vec<NetMob> },
+    Chest { x: i32, y: i32, z: i32, slots: Vec<Option<NetStack>> },
+    Damage { from: String, dmg: f32 },
+    GiveItem { item: NetStack },
+    ItemSpawn { id: u32, item: NetStack, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32 },
+    ItemRemove { id: u32 },
+    Achievement { key: String, by: String },
+    Quests { completed: u32, active: Option<QuestNet> },
 }
 
 pub enum HostEvent {
@@ -66,6 +102,13 @@ pub enum HostEvent {
     Block { id: u32, x: i32, y: i32, z: i32, bid: u8 },
     Chat { id: u32, text: String },
     HitMob { idx: u32, dmg: f32 },
+    HitPlayer { id: u32, target: u32, dmg: f32 },
+    ChestGet { id: u32, x: i32, y: i32, z: i32 },
+    ChestSet { id: u32, x: i32, y: i32, z: i32, slots: Vec<Option<NetStack>> },
+    ItemSpawnReq { id: u32, item: NetStack, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32 },
+    ItemPickup { id: u32, item_id: u32 },
+    Achieve { id: u32, key: String },
+    Quests { id: u32, completed: u32, active: Option<QuestNet> },
     Left { id: u32, name: String },
 }
 
@@ -176,6 +219,11 @@ impl Host {
         self.players.get(&id).map(|p| p.name.clone()).unwrap_or_else(|| format!("Player{}", id))
     }
 
+    /// Latest reported position of a connected peer (host validates distance-sensitive actions).
+    pub fn player_pos(&self, id: u32) -> Option<(f32, f32, f32)> {
+        self.players.get(&id).map(|p| (p.x, p.y, p.z))
+    }
+
     pub fn players(&self) -> Vec<NetPlayer> {
         self.players.values().cloned().collect()
     }
@@ -234,11 +282,11 @@ impl Host {
                         }
                         self.players.insert(
                             id,
-                            NetPlayer { id, name: name.clone(), x: 0.0, y: 80.0, z: 0.0, yaw: 0.0, pitch: 0.0 },
+                            NetPlayer { id, name: name.clone(), x: 0.0, y: 80.0, z: 0.0, yaw: 0.0, pitch: 0.0, health: 20.0 },
                         );
                         events.push(HostEvent::Join { id, name });
                     }
-                    ClientMsg::Move { x, y, z, yaw, pitch } => {
+                    ClientMsg::Move { x, y, z, yaw, pitch, hp } => {
                         if let Some(p) = self.players.get_mut(&id) {
                             // reject non-finite / absurd coordinates from a broken or hostile client
                             if x.is_finite() && y.is_finite() && z.is_finite() && yaw.is_finite() && pitch.is_finite()
@@ -249,6 +297,9 @@ impl Host {
                                 p.z = z;
                                 p.yaw = yaw;
                                 p.pitch = pitch;
+                                if hp.is_finite() {
+                                    p.health = hp.clamp(0.0, 40.0);
+                                }
                             }
                         }
                     }
@@ -263,6 +314,54 @@ impl Host {
                     }
                     ClientMsg::HitMob { idx, dmg } => {
                         events.push(HostEvent::HitMob { idx, dmg: dmg.clamp(0.0, 60.0) });
+                    }
+                    ClientMsg::HitPlayer { target, dmg } => {
+                        events.push(HostEvent::HitPlayer { id, target, dmg: dmg.clamp(0.0, 30.0) });
+                    }
+                    ClientMsg::ChestGet { x, y, z } => {
+                        if x.abs() < 3_000_000 && z.abs() < 3_000_000 && (-64..512).contains(&y) {
+                            events.push(HostEvent::ChestGet { id, x, y, z });
+                        }
+                    }
+                    ClientMsg::ChestSet { x, y, z, slots } => {
+                        if x.abs() < 3_000_000 && z.abs() < 3_000_000 && (-64..512).contains(&y) {
+                            let clean: Vec<Option<NetStack>> = slots
+                                .into_iter()
+                                .take(27)
+                                .map(|s| s.map(|mut st| {
+                                    st.count = st.count.clamp(1, 64);
+                                    st
+                                }))
+                                .collect();
+                            events.push(HostEvent::ChestSet { id, x, y, z, slots: clean });
+                        }
+                    }
+                    ClientMsg::ItemSpawnReq { item, x, y, z, vx, vy, vz } => {
+                        if x.is_finite() && y.is_finite() && z.is_finite()
+                            && vx.is_finite() && vy.is_finite() && vz.is_finite()
+                            && x.abs() < 3_000_000.0 && z.abs() < 3_000_000.0
+                            && item.id != 0 && item.count > 0
+                        {
+                            events.push(HostEvent::ItemSpawnReq { id, item, x, y, z, vx, vy, vz });
+                        }
+                    }
+                    ClientMsg::ItemPickup { id: item_id } => {
+                        events.push(HostEvent::ItemPickup { id, item_id });
+                    }
+                    ClientMsg::Achieve { key } => {
+                        let k: String = key.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(32).collect();
+                        if !k.is_empty() {
+                            events.push(HostEvent::Achieve { id, key: k });
+                        }
+                    }
+                    ClientMsg::Quests { completed, active } => {
+                        let active = active.map(|mut q| {
+                            q.need = q.need.clamp(1, 1_000_000);
+                            q.progress = q.progress.min(q.need);
+                            q.kind = q.kind.min(1);
+                            q
+                        });
+                        events.push(HostEvent::Quests { id, completed: completed.min(10_000_000), active });
                     }
                 },
                 Inbound::Gone(id) => {
@@ -412,6 +511,7 @@ mod tests {
             spawn: [0.0, 80.0, 0.0],
             edits: vec![(1, 2, 3, 4)],
             players: host.players(),
+            achievements: vec!["wood".into()],
         };
         host.send(id, &welcome);
         let w = client.wait_welcome(Duration::from_secs(2)).expect("welcome");
@@ -442,7 +542,7 @@ mod tests {
         host.broadcast(&ServerMsg::Players {
             time: 123.0,
             dimension: 0,
-            players: vec![NetPlayer { id: 0, name: "Host".into(), x: 1.0, y: 2.0, z: 3.0, yaw: 0.0, pitch: 0.0 }],
+            players: vec![NetPlayer { id: 0, name: "Host".into(), x: 1.0, y: 2.0, z: 3.0, yaw: 0.0, pitch: 0.0, health: 20.0 }],
         });
         let mut got = false;
         for _ in 0..100 {
@@ -458,5 +558,80 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(got, "client receives players broadcast");
+    }
+
+    #[test]
+    fn host_validates_pvp_chest_and_shared_item_messages() {
+        let mut host = Host::start(0).expect("host bind");
+        let addr = format!("127.0.0.1:{}", host.port);
+        let mut client = Client::connect(&addr, "Peer").expect("client connect");
+        let mut id = 0;
+        for _ in 0..150 {
+            for ev in host.poll() {
+                if let HostEvent::Join { id: jid, .. } = ev {
+                    id = jid;
+                }
+            }
+            if id != 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(id, 0, "client joined");
+        client.send(&ClientMsg::Move { x: 1.0, y: 80.0, z: 2.0, yaw: 0.0, pitch: 0.0, hp: 17.0 });
+        client.send(&ClientMsg::HitPlayer { target: 0, dmg: 999.0 });
+        client.send(&ClientMsg::ChestGet { x: 1, y: 80, z: 2 });
+        client.send(&ClientMsg::ChestSet {
+            x: 1, y: 80, z: 2,
+            slots: vec![Some(NetStack { id: 10, count: 0, dur: 0, ench: 0 })],
+        });
+        client.send(&ClientMsg::ItemSpawnReq {
+            item: NetStack { id: 10, count: 2, dur: 0, ench: 0 },
+            x: 1.0, y: 80.0, z: 2.0, vx: 0.0, vy: 2.0, vz: 0.0,
+        });
+        client.send(&ClientMsg::ItemPickup { id: 7 });
+        client.send(&ClientMsg::Achieve { key: "wood!".into() });
+        client.send(&ClientMsg::Quests { completed: 3, active: Some(QuestNet { kind: 1, target: 2, need: 5, progress: 9, reward_item: 10, reward_count: 1 }) });
+        let mut seen = (false, false, false, false, false, false, false);
+        for _ in 0..150 {
+            for ev in host.poll() {
+                match ev {
+                    HostEvent::HitPlayer { target, dmg, .. } => {
+                        assert_eq!(target, 0);
+                        assert!(dmg <= 30.0, "damage clamped");
+                        seen.0 = true;
+                    }
+                    HostEvent::ChestGet { .. } => seen.1 = true,
+                    HostEvent::ChestSet { slots, .. } => {
+                        assert_eq!(slots.len(), 1);
+                        assert_eq!(slots[0].as_ref().unwrap().count, 1, "count clamped to >= 1");
+                        seen.2 = true;
+                    }
+                    HostEvent::ItemSpawnReq { .. } => seen.3 = true,
+                    HostEvent::ItemPickup { item_id, .. } => {
+                        assert_eq!(item_id, 7);
+                        seen.4 = true;
+                    }
+                    HostEvent::Achieve { key, .. } => {
+                        assert_eq!(key, "wood");
+                        seen.5 = true;
+                    }
+                    HostEvent::Quests { completed, active, .. } => {
+                        assert_eq!(completed, 3);
+                        let q = active.unwrap();
+                        assert_eq!(q.progress, q.need, "progress clamped to need");
+                        seen.6 = true;
+                    }
+                    _ => {}
+                }
+            }
+            if seen.0 && seen.1 && seen.2 && seen.3 && seen.4 && seen.5 && seen.6 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(seen.0 && seen.1 && seen.2 && seen.3 && seen.4 && seen.5 && seen.6, "all events: {:?}", seen);
+        assert_eq!(host.player_pos(id), Some((1.0, 80.0, 2.0)));
+        assert!((host.players()[0].health - 17.0).abs() < 0.01);
     }
 }
