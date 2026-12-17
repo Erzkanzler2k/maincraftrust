@@ -1275,13 +1275,16 @@ impl World {
         }
 
         // ---- ore veins ----
-        let ores: [(u8, u32, i32, i32, i32); 6] = [
+        let ores: [(u8, u32, i32, i32, i32); 8] = [
             (COAL_ORE, 14, 8, 5, 96),
             (IRON_ORE, 10, 6, 5, 62),
             (COPPER_ORE, 9, 6, 6, 74),
             (GOLD_ORE, 3, 5, 5, 30),
             (DIAMOND_ORE, 2, 4, 4, 15),
             (REDSTONE_ORE, 8, 6, 5, 24),
+            // building material veins (crafting + digging)
+            (MARBLE, 7, 7, 18, 86),
+            (SLATE, 8, 7, 6, 72),
         ];
         for (oi, &(ore, veins, size, ymin, ymax)) in ores.iter().enumerate() {
             for v in 0..veins {
@@ -11627,6 +11630,29 @@ mod tests {
         assert!(g.get(&DRY_GRASS).copied().unwrap_or(0) > 50, "golden steppe needs dry grass, got {:?}", g.get(&DRY_GRASS));
         assert!(g.get(&DANDELION).copied().unwrap_or(0) > 10, "golden steppe needs dandelions");
         assert!(g.get(&SAVANNA_GRASS).copied().unwrap_or(0) > 20 || g.get(&GRASS).copied().unwrap_or(0) > 200);
+    }
+
+    #[test]
+    fn marble_and_slate_veins_generate_underground() {
+        let mut w = World::new(42);
+        for cz in 0..3 {
+            for cx in 0..3 {
+                w.ensure_chunk(cx, cz);
+            }
+        }
+        let (mut marble, mut slate) = (0usize, 0usize);
+        for cz in 0..3 {
+            for cx in 0..3 {
+                if let Some(ch) = w.chunks.get(&(cx, cz)) {
+                    for &b in &ch.blocks {
+                        if b == MARBLE { marble += 1; }
+                        if b == SLATE { slate += 1; }
+                    }
+                }
+            }
+        }
+        assert!(marble > 20, "expected marble veins in generated chunks, got {marble}");
+        assert!(slate > 20, "expected slate veins in generated chunks, got {slate}");
     }
 
     #[test]

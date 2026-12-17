@@ -301,6 +301,34 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   достраивается по умолчанию).
 - **Дропы**: армед-ловушка, активный датчик и включённая защёлка дропают базовые блоки.
 
+## Графика и материалы
+
+Новые строительные материалы с собственными текстурами (использованы свободные тайлы
+атласа 58–63 и 91–95 — новых тайлов сверх 16×16 сетки не потребовалось) и физически
+мотивированным откликом в шейдере:
+
+- **Металлы**: **Block of Copper** (9 медных слитков), **Block of Bronze** (2 меди + 2 железа
+  крестом), **Block of Steel** (9 железных слитков), **Oxidized Copper** (медный блок +
+  8 мха). В шейдере для металлов добавлена отдельная ветка `metal_of(tile)`: узкий цветной
+  блик (pow 80), отражение «неба/горизонта» по нормали и френель — медь отливает тёплым
+  оранжевым, бронза золотисто-коричневым, сталь холодным голубоватым, золото — жёлтым;
+  окисленная медь получает слабый бирюзовый отклик. Тени и закатное освещение учитываются.
+- **Камень и минералы**: **Marble** (2 кварца + 2 камня), **Polished Marble** (4 мрамора —
+  светлее и глянцевее), **Slate** (2 камня + 2 угля), **Polished Slate** (4 сланца — глубже
+  и с бликом). Мрамор и сланец **генерируются жилами под землёй** (y 18–86 и 6–72) и
+  добываются киркой. В шейдере полированные варианты получили выразительный спекуляр
+  (0.45–0.50), обычные — слабый (0.10–0.12).
+- **Кристаллы и стекло**: **Crystal Block** (2 аметистовых осколка + 2 стекла — гранёный
+  бледно-голубой кристалл с металлическим бликом и мерцающими искрами), **Glow Crystal**
+  (кристальный блок + редстоун-факел — светится светом 13 и подсвечивается в шейдере как
+  эмиссивный), **Dark Glass** (2 стекла + уголь → 2 блока — тёмное стекло с яркой рамкой,
+  диагональными бликами и глянцем 0.85).
+- **Звук**: новые блоки разложены по акустическим семействам (металлы — Metal, камень/
+  сланец — Stone, кристаллы/тёмное стекло — Glass), у каждого свой уникальный голос.
+- Все 11 блоков есть в креативе/инвентаре, дропают себя, имеют рецепты и иконки из новых
+  тайлов атласа; тесты проверяют цвета и непрозрачность тайлов, рецепты, дропы, свет и
+  генерацию жил (всего **210 тестов**).
+
 ## Система эпох
 
 - **5 эпох**: **STONE AGE** → **COPPER AGE** (медный инструмент) → **IRON AGE** (железный слиток)
@@ -1922,7 +1950,7 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs, redstone-logic-2)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs, redstone-logic-2, graphics-materials)
 docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs)
 ```
 

@@ -60,6 +60,13 @@ pub mod t {
     pub const COW_SKIN: u8 = 55;
     pub const COW_FACE: u8 = 56;
     pub const LEG_DARK: u8 = 57;
+    // material blocks (free gap tiles 58..63)
+    pub const COPPER_BLOCK: u8 = 58;
+    pub const OXIDIZED_COPPER: u8 = 59;
+    pub const BRONZE_BLOCK: u8 = 60;
+    pub const STEEL_BLOCK: u8 = 61;
+    pub const MARBLE: u8 = 62;
+    pub const POLISHED_MARBLE: u8 = 63;
     // biome blocks (new row of the atlas)
     pub const RED_SAND: u8 = 64;
     pub const TERRA_WHITE: u8 = 65;
@@ -89,6 +96,12 @@ pub mod t {
     pub const DIAMOND: u8 = 88;
     pub const RAW_IRON: u8 = 89;
     pub const RAW_GOLD: u8 = 90;
+    // material blocks (free gap tiles 91..95)
+    pub const SLATE: u8 = 91;
+    pub const POLISHED_SLATE: u8 = 92;
+    pub const CRYSTAL_BLOCK: u8 = 93;
+    pub const GLOW_CRYSTAL: u8 = 94;
+    pub const DARK_GLASS: u8 = 95;
     /// 16 tool tiles: TOOL_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
     pub const TOOL_BASE: u8 = 96;
     /// 7 food tiles: raw/cooked pork, raw/cooked beef, raw/cooked mutton, rotten flesh
@@ -3113,6 +3126,191 @@ pub fn build_atlas() -> Vec<u8> {
             p.put(x, y, c);
         }}
     }
+    // ---- material blocks (tiles 58..63 and 91..95) ----
+    {
+        // 58 copper block: warm orange metal with a beveled edge, diagonal sheen and rivets
+        let mut p = Painter { buf: &mut buf, tile: t::COPPER_BLOCK };
+        for y in 0..TILE { for x in 0..TILE {
+            let near = x.min(TILE - 1 - x).min(y.min(TILE - 1 - y));
+            let mut d = (p.noise(x, y, 1100) - 0.5) * 12.0;
+            if near == 0 { d -= 34.0; }
+            if near == 1 { d += 13.0; }
+            let streak = (x + y * 2) % 16;
+            if streak == 2 || streak == 3 { d += 16.0; }
+            if near == 0 && (x == 0 || y == 0) { d += 10.0; }
+            p.put(x, y, shade([198, 108, 58], d));
+        }}
+        for &(rx, ry) in &[(2usize, 2usize), (13, 2), (2, 13), (13, 13)] {
+            p.put(rx, ry, [255, 196, 140, 255]);
+            p.put(rx, ry + 1, [112, 54, 28, 255]);
+        }
+    }
+    {
+        // 59 oxidized copper: mottled patina teal with a few exposed copper flecks
+        let mut p = Painter { buf: &mut buf, tile: t::OXIDIZED_COPPER };
+        for y in 0..TILE { for x in 0..TILE {
+            let coarse = p.noise(x / 2, y / 2, 1110);
+            let fine = p.noise(x, y, 1111);
+            let c = if coarse > 0.68 {
+                [52, 100, 86]
+            } else if coarse < 0.30 {
+                [104, 176, 140]
+            } else {
+                [70, 144, 118]
+            };
+            let mut d = (fine - 0.5) * 18.0;
+            if fine > 0.94 { d = 0.0; p.put(x, y, [186, 110, 66, 255]); } else { p.put(x, y, shade(c, d)); }
+        }}
+    }
+    {
+        // 60 bronze block: aged gold-brown metal, beveled with a soft diagonal glint
+        let mut p = Painter { buf: &mut buf, tile: t::BRONZE_BLOCK };
+        for y in 0..TILE { for x in 0..TILE {
+            let near = x.min(TILE - 1 - x).min(y.min(TILE - 1 - y));
+            let mut d = (p.noise(x, y, 1120) - 0.5) * 14.0;
+            if near == 0 { d -= 30.0; }
+            if near == 1 { d += 12.0; }
+            let streak = (x * 2 + y) % 16;
+            if streak == 4 || streak == 5 { d += 14.0; }
+            let glint = (x + y) == 10 || (x + y) == 11;
+            if glint { d += 22.0; }
+            p.put(x, y, shade([166, 112, 58], d));
+        }}
+    }
+    {
+        // 61 steel block: cool brushed metal with horizontal grain and a bright corner glint
+        let mut p = Painter { buf: &mut buf, tile: t::STEEL_BLOCK };
+        for y in 0..TILE { for x in 0..TILE {
+            let near = x.min(TILE - 1 - x).min(y.min(TILE - 1 - y));
+            let mut d = (p.noise(x / 4, y, 1130) - 0.5) * 10.0 + (p.noise(x, y, 1131) - 0.5) * 6.0;
+            if y % 3 == 0 { d += 7.0; }
+            if near == 0 { d -= 30.0; }
+            if near == 1 { d += 11.0; }
+            if (x + y) == 9 || (x + y) == 10 { d += 34.0; }
+            p.put(x, y, shade([156, 166, 180], d));
+        }}
+    }
+    {
+        // 62 marble: creamy stone with wandering grey veins
+        let mut p = Painter { buf: &mut buf, tile: t::MARBLE };
+        for y in 0..TILE { for x in 0..TILE {
+            let wob = (p.noise(x / 3, y / 3, 1140) * 5.0) as i32;
+            let vein = ((x as i32 * 2 + y as i32 * 3 + wob) % 19) == 0
+                || ((x as i32 * 3 - y as i32 * 2 + wob) % 23) == 0;
+            let fine = (p.noise(x, y, 1141) - 0.5) * 10.0;
+            if vein {
+                p.put(x, y, shade([176, 176, 184], fine * 0.5));
+            } else {
+                p.put(x, y, shade([226, 222, 212], fine));
+            }
+        }}
+    }
+    {
+        // 63 polished marble: smooth bright slab with an inset bevel and thin veins
+        let mut p = Painter { buf: &mut buf, tile: t::POLISHED_MARBLE };
+        for y in 0..TILE { for x in 0..TILE {
+            let near = x.min(TILE - 1 - x).min(y.min(TILE - 1 - y));
+            let wob = (p.noise(x / 4, y / 4, 1150) * 4.0) as i32;
+            let vein = ((x as i32 * 2 + y as i32 + wob) % 27) == 0;
+            let mut d = (p.noise(x, y, 1151) - 0.5) * 6.0;
+            if near == 0 {
+                d += if x == 0 || y == 0 { 10.0 } else { -26.0 };
+            } else if near == 1 {
+                d += 10.0;
+            }
+            if (x + y) == 8 || (x + y) == 9 { d += 12.0; }
+            let base = if vein { [206, 204, 198] } else { [238, 236, 230] };
+            p.put(x, y, shade(base, d));
+        }}
+    }
+    {
+        // 91 slate: dark blue-grey layered stone with horizontal strata
+        let mut p = Painter { buf: &mut buf, tile: t::SLATE };
+        for y in 0..TILE { for x in 0..TILE {
+            let band = p.noise(0, y / 2, 1160) - 0.5;
+            let fine = p.noise(x, y, 1161) - 0.5;
+            let mut d = band * 24.0 + fine * 10.0;
+            if y % 5 == 2 { d -= 8.0; }
+            p.put(x, y, shade([76, 84, 98], d));
+        }}
+    }
+    {
+        // 92 polished slate: deep smooth slab with a light bevel edge and faint sheen streak
+        let mut p = Painter { buf: &mut buf, tile: t::POLISHED_SLATE };
+        for y in 0..TILE { for x in 0..TILE {
+            let near = x.min(TILE - 1 - x).min(y.min(TILE - 1 - y));
+            let mut d = (p.noise(x, y, 1170) - 0.5) * 8.0;
+            if near == 0 {
+                d += if x == 0 || y == 0 { 18.0 } else { -18.0 };
+            } else if near == 1 {
+                d += 12.0;
+            }
+            let streak = (x + y * 2) % 16;
+            if streak == 3 || streak == 4 { d += 10.0; }
+            p.put(x, y, shade([58, 66, 82], d));
+        }}
+    }
+    {
+        // 93 crystal block: faceted pale cyan gem with bright diagonal facets
+        let mut p = Painter { buf: &mut buf, tile: t::CRYSTAL_BLOCK };
+        for y in 0..TILE { for x in 0..TILE {
+            let c = if x + y < 9 {
+                [178, 238, 248]
+            } else if x + y > 22 {
+                [104, 178, 202]
+            } else if x > y {
+                [152, 224, 240]
+            } else {
+                [126, 202, 224]
+            };
+            let mut d = (p.noise(x, y, 1180) - 0.5) * 8.0;
+            if (x + y) % 7 == 0 { d += 14.0; }
+            if (x as i32 - y as i32).abs() == 0 { d += 10.0; }
+            p.put(x, y, shade(c, d));
+        }}
+        p.put(4, 3, [236, 252, 255, 255]);
+        p.put(5, 3, [226, 248, 255, 255]);
+        p.put(4, 4, [210, 244, 252, 255]);
+    }
+    {
+        // 94 glow crystal: self-lit radial cyan core with a bright cross sparkle
+        let mut p = Painter { buf: &mut buf, tile: t::GLOW_CRYSTAL };
+        for y in 0..TILE { for x in 0..TILE {
+            let dx = x as f32 - 7.5;
+            let dy = y as f32 - 7.5;
+            let k = ((dx * dx + dy * dy).sqrt() / 10.6).clamp(0.0, 1.0);
+            let r = 244.0 + (112.0 - 244.0) * k;
+            let g = 254.0 + (218.0 - 254.0) * k;
+            let b = 255.0 + (236.0 - 255.0) * k;
+            let mut c = [r as u8, g as u8, b as u8, 255];
+            if x == 7 || x == 8 || y == 7 || y == 8 {
+                let t = ((x as f32 - 7.5).abs() + (y as f32 - 7.5).abs()).min(7.0);
+                c = [(250.0 - t * 3.0) as u8, 255, 255, 255];
+            }
+            let n = (p.noise(x, y, 1190) - 0.5) * 8.0;
+            p.put(x, y, shade([c[0], c[1], c[2]], n));
+        }}
+    }
+    {
+        // 95 dark glass: deep blue-black pane with a pale frame and diagonal reflections
+        let mut p = Painter { buf: &mut buf, tile: t::DARK_GLASS };
+        for y in 0..TILE { for x in 0..TILE {
+            let frame = x == 0 || y == 0 || x == TILE - 1 || y == TILE - 1;
+            let inner_edge = x == 1 || y == 1 || x == TILE - 2 || y == TILE - 2;
+            let c = if frame {
+                [98, 128, 164]
+            } else if inner_edge {
+                [56, 78, 108]
+            } else {
+                [36, 54, 82]
+            };
+            let mut d = (p.noise(x, y, 1200) - 0.5) * 10.0;
+            let streak = x + y;
+            if !frame && (streak == 10 || streak == 11) { d += 52.0; }
+            if !frame && (streak == 14) { d += 22.0; }
+            p.put(x, y, shade(c, d));
+        }}
+    }
     // ---- second-detail polish pass over the core terrain tiles ----
     polish_tiles(&mut buf);
     // ---- player skin (120..125), default Steve colours; repainted live by the character editor ----
@@ -3318,6 +3516,49 @@ mod tests {
             }
         }
         [acc[0] / n, acc[1] / n, acc[2] / n]
+    }
+
+    #[test]
+    fn material_tiles_are_painted_and_distinct() {
+        let buf = build_atlas();
+        let copper = tile_avg(&buf, t::COPPER_BLOCK);
+        assert!(copper[0] > copper[2] + 0.2, "copper should be warm orange: {copper:?}");
+        let ox = tile_avg(&buf, t::OXIDIZED_COPPER);
+        assert!(ox[1] > ox[0] && ox[1] > ox[2], "oxidized copper should be green-teal: {ox:?}");
+        let bronze = tile_avg(&buf, t::BRONZE_BLOCK);
+        assert!(bronze[0] > bronze[2], "bronze should be golden brown: {bronze:?}");
+        let steel = tile_avg(&buf, t::STEEL_BLOCK);
+        assert!(steel[2] > steel[0] && steel[0] > 0.4, "steel should be cool pale grey: {steel:?}");
+        let marble = tile_avg(&buf, t::MARBLE);
+        assert!(marble[0] > 0.75 && marble[1] > 0.75 && marble[2] > 0.7, "marble should be bright cream: {marble:?}");
+        let pm = tile_avg(&buf, t::POLISHED_MARBLE);
+        assert!(pm[0] > marble[0], "polished marble should be brighter than marble");
+        let slate = tile_avg(&buf, t::SLATE);
+        assert!(slate[0] < 0.45 && slate[2] > slate[0], "slate should be dark blue-grey: {slate:?}");
+        let ps = tile_avg(&buf, t::POLISHED_SLATE);
+        assert!(ps[2] > ps[0] && ps[0] < slate[0], "polished slate should be deep blue: {ps:?}");
+        let crystal = tile_avg(&buf, t::CRYSTAL_BLOCK);
+        assert!(crystal[1] > 0.65 && crystal[2] > crystal[0], "crystal should be pale cyan: {crystal:?}");
+        let glow = tile_avg(&buf, t::GLOW_CRYSTAL);
+        assert!(glow[1] > 0.8 && glow[2] > 0.8 && glow[0] > 0.55, "glow crystal should be bright cyan-white: {glow:?}");
+        let dg = tile_avg(&buf, t::DARK_GLASS);
+        assert!(dg[2] > dg[0] && dg[2] < 0.55, "dark glass should be deep blue: {dg:?}");
+        // every material tile must be fully opaque (all 256 pixels painted)
+        for tile in [t::COPPER_BLOCK, t::OXIDIZED_COPPER, t::BRONZE_BLOCK, t::STEEL_BLOCK, t::MARBLE,
+                     t::POLISHED_MARBLE, t::SLATE, t::POLISHED_SLATE, t::CRYSTAL_BLOCK, t::GLOW_CRYSTAL, t::DARK_GLASS] {
+            let col = tile as usize % COLS;
+            let row = tile as usize / COLS;
+            let mut opaque = 0;
+            for y in 0..TILE {
+                for x in 0..TILE {
+                    let i = ((row * TILE + y) * SIZE + col * TILE + x) * 4;
+                    if buf[i + 3] == 255 {
+                        opaque += 1;
+                    }
+                }
+            }
+            assert_eq!(opaque, 256, "material tile {tile} has transparent pixels");
+        }
     }
 
     #[test]

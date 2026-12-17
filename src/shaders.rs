@@ -122,6 +122,9 @@ fn emissive_boost(tile: f32) -> f32 {
         || abs(tile - 176.0) < 0.5 || abs(tile - 153.0) < 0.5) {
         return 1.0;
     }
+    if (abs(tile - 94.0) < 0.5) {
+        return 1.0;
+    }
     if (abs(tile - 252.0) < 0.5 || abs(tile - 146.0) < 0.5 || abs(tile - 142.0) < 0.5) {
         return 0.6;
     }
@@ -133,9 +136,24 @@ fn glossy_of(tile: f32) -> f32 {
     if (abs(tile - 17.0) < 0.5) { return 0.8; }   // glass
     if (abs(tile - 205.0) < 0.5) { return 0.55; } // prismarine
     if (abs(tile - 204.0) < 0.5 || abs(tile - 203.0) < 0.5) { return 0.75; } // crystals
-    if (abs(tile - 81.0) < 0.5) { return 0.85; }  // gold block
     if (abs(tile - 119.0) < 0.5) { return 0.7; }  // rails
+    if (abs(tile - 62.0) < 0.5) { return 0.12; }  // marble
+    if (abs(tile - 63.0) < 0.5) { return 0.45; }  // polished marble
+    if (abs(tile - 91.0) < 0.5) { return 0.10; }  // slate
+    if (abs(tile - 92.0) < 0.5) { return 0.50; }  // polished slate
+    if (abs(tile - 95.0) < 0.5) { return 0.85; }  // dark glass
     return 0.0;
+}
+
+/// Metallic material response: rgb = specular tint, a = strength (0 = non-metal).
+fn metal_of(tile: f32) -> vec4<f32> {
+    if (abs(tile - 81.0) < 0.5) { return vec4<f32>(1.0, 0.82, 0.38, 0.95); }  // gold block
+    if (abs(tile - 58.0) < 0.5) { return vec4<f32>(1.0, 0.60, 0.38, 0.90); }   // copper
+    if (abs(tile - 60.0) < 0.5) { return vec4<f32>(0.95, 0.72, 0.44, 0.80); }  // bronze
+    if (abs(tile - 61.0) < 0.5) { return vec4<f32>(0.78, 0.85, 0.96, 0.80); }  // steel
+    if (abs(tile - 59.0) < 0.5) { return vec4<f32>(0.52, 0.86, 0.74, 0.30); }  // oxidized copper
+    if (abs(tile - 93.0) < 0.5) { return vec4<f32>(0.60, 0.92, 1.0, 0.85); }   // crystal block
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 }
 
 /// 3x3 PCF lookup in the sun shadow map. Returns 1.0 in sunlight, 0.0 in shadow.
@@ -289,8 +307,9 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     // glossy blocks: real specular highlights and crystal shimmer using the face normal
     // recovered from screen-space derivatives of the world position
     let gl = glossy_of(tile);
+    let mt = metal_of(tile);
     let wet_top = g.dim.y > 0.05 && g.dim.x < 0.5;
-    if (gl > 0.01 || wet_top) {
+    if (gl > 0.01 || wet_top || mt.a > 0.01) {
         let n = face_n;
         if (nlen > 1e-5) {
             let hv = normalize(normalize(g.sun_dir.xyz) + view_dir);
@@ -304,7 +323,19 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
                     let sp = hash21(floor(i.world.xz * 9.0) + vec2<f32>(floor(i.world.y * 9.0) * 1.7, 3.1));
                     let tw = pow(max(sin(t * 2.5 + sp * 40.0), 0.0), 12.0);
                     col += vec3<f32>(0.75, 0.55, 1.0) * tw * 0.11 * (0.4 + 0.6 * daylight);
+                } else if (abs(tile - 93.0) < 0.5) {
+                    let sp = hash21(floor(i.world.xz * 9.0) + vec2<f32>(floor(i.world.y * 9.0) * 1.7, 3.1));
+                    let tw = pow(max(sin(t * 2.1 + sp * 40.0), 0.0), 12.0);
+                    col += vec3<f32>(0.62, 0.92, 1.0) * tw * 0.12 * (0.4 + 0.6 * daylight);
                 }
+            }
+            if (mt.a > 0.01) {
+                let spec_m = pow(ndh, 80.0) * 0.9 * daylight * sh;
+                let ndv = clamp(dot(n, view_dir), 0.0, 1.0);
+                let fres_m = pow(1.0 - ndv, 2.5);
+                let sky_ref = mix(vec3<f32>(0.16, 0.20, 0.28), vec3<f32>(0.82, 0.88, 1.0), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+                let env = sky_ref * (0.12 + 0.88 * daylight) * (0.35 + 0.65 * sh);
+                col += (mt.rgb * (spec_m + 0.12 * sunset * daylight * sh) + env * mt.rgb * fres_m * 0.8) * mt.a;
             }
             if (wet_top) {
                 let wet = smoothstep(0.55, 0.95, n.y) * g.dim.y;

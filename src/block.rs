@@ -227,6 +227,18 @@ pub const PROX_SENSOR: u8 = 180;
 pub const PROX_SENSOR_ON: u8 = 181;
 pub const TOGGLE_OFF: u8 = 182;
 pub const TOGGLE_ON: u8 = 183;
+// material blocks (graphics & materials)
+pub const COPPER_BLOCK: u8 = 184;
+pub const OXIDIZED_COPPER: u8 = 185;
+pub const BRONZE_BLOCK: u8 = 186;
+pub const STEEL_BLOCK: u8 = 187;
+pub const MARBLE: u8 = 188;
+pub const POLISHED_MARBLE: u8 = 189;
+pub const SLATE: u8 = 190;
+pub const POLISHED_SLATE: u8 = 191;
+pub const CRYSTAL_BLOCK: u8 = 192;
+pub const GLOW_CRYSTAL: u8 = 193;
+pub const DARK_GLASS: u8 = 194;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -253,7 +265,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 184;
+pub const BLOCK_COUNT: usize = 195;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -478,10 +490,21 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: PROX_SENSOR, ..cube("Active Proximity Sensor", t::REDSTONE_LAMP_ON, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.6) }, // 181
     BlockDef { drop: TOGGLE_OFF, ..cube("Toggle Switch", t::LEVER, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.5) }, // 182
     BlockDef { drop: TOGGLE_OFF, ..cube("Toggle Switch (On)", t::REDSTONE_LAMP_ON, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.5) }, // 183
+    BlockDef { drop: COPPER_BLOCK, ..cube("Block of Copper", t::COPPER_BLOCK, t::COPPER_BLOCK, t::COPPER_BLOCK, true, 2.0) }, // 184
+    BlockDef { drop: OXIDIZED_COPPER, ..cube("Oxidized Copper", t::OXIDIZED_COPPER, t::OXIDIZED_COPPER, t::OXIDIZED_COPPER, true, 2.0) }, // 185
+    BlockDef { drop: BRONZE_BLOCK, ..cube("Block of Bronze", t::BRONZE_BLOCK, t::BRONZE_BLOCK, t::BRONZE_BLOCK, true, 2.2) }, // 186
+    BlockDef { drop: STEEL_BLOCK, ..cube("Block of Steel", t::STEEL_BLOCK, t::STEEL_BLOCK, t::STEEL_BLOCK, true, 2.8) }, // 187
+    BlockDef { drop: MARBLE, ..cube("Marble", t::MARBLE, t::MARBLE, t::MARBLE, true, 1.6) }, // 188
+    BlockDef { drop: POLISHED_MARBLE, ..cube("Polished Marble", t::POLISHED_MARBLE, t::POLISHED_MARBLE, t::POLISHED_MARBLE, true, 1.6) }, // 189
+    BlockDef { drop: SLATE, ..cube("Slate", t::SLATE, t::SLATE, t::SLATE, true, 1.8) }, // 190
+    BlockDef { drop: POLISHED_SLATE, ..cube("Polished Slate", t::POLISHED_SLATE, t::POLISHED_SLATE, t::POLISHED_SLATE, true, 1.8) }, // 191
+    BlockDef { drop: CRYSTAL_BLOCK, ..cube("Crystal Block", t::CRYSTAL_BLOCK, t::CRYSTAL_BLOCK, t::CRYSTAL_BLOCK, true, 1.2) }, // 192
+    BlockDef { drop: GLOW_CRYSTAL, ..cube("Glow Crystal", t::GLOW_CRYSTAL, t::GLOW_CRYSTAL, t::GLOW_CRYSTAL, true, 1.2) }, // 193
+    BlockDef { drop: DARK_GLASS, ..cube("Dark Glass", t::DARK_GLASS, t::DARK_GLASS, t::DARK_GLASS, true, 0.5) }, // 194
 ];
 
-/// First id reserved for dynamic data-driven mod blocks (max 5: 184..188).
-pub const MOD_BLOCK_BASE: u8 = 184;
+/// First id reserved for dynamic data-driven mod blocks (max 5: 195..199).
+pub const MOD_BLOCK_BASE: u8 = 195;
 pub const MOD_BLOCK_COUNT: u8 = 5;
 
 /// True for any crop plant block (sprout/growing/ripe).

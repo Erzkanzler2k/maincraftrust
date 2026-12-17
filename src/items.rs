@@ -2263,6 +2263,62 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["S", "R", "T"],
             key: key(vec![('S', Item(STONE as u16)), ('R', Item(ITEM_REDSTONE_DUST)), ('T', Item(REDSTONE_TORCH as u16))]),
         });
+        // material blocks (graphics & materials)
+        v.push(Recipe {
+            result: ItemStack::new(COPPER_BLOCK as u16, 1),
+            pattern: &["CCC", "CCC", "CCC"],
+            key: key(vec![('C', Item(ITEM_COPPER_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(OXIDIZED_COPPER as u16, 1),
+            pattern: &["MMM", "MCM", "MMM"],
+            key: key(vec![('M', Item(CAVE_MOSS as u16)), ('C', Item(COPPER_BLOCK as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(BRONZE_BLOCK as u16, 1),
+            pattern: &["CI", "IC"],
+            key: key(vec![('C', Item(ITEM_COPPER_INGOT)), ('I', Item(ITEM_IRON_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(STEEL_BLOCK as u16, 1),
+            pattern: &["III", "III", "III"],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(MARBLE as u16, 2),
+            pattern: &["QS", "SQ"],
+            key: key(vec![('Q', Item(ITEM_QUARTZ)), ('S', Item(STONE as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(POLISHED_MARBLE as u16, 4),
+            pattern: &["MM", "MM"],
+            key: key(vec![('M', Item(MARBLE as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(SLATE as u16, 2),
+            pattern: &["SC", "CS"],
+            key: key(vec![('S', Item(STONE as u16)), ('C', Item(ITEM_COAL))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(POLISHED_SLATE as u16, 4),
+            pattern: &["SS", "SS"],
+            key: key(vec![('S', Item(SLATE as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(CRYSTAL_BLOCK as u16, 1),
+            pattern: &["AG", "GA"],
+            key: key(vec![('A', Item(ITEM_AMETHYST_SHARD)), ('G', Item(GLASS as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(GLOW_CRYSTAL as u16, 1),
+            pattern: &["TC"],
+            key: key(vec![('T', Item(REDSTONE_TORCH as u16)), ('C', Item(CRYSTAL_BLOCK as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(DARK_GLASS as u16, 2),
+            pattern: &["GCG"],
+            key: key(vec![('G', Item(GLASS as u16)), ('C', Item(ITEM_COAL))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
@@ -2985,6 +3041,35 @@ pub fn creative_blocks() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_blocks_recipes_drops_and_props() {
+        use crate::block::*;
+        let blocks = [COPPER_BLOCK, OXIDIZED_COPPER, BRONZE_BLOCK, STEEL_BLOCK, MARBLE, POLISHED_MARBLE,
+                      SLATE, POLISHED_SLATE, CRYSTAL_BLOCK, GLOW_CRYSTAL, DARK_GLASS];
+        let pl = placeable();
+        for id in blocks {
+            assert_ne!(item_props(id as u16).name, "UNKNOWN", "block {id} has no item name");
+            assert!(pl.contains(&id), "block {id} should be placeable");
+            let r = recipes().iter().find(|r| r.result.id == id as u16)
+                .unwrap_or_else(|| panic!("recipe missing for material block {id}"));
+            assert!(r.result.count >= 1);
+            for c in r.pattern.iter().flat_map(|row| row.chars()).filter(|c| *c != ' ') {
+                assert!(r.key.iter().any(|(k, _)| *k == c), "pattern cell '{c}' has no key");
+            }
+            assert_eq!(block_drop(id).map(|s| s.id), Some(id as u16), "block {id} should drop itself");
+        }
+        // crafting a few material recipes through the actual grid matcher
+        let mut grid: [Option<ItemStack>; 9] = Default::default();
+        grid[0] = Some(ItemStack::new(ITEM_COPPER_INGOT, 1));
+        grid[1] = Some(ItemStack::new(ITEM_IRON_INGOT, 1));
+        grid[2] = Some(ItemStack::new(ITEM_IRON_INGOT, 1));
+        grid[3] = Some(ItemStack::new(ITEM_COPPER_INGOT, 1));
+        let idx = match_recipe(&grid, 2).expect("bronze 2x2 should match");
+        assert_eq!(recipes()[idx].result.id, BRONZE_BLOCK as u16);
+        assert_eq!(crate::mesh::light_emission(GLOW_CRYSTAL), 13);
+        assert_eq!(crate::mesh::light_emission(CRYSTAL_BLOCK), 0);
+    }
 
     #[test]
     fn logic_gate_recipes_and_drops() {

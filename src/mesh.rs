@@ -41,6 +41,7 @@ pub fn light_emission(id: u8) -> u8 {
         GLOWSTONE => 15,
         SEA_LANTERN => 15,
         TABLE_LAMP | FLOOR_LAMP => 12,
+        GLOW_CRYSTAL => 13,
         FIRE => 15,
         NETHER_PORTAL => 11,
         REDSTONE_TORCH => 9,
