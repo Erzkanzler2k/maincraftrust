@@ -1019,6 +1019,38 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Море, рыбалка и исследования
+
+- **Парусник (Sailboat)**: рецепт — лодка + 2 белой шерсти + 2 нити (` S / WBW / S `).
+  Ставится на воду как лодка, **скорость 7.8** вместо 4.8 (обычная лодка), с мачтой и
+  белым парусом с красным флажком; управление то же (WASD, Shift — сойти).
+- **Рыбалка глубже**: новые уловы — **Tropical Fish** (+3 еды), **Raw Lobster** (+2,
+  жарится в печи в **Cooked Lobster** +8), реже Golden Fish; в treasure-тире теперь
+  попадаются **Pearl**, **Treasure Map**, железо/золото/алмаз/аметист/кость/нить.
+  - **Pearl Amulet** (3 жемчужины + золото, слот амулета): ожидание поклёвки −35% и
+    +0.06 к редкости улова.
+  - **Fishing Net** (4 нити, прочность 24): ПКМ по воде — мгновенный улов 1–2 рыб
+    (обычная/тропическая/лангуст/жареная), расходует прочность, ломается на нуле.
+  - **Fish Bait** по-прежнему сокращает ожидание на 55%.
+- **Карта сокровищ (Treasure Map)**: ПКМ в Overworld ищет пляж в радиусе до 140 блоков,
+  закапывает **сундук с сокровищами** (накрыт песком, копать на пляже) и показывает
+  направление/дистанцию (`TREASURE MAP: NE 80m - DIG ON THE BEACH`), расходуется.
+  Добывается из улова, сундуков затонувших руин и события «послание в бутылке»;
+  достижение **Treasure Hunter**.
+- **Sunken Ruins** (затонувшие руины): структура на дне океана (11×11, один из трёх
+  участков клетки 160): обрушенные колонны из каменного кирпича/мшистого булыжника/
+  призмарина с морскими фонарями, полуразрушенные стены и сундук в центре. Лут:
+  гарантированная **Treasure Map**, 1–2 **Pearl**, золото, призмарин, жареная рыба,
+  иногда аметист/алмаз. Сундук определяется по координатам (`ruins_contains`) и
+  синхронизируется в LAN.
+- **Морские события**:
+  - **Fishing Frenzy** (у воды/на море, ~3–5 мин между событиями): на 35 с вокруг
+    игрока мерцают голубые искры, поклёвка наступает на 40% быстрее, а редкость улова
+    повышается (+0.12); тост `FISHING FRENZY!`.
+  - **Message in a Bottle** (на хосте/в одиночной игре): на ближайшем пляже в 12–44
+    блоках появляется предмет **Treasure Map** с тостом-направлением
+    `MESSAGE IN A BOTTLE ASHORE: ...`; дроп общий в LAN.
+
 ## Навыки и уровни
 
 - **Опыт и уровни**: за убийство мобов (боссы 150–300 XP, враждебные 6–20, пассивные 1.5),
@@ -1708,8 +1740,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration)
 ```
 
 ## Чего пока нет

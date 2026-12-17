@@ -213,6 +213,8 @@ struct Boat {
     vel: Vec3,
     yaw: f32,
     phase: f32,
+    /// sailboat: faster and rendered with a mast + sail
+    sail: bool,
 }
 
 /// A spell projectile in flight (fireball or ice lance).
@@ -437,6 +439,10 @@ pub struct Renderer {
     bloom_left: f32,
     bloom_cd: f32,
     bloom_tick: f32,
+    /// sea events: fishing frenzy and message-in-a-bottle
+    frenzy_left: f32,
+    frenzy_cd: f32,
+    bottle_cd: f32,
     beach_chest_cd: f32,
     festival_cd: f32,
     festival_left: f32,
@@ -1304,6 +1310,9 @@ impl Renderer {
             bloom_left: 0.0,
             bloom_cd: 140.0,
             bloom_tick: 0.0,
+            frenzy_left: 0.0,
+            frenzy_cd: 140.0,
+            bottle_cd: 90.0,
             beach_chest_cd: 120.0,
             festival_cd: 160.0,
             festival_left: 0.0,
@@ -1799,6 +1808,9 @@ impl Renderer {
         self.bloom_left = 0.0;
         self.bloom_cd = 140.0;
         self.bloom_tick = 0.0;
+        self.frenzy_left = 0.0;
+        self.frenzy_cd = 140.0;
+        self.bottle_cd = 90.0;
         self.beach_chest_cd = 120.0;
         self.festival_cd = 160.0;
         self.festival_left = 0.0;
@@ -2804,6 +2816,9 @@ impl Renderer {
         }
         if self.world.camp_contains(pos.0, pos.2) {
             return items::nomad_chest_loot(seed, pos.0, pos.1, pos.2);
+        }
+        if self.world.ruins_contains(pos.0, pos.2) {
+            return items::ruins_chest_loot(seed, pos.0, pos.1, pos.2);
         }
         let biome = self.world.column_info(pos.0, pos.2).biome;
         match biome {
@@ -5842,6 +5857,88 @@ impl Renderer {
             }
         }
 
+        // ---- fishing frenzy: sea sparkle event, faster bites and richer loot ----
+        if self.frenzy_left > 0.0 {
+            self.frenzy_left = (self.frenzy_left - dt).max(0.0);
+            let p = self.player.pos;
+            if self.mob_rng.f32() < 0.45 {
+                let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                let dist = 2.0 + self.mob_rng.f32() * 9.0;
+                let life = 0.7 + self.mob_rng.f32() * 0.6;
+                let j = 0.7 + self.mob_rng.f32() * 0.3;
+                self.particles.push(Particle {
+                    pos: Vec3::new(p.x + ang.cos() * dist, p.y + 0.2 + self.mob_rng.f32() * 1.6, p.z + ang.sin() * dist),
+                    vel: Vec3::new(0.2, 0.9, 0.2),
+                    life,
+                    max_life: life,
+                    color: [0.45 * j, 0.85 * j, 1.0, 1.0],
+                    gravity: -0.4,
+                });
+            }
+            if self.frenzy_left <= 0.0 {
+                self.frenzy_cd = 200.0 + self.mob_rng.f32() * 160.0;
+            }
+        } else if self.frenzy_cd > 0.0 {
+            self.frenzy_cd -= dt;
+            if self.frenzy_cd <= 0.0 {
+                let p = self.player.pos;
+                let b = self.world.column_info(p.x.floor() as i32, p.z.floor() as i32).biome;
+                let near_sea = self.near_water
+                    || matches!(b, crate::world::Biome::Ocean | crate::world::Biome::Beach | crate::world::Biome::FrozenOcean);
+                if self.world.dimension == Dimension::Overworld && near_sea {
+                    self.frenzy_left = 35.0;
+                    self.toast = Some(("FISHING FRENZY!".into(), 2.6));
+                    self.audio.play(Sfx::Splash, Some(p));
+                } else {
+                    self.frenzy_cd = 20.0;
+                }
+            }
+        }
+
+        // ---- message in a bottle washes ashore on a nearby beach ----
+        if !self.net_is_client() {
+            if self.bottle_cd > 0.0 {
+                self.bottle_cd -= dt;
+            }
+            if self.bottle_cd <= 0.0 {
+                let p = self.player.pos;
+                let mut placed = None;
+                for _ in 0..28 {
+                    let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                    let dist = 12.0 + self.mob_rng.f32() * 32.0;
+                    let x = (p.x + ang.cos() * dist).floor() as i32;
+                    let z = (p.z + ang.sin() * dist).floor() as i32;
+                    if !self.world.is_loaded(x, z) {
+                        continue;
+                    }
+                    let col = self.world.column_info(x, z);
+                    if col.biome != crate::world::Biome::Beach || col.height < crate::world::SEA_LEVEL || col.height > crate::world::SEA_LEVEL + 3 {
+                        continue;
+                    }
+                    let h = col.height;
+                    let surf = self.world.get_block(x, h, z);
+                    if !matches!(surf, SAND | GRAVEL) || self.world.get_block(x, h + 1, z) != AIR {
+                        continue;
+                    }
+                    placed = Some((x, h, z));
+                    break;
+                }
+                if let Some((x, h, z)) = placed {
+                    let pos = Vec3::new(x as f32 + 0.5, h as f32 + 1.25, z as f32 + 0.5);
+                    self.scatter_item(pos, ItemStack::new(items::ITEM_TREASURE_MAP, 1));
+                    let dx = x as f32 - p.x;
+                    let dz = z as f32 - p.z;
+                    let dir = items::compass_direction(dx, dz);
+                    let dist = (dx * dx + dz * dz).sqrt();
+                    self.toast = Some((format!("MESSAGE IN A BOTTLE ASHORE: {} {:.0}m", dir, dist), 3.2));
+                    self.audio.play(Sfx::Splash, Some(pos));
+                    self.bottle_cd = 380.0 + self.mob_rng.f32() * 220.0;
+                } else {
+                    self.bottle_cd = 15.0;
+                }
+            }
+        }
+
         // ---- treasure chest washed ashore on a nearby beach ----
         if self.beach_chest_cd > 0.0 {
             self.beach_chest_cd -= dt;
@@ -6079,13 +6176,26 @@ impl Renderer {
     }
 
     fn roll_fishing_loot(&mut self) -> (u16, u8) {
-        let r = self.mob_rng.f32();
-        if r < 0.68 {
+        let mut bonus = 0.0;
+        if self.player.inv.has_accessory(items::ITEM_AMULET_PEARL) {
+            bonus += 0.06;
+        }
+        if self.frenzy_left > 0.0 {
+            bonus += 0.12;
+        }
+        let r = self.mob_rng.f32() + bonus;
+        if r < 0.55 {
             (items::ITEM_RAW_FISH, 1)
-        } else if r < 0.86 {
+        } else if r < 0.70 {
             (items::ITEM_COOKED_FISH, 1)
-        } else if r < 0.92 {
+        } else if r < 0.82 {
+            (items::ITEM_TROPICAL_FISH, 1)
+        } else if r < 0.91 {
+            (items::ITEM_RAW_LOBSTER, 1)
+        } else if r < 0.95 {
             (items::ITEM_GOLDEN_FISH, 1)
+        } else if self.mob_rng.f32() < 0.28 {
+            (items::ITEM_TREASURE_MAP, 1)
         } else {
             let treasure = [
                 items::ITEM_IRON_INGOT,
@@ -6093,11 +6203,121 @@ impl Renderer {
                 items::ITEM_STRING,
                 items::ITEM_BONE,
                 items::ITEM_AMETHYST_SHARD,
+                items::ITEM_PEARL,
                 items::ITEM_DIAMOND,
             ];
             let i = (self.mob_rng.f32() * treasure.len() as f32) as usize % treasure.len();
             (treasure[i], 1)
         }
+    }
+
+    fn roll_net_catch(&mut self) -> (u16, u8) {
+        let r = self.mob_rng.f32();
+        let item = if r < 0.58 {
+            items::ITEM_RAW_FISH
+        } else if r < 0.78 {
+            items::ITEM_TROPICAL_FISH
+        } else if r < 0.92 {
+            items::ITEM_RAW_LOBSTER
+        } else {
+            items::ITEM_COOKED_FISH
+        };
+        let count = if self.mob_rng.f32() < 0.35 { 2 } else { 1 };
+        (item, count)
+    }
+
+    fn use_fishing_net(&mut self, eye: Vec3, dir: Vec3, creative: bool) {
+        let Some(bob) = self.find_water_target(eye, dir) else {
+            self.toast = Some(("AIM AT WATER".into(), 1.2));
+            self.audio.play(Sfx::CraftFail, None);
+            self.place_cooldown = 0.35;
+            return;
+        };
+        let (item, count) = self.roll_net_catch();
+        self.give_or_drop(ItemStack::new(item, count));
+        self.add_xp(2.0);
+        if matches!(item, items::ITEM_RAW_FISH | items::ITEM_TROPICAL_FISH | items::ITEM_RAW_LOBSTER | items::ITEM_COOKED_FISH) {
+            self.ach("fishing");
+        }
+        self.toast = Some((format!("NET CAUGHT {}x {}", count, items::item_props(item).name), 1.6));
+        self.audio.play(Sfx::Splash, Some(bob));
+        self.spawn_particles_at(bob, atlas::t::WATER, 8);
+        if !creative {
+            let i = self.player.selected.min(8);
+            let mut broke = false;
+            if let Some(st) = self.player.inv.slots[i].as_mut() {
+                if st.id == items::ITEM_FISHING_NET {
+                    if items::wears_down(st) {
+                        st.dur = st.dur.saturating_sub(1);
+                    }
+                    if st.dur == 0 {
+                        broke = true;
+                    }
+                }
+            }
+            if broke {
+                self.player.inv.slots[i] = None;
+                self.toast = Some(("NET BROKE".into(), 1.5));
+                self.audio.play(Sfx::ToolBreak, None);
+            }
+        }
+        self.place_cooldown = 0.6;
+    }
+
+    fn use_treasure_map(&mut self, creative: bool) {
+        if self.world.dimension != Dimension::Overworld {
+            self.toast = Some(("THE MAP MEANS NOTHING HERE".into(), 1.6));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        let p = self.player.pos;
+        let (px, pz) = (p.x.floor() as i32, p.z.floor() as i32);
+        let mut found: Option<(i32, i32, i32)> = None;
+        'scan: for r in (12..=140i32).step_by(8) {
+            for k in 0..16u32 {
+                let ang = k as f32 * std::f32::consts::TAU / 16.0 + r as f32 * 0.13;
+                let x = px + (ang.cos() * r as f32) as i32;
+                let z = pz + (ang.sin() * r as f32) as i32;
+                if !self.world.is_loaded(x, z) {
+                    continue;
+                }
+                let col = self.world.column_info(x, z);
+                if col.biome != crate::world::Biome::Beach || col.height < crate::world::SEA_LEVEL || col.height > crate::world::SEA_LEVEL + 4 {
+                    continue;
+                }
+                let h = col.height;
+                let surf = self.world.get_block(x, h, z);
+                if !matches!(surf, SAND | GRAVEL) || self.world.get_block(x, h + 1, z) != AIR {
+                    continue;
+                }
+                found = Some((x, h, z));
+                break 'scan;
+            }
+        }
+        let Some((x, h, z)) = found else {
+            self.toast = Some(("NO BEACH TREASURE NEARBY".into(), 1.8));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        };
+        self.world.ensure_chunk(x >> 4, z >> 4);
+        if self.world.set_block(x, h, z, CHEST) {
+            if self.world.get_block(x, h + 1, z) == AIR && self.world.set_block(x, h + 1, z, SAND) {}
+            self.net_block_changed(x, h, z, CHEST);
+            self.net_block_changed(x, h + 1, z, SAND);
+            let c = Vec3::new(x as f32 + 0.5, h as f32 + 1.5, z as f32 + 0.5);
+            self.spawn_particles_at(c, atlas::t::GOLD_BLOCK, 12);
+        }
+        let dx = x as f32 - p.x;
+        let dz = z as f32 - p.z;
+        let dir = items::compass_direction(dx, dz);
+        let dist = (dx * dx + dz * dz).sqrt();
+        self.toast = Some((format!("TREASURE MAP: {} {:.0}m - DIG ON THE BEACH", dir, dist), 3.2));
+        self.audio.play(Sfx::UiOpen, None);
+        self.ach("treasure");
+        if !creative {
+            self.consume_held(1);
+        }
+        self.place_cooldown = 0.4;
     }
 
     fn use_recall_pearl(&mut self, creative: bool) {
@@ -6790,7 +7010,8 @@ impl Renderer {
         if input.left {
             wish -= rh;
         }
-        let want = wish.normalize_or_zero() * 4.8;
+        let speed = if self.boats[bi].sail { 7.8 } else { 4.8 };
+        let want = wish.normalize_or_zero() * speed;
         let (cpos, cvel, cyaw) = {
             let b = &self.boats[bi];
             (b.pos, b.vel, b.yaw)
@@ -7143,6 +7364,10 @@ impl Renderer {
                         self.use_cloud_feather(creative);
                         rclick_used = true;
                     }
+                    items::ITEM_TREASURE_MAP => {
+                        self.use_treasure_map(creative);
+                        rclick_used = true;
+                    }
                     _ => {}
                 }
             }
@@ -7201,6 +7426,11 @@ impl Renderer {
                 }
             }
         }
+        // fishing net: scoop a quick catch out of water (limited durability, no treasure)
+        if rclick && !rclick_used && held.map_or(false, |s| s.id == items::ITEM_FISHING_NET) {
+            self.use_fishing_net(eye, dir, creative);
+            rclick_used = true;
+        }
         // fishing rod: cast into water, then reel on the bite
         if rclick && !rclick_used && held.map_or(false, |s| s.id == items::ITEM_FISHING_ROD) && !creative {
             if let Some(f) = self.fishing.take() {
@@ -7210,7 +7440,7 @@ impl Renderer {
                     self.add_xp(3.0);
                     self.toast = Some((format!("CAUGHT {}", items::item_props(item).name), 1.8));
                     self.audio.play(Sfx::Splash, Some(f.bobber));
-                    if matches!(item, items::ITEM_RAW_FISH | items::ITEM_COOKED_FISH | items::ITEM_GOLDEN_FISH) {
+                    if matches!(item, items::ITEM_RAW_FISH | items::ITEM_COOKED_FISH | items::ITEM_GOLDEN_FISH | items::ITEM_TROPICAL_FISH | items::ITEM_RAW_LOBSTER) {
                         self.ach("fishing");
                     }
                     let i = self.player.selected.min(8);
@@ -7240,6 +7470,12 @@ impl Renderer {
                     self.player.inv.remove_item(items::ITEM_FISH_BAIT, 1);
                     wait *= 0.45;
                 }
+                if self.player.inv.has_accessory(items::ITEM_AMULET_PEARL) {
+                    wait *= 0.65;
+                }
+                if self.frenzy_left > 0.0 {
+                    wait *= 0.6;
+                }
                 self.fishing = Some(FishingState {
                     bobber: bob,
                     wait,
@@ -7255,21 +7491,22 @@ impl Renderer {
                 rclick_used = true;
             }
         }
-        // boat: place on water (mounts right away) or board a nearby boat
-        if rclick && !rclick_used && held.map_or(false, |s| s.id == items::ITEM_BOAT) && !creative {
+        // boat / sailboat: place on water (mounts right away) or board a nearby boat
+        if rclick && !rclick_used && held.map_or(false, |s| matches!(s.id, items::ITEM_BOAT | items::ITEM_SAILBOAT)) && !creative {
             if let Some(bob) = self.find_water_target(eye, dir) {
-                self.boats.push(Boat { pos: bob, vel: Vec3::ZERO, yaw: self.player.yaw, phase: 0.0 });
+                let sail = held.map_or(false, |s| s.id == items::ITEM_SAILBOAT);
+                self.boats.push(Boat { pos: bob, vel: Vec3::ZERO, yaw: self.player.yaw, phase: 0.0, sail });
                 let i = self.boats.len() - 1;
                 self.consume_held(1);
                 self.riding_boat = Some(i);
                 self.player.pos = bob + Vec3::new(0.0, 0.55, 0.0);
                 self.player.vel = Vec3::ZERO;
                 self.audio.play(Sfx::Splash, Some(bob));
-                self.toast = Some(("BOAT - WASD TO ROW, SHIFT TO DISMOUNT".into(), 2.0));
+                self.toast = Some((if sail { "SAILBOAT - FAST - WASD TO SAIL, SHIFT TO DISMOUNT" } else { "BOAT - WASD TO ROW, SHIFT TO DISMOUNT" }.into(), 2.0));
                 rclick_used = true;
             }
         }
-        if rclick && !rclick_used && !held.map_or(false, |s| s.id == items::ITEM_BOAT) {
+        if rclick && !rclick_used && !held.map_or(false, |s| matches!(s.id, items::ITEM_BOAT | items::ITEM_SAILBOAT)) {
             let mut best: Option<(f32, usize)> = None;
             for (i, b) in self.boats.iter().enumerate() {
                 let to = (b.pos + Vec3::new(0.0, 0.3, 0.0)) - eye;
@@ -9774,6 +10011,7 @@ impl Renderer {
             } else if st.id == items::ITEM_TITAN_MAUL { items::TITAN_MAUL_DUR as f32
             } else if st.id == items::ITEM_SOULBLADE { items::SOULBLADE_DUR as f32
             } else if st.id == items::ITEM_CHAMPION_BLADE { items::CHAMPION_BLADE_DUR as f32
+            } else if st.id == items::ITEM_FISHING_NET { items::FISHING_NET_DUR as f32
             } else {
                 0.0
             };
@@ -11755,6 +11993,11 @@ fn append_boats(boats: &[Boat], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>)
         }
         push_dyn_box(verts, indices, yaw_offset(base, yaw, 0.0, 0.2, 0.3), [0.7, 0.08, 0.3], yaw, atlas::t::LOG_TOP);
         push_dyn_box(verts, indices, yaw_offset(base, yaw, 0.0, 0.2, -0.35), [0.7, 0.08, 0.3], yaw, atlas::t::LOG_TOP);
+        if b.sail {
+            push_dyn_box(verts, indices, yaw_offset(base, yaw, 0.0, 0.9, 0.1), [0.09, 1.4, 0.09], yaw, atlas::t::LOG_SIDE);
+            push_dyn_box(verts, indices, yaw_offset(base, yaw, 0.0, 1.25, 0.18), [0.04, 1.0, 0.95], yaw, atlas::t::WOOL_WHITE);
+            push_dyn_box(verts, indices, yaw_offset(base, yaw, 0.0, 1.82, 0.18), [0.06, 0.16, 0.3], yaw, atlas::t::WOOL_WHITE + 1);
+        }
     }
 }
 

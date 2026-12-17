@@ -228,6 +228,16 @@ pub const ITEM_COLESLAW: u16 = 440;
 pub const ITEM_STUFFED_CABBAGE: u16 = 441;
 pub const ITEM_STRAWBERRY_SMOOTHIE: u16 = 442;
 pub const ITEM_PET_WHISTLE: u16 = 443;
+// sea & exploration batch
+pub const ITEM_SAILBOAT: u16 = 444;
+pub const ITEM_TROPICAL_FISH: u16 = 445;
+pub const ITEM_RAW_LOBSTER: u16 = 446;
+pub const ITEM_COOKED_LOBSTER: u16 = 447;
+pub const ITEM_PEARL: u16 = 448;
+pub const ITEM_AMULET_PEARL: u16 = 449;
+pub const ITEM_TREASURE_MAP: u16 = 450;
+pub const ITEM_FISHING_NET: u16 = 451;
+pub const FISHING_NET_DUR: u16 = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AccessoryKind {
@@ -240,7 +250,7 @@ pub enum AccessoryKind {
 pub fn accessory_kind(id: u16) -> Option<AccessoryKind> {
     match id {
         ITEM_RING_HASTE | ITEM_RING_STRENGTH | ITEM_RING_FORTUNE => Some(AccessoryKind::Ring),
-        ITEM_AMULET_WARD | ITEM_AMULET_REGEN | ITEM_AMULET_TIDE => Some(AccessoryKind::Amulet),
+        ITEM_AMULET_WARD | ITEM_AMULET_REGEN | ITEM_AMULET_TIDE | ITEM_AMULET_PEARL => Some(AccessoryKind::Amulet),
         ITEM_BELT_TRAVELER | ITEM_BELT_FEATHER | ITEM_BELT_STAMINA => Some(AccessoryKind::Belt),
         _ => None,
     }
@@ -547,7 +557,8 @@ impl ItemStack {
         } else if id == ITEM_TITAN_MAUL { TITAN_MAUL_DUR
         } else if id == ITEM_SOULBLADE { SOULBLADE_DUR
         } else if id == ITEM_CHAMPION_BLADE { CHAMPION_BLADE_DUR
-        } else if let Some(d) = crate::mods::mod_item_durability(id) {
+        } else if id == ITEM_FISHING_NET { FISHING_NET_DUR }
+        else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
             0
@@ -825,6 +836,14 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_STUFFED_CABBAGE => ItemProps { name: "STUFFED CABBAGE", tile: t::FOOD_BASE + 5, max_stack: 16, tool: None, food: Some((13.0, false)) },
         ITEM_STRAWBERRY_SMOOTHIE => ItemProps { name: "STRAWBERRY SMOOTHIE", tile: t::FOOD_BASE + 2, max_stack: 8, tool: None, food: Some((5.0, false)) },
         ITEM_PET_WHISTLE => ItemProps { name: "PET WHISTLE", tile: t::BONE, max_stack: 1, tool: None, food: None },
+        ITEM_SAILBOAT => ItemProps { name: "SAILBOAT", tile: t::WOOL_WHITE, max_stack: 1, tool: None, food: None },
+        ITEM_TROPICAL_FISH => ItemProps { name: "TROPICAL FISH", tile: t::WOOL_WHITE + 2, max_stack: 64, tool: None, food: Some((3.0, false)) },
+        ITEM_RAW_LOBSTER => ItemProps { name: "RAW LOBSTER", tile: t::FOOD_BASE + 4, max_stack: 64, tool: None, food: Some((2.0, false)) },
+        ITEM_COOKED_LOBSTER => ItemProps { name: "COOKED LOBSTER", tile: t::FOOD_BASE + 2, max_stack: 64, tool: None, food: Some((8.0, false)) },
+        ITEM_PEARL => ItemProps { name: "PEARL", tile: t::QUARTZ, max_stack: 16, tool: None, food: None },
+        ITEM_AMULET_PEARL => ItemProps { name: "PEARL AMULET", tile: t::SEA_LANTERN, max_stack: 1, tool: None, food: None },
+        ITEM_TREASURE_MAP => ItemProps { name: "TREASURE MAP", tile: t::COMPASS, max_stack: 1, tool: None, food: None },
+        ITEM_FISHING_NET => ItemProps { name: "FISHING NET", tile: t::STRING, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -1019,7 +1038,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE | ITEM_GRAPPLING_HOOK | ITEM_SCYTHE | ITEM_WAR_MAUL | ITEM_DIAMOND_DRILL | ITEM_KATANA | ITEM_PIKE | ITEM_FLAX_MACE | ITEM_FROST_DAGGER | ITEM_TITAN_MAUL | ITEM_SOULBLADE | ITEM_CHAMPION_BLADE)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE | ITEM_GRAPPLING_HOOK | ITEM_SCYTHE | ITEM_WAR_MAUL | ITEM_DIAMOND_DRILL | ITEM_KATANA | ITEM_PIKE | ITEM_FLAX_MACE | ITEM_FROST_DAGGER | ITEM_TITAN_MAUL | ITEM_SOULBLADE | ITEM_CHAMPION_BLADE | ITEM_FISHING_NET)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -2068,6 +2087,22 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["BS", "G "],
             key: key(vec![('B', Item(ITEM_BONE)), ('S', Item(ITEM_STRING)), ('G', Item(ITEM_GOLD_INGOT))]),
         });
+        // sea & exploration recipes
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_SAILBOAT, 1),
+            pattern: &[" S ", "WBW", " S "],
+            key: key(vec![('S', Item(ITEM_STRING)), ('W', Item(WOOL_WHITE as u16)), ('B', Item(ITEM_BOAT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_AMULET_PEARL, 1),
+            pattern: &["PP", "PG"],
+            key: key(vec![('P', Item(ITEM_PEARL)), ('G', Item(ITEM_GOLD_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FISHING_NET, 1),
+            pattern: &["SS", "SS"],
+            key: key(vec![('S', Item(ITEM_STRING))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
@@ -2274,6 +2309,7 @@ pub fn smelt_result(id: u16) -> Option<u16> {
         x if x == FOOD_ITEM_BASE + 2 => Some(FOOD_ITEM_BASE + 3),
         x if x == FOOD_ITEM_BASE + 4 => Some(FOOD_ITEM_BASE + 5),
         x if x == ITEM_RAW_FISH => Some(ITEM_COOKED_FISH),
+        x if x == ITEM_RAW_LOBSTER => Some(ITEM_COOKED_LOBSTER),
         x if x == ITEM_POTATO => Some(ITEM_BAKED_POTATO),
         _ => None,
     }
@@ -2638,6 +2674,40 @@ pub fn nomad_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
     chest
 }
 
+/// Sunken ruins chest: pearls, a guaranteed treasure map and ocean salvage.
+pub fn ruins_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, count: u8) {
+        let stack = ItemStack::new(id, count.max(1));
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0x571E)) as u64) | 1);
+    let mut chest = ChestState::default();
+    put(&mut rng, &mut chest, ITEM_TREASURE_MAP, 1);
+    let pearls = 1 + rng.int(2) as u8;
+    put(&mut rng, &mut chest, ITEM_PEARL, pearls);
+    let gold = 2 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_GOLD_INGOT, gold);
+    let prism = 3 + rng.int(4) as u8;
+    put(&mut rng, &mut chest, PRISMARINE as u16, prism);
+    let fish = 2 + rng.int(2) as u8;
+    put(&mut rng, &mut chest, ITEM_COOKED_FISH, fish);
+    if rng.int(2) == 0 {
+        let n = 2 + rng.int(3) as u8;
+        put(&mut rng, &mut chest, ITEM_AMETHYST_SHARD, n);
+    }
+    if rng.int(4) == 0 { put(&mut rng, &mut chest, ITEM_DIAMOND, 1); }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count); }
+    chest
+}
+
 /// Loot for any generated chest that has no stored state yet: underground chests (dungeons,
 /// mineshafts) use the deeper table, surface ones (villages) the village table.
 pub fn generated_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
@@ -2656,6 +2726,24 @@ pub fn creative_blocks() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sea_items_recipes_and_ruins_loot() {
+        assert_eq!(smelt_result(ITEM_RAW_LOBSTER), Some(ITEM_COOKED_LOBSTER));
+        for id in [ITEM_SAILBOAT, ITEM_AMULET_PEARL, ITEM_FISHING_NET] {
+            assert!(recipes().iter().any(|r| r.result.id == id), "recipe missing for {id}");
+        }
+        assert!(accessory_fits(2, ITEM_AMULET_PEARL));
+        assert!(!accessory_fits(0, ITEM_AMULET_PEARL));
+        assert_eq!(item_props(ITEM_TROPICAL_FISH).food, Some((3.0, false)));
+        assert_eq!(item_props(ITEM_COOKED_LOBSTER).food, Some((8.0, false)));
+        assert_eq!(ItemStack::new(ITEM_FISHING_NET, 1).dur, FISHING_NET_DUR);
+        assert!(is_durable_held(ITEM_FISHING_NET));
+        let c = ruins_chest_loot(9, 20, 62, 30);
+        let slots: Vec<_> = c.slots.iter().flatten().collect();
+        assert!(slots.iter().any(|s| s.id == ITEM_TREASURE_MAP));
+        assert!(slots.iter().any(|s| s.id == ITEM_PEARL));
+    }
 
     #[test]
     fn xp_rewards_scale_with_threat_and_ore() {

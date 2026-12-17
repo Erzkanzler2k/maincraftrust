@@ -109,6 +109,7 @@ pub const CRYPT_CELL: i32 = 288;
 pub const ARENA_CELL: i32 = 320;
 pub const FORGE_CELL: i32 = 256;
 pub const CAMP_CELL: i32 = 224;
+pub const RUINS_CELL: i32 = 160;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -2950,6 +2951,16 @@ impl World {
                 }
             }
         }
+        // sunken ruins on the ocean floor (9x9: padding 7)
+        let (gx0, gx1) = ((x0 - 7).div_euclid(RUINS_CELL), (x1 + 7).div_euclid(RUINS_CELL));
+        let (gz0, gz1) = ((z0 - 7).div_euclid(RUINS_CELL), (z1 + 7).div_euclid(RUINS_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.ruins_site(gx, gz) {
+                    self.build_ruins(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
         // obsidian forges in volcanic wastes (9x9: padding 7)
         let (gx0, gx1) = ((x0 - 7).div_euclid(FORGE_CELL), (x1 + 7).div_euclid(FORGE_CELL));
         let (gz0, gz1) = ((z0 - 7).div_euclid(FORGE_CELL), (z1 + 7).div_euclid(FORGE_CELL));
@@ -4126,6 +4137,96 @@ impl World {
             for dx in -1..=1 {
                 if let Some((sx, sz, _)) = self.camp_site(gx + dx, gz + dz) {
                     if (wx - sx).abs() <= 5 && (wz - sz).abs() <= 5 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Sunken ruins site: a small ocean-floor ruin one in three cells.
+    pub fn ruins_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(25000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * RUINS_CELL + 24 + ((hv % 112) as i32);
+        let wz = gz * RUINS_CELL + 24 + (((hv >> 8) % 112) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if !matches!(c.biome, Biome::Ocean | Biome::FrozenOcean) { return None; }
+            if c.height > SEA_LEVEL - 2 || c.height < SEA_LEVEL - 12 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        if self.near_monument(wx, wz, 8) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_ruins(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        let s = self.seed.wrapping_add(25010);
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, if hash3(gx, y, gz, s) % 3 == 0 { GRAVEL } else { SAND }, true);
+            }
+            let h = hash3(gx, y0, gz, s) % 10;
+            let floor = if h < 3 {
+                SAND
+            } else {
+                match h % 4 {
+                    0 => MOSSY_COBBLE,
+                    1 => PRISMARINE,
+                    _ => STONE_BRICKS,
+                }
+            };
+            self.stamp(blocks, cx, cz, gx, y0, gz, floor, true);
+            for y in 1..=6 {
+                self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true);
+            }
+        }}
+        // broken pillars of varying height
+        for &(px, pz, h) in &[(-4i32, -4i32, 4i32), (4, -4, 2), (-4, 4, 3), (4, 4, 1), (0, -4, 3), (0, 4, 2)] {
+            for y in 1..=h {
+                let id = match hash3(wx + px, y0 + y, wz + pz, s) % 4 {
+                    0 => MOSSY_COBBLE,
+                    1 => PRISMARINE,
+                    _ => STONE_BRICKS,
+                };
+                self.stamp(blocks, cx, cz, wx + px, y0 + y, wz + pz, id, true);
+            }
+            if h >= 3 {
+                self.stamp(blocks, cx, cz, wx + px, y0 + h + 1, wz + pz, SEA_LANTERN, true);
+            }
+        }
+        // half-buried wall segments
+        for dx in -3..=3i32 {
+            if dx % 3 == 0 { continue; }
+            let h = if hash2(wx + dx, wz - 4, s) % 2 == 0 { 1 } else { 2 };
+            for y in 1..=h {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + y, wz - 4, STONE_BRICKS, true);
+            }
+            let h2 = if hash2(wx + dx, wz + 4, s) % 3 == 0 { 2 } else { 1 };
+            for y in 1..=h2 {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + y, wz + 4, MOSSY_COBBLE, true);
+            }
+        }
+        // treasure chest at the center, flanked by sea lanterns
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz, CHEST, true);
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 1, wz, SEA_LANTERN, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz, PRISMARINE, true);
+    }
+
+    /// True when (wx, wz) lies inside a Sunken Ruins footprint.
+    pub fn ruins_contains(&self, wx: i32, wz: i32) -> bool {
+        let gx = wx.div_euclid(RUINS_CELL);
+        let gz = wz.div_euclid(RUINS_CELL);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some((sx, sz, _)) = self.ruins_site(gx + dx, gz + dz) {
+                    if (wx - sx).abs() <= 6 && (wz - sz).abs() <= 6 {
                         return true;
                     }
                 }
@@ -10585,6 +10686,45 @@ mod tests {
         assert!(g.get(&DRY_GRASS).copied().unwrap_or(0) > 50, "golden steppe needs dry grass, got {:?}", g.get(&DRY_GRASS));
         assert!(g.get(&DANDELION).copied().unwrap_or(0) > 10, "golden steppe needs dandelions");
         assert!(g.get(&SAVANNA_GRASS).copied().unwrap_or(0) > 20 || g.get(&GRASS).copied().unwrap_or(0) > 200);
+    }
+
+    #[test]
+    fn sunken_ruins_generate_with_chest() {
+        let mut found = None;
+        'scan: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13, 7, 21, 88, 314] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.ruins_site(gx, gz) {
+                        assert_eq!(Some(site), w.ruins_site(gx, gz), "ruins site deterministic");
+                        found = Some((seed, site));
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        let (seed, (wx, wz, y0)) = found.expect("no ruins site found");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((wx >> 4) + dx, (wz >> 4) + dz);
+            }
+        }
+        let (mut bricks, mut lanterns, mut chests) = (0, 0, 0);
+        for z in (wz - 4)..=(wz + 4) {
+            for x in (wx - 4)..=(wx + 4) {
+                for y in (y0 + 1)..=(y0 + 6) {
+                    match w.get_block(x, y, z) {
+                        STONE_BRICKS | MOSSY_COBBLE => bricks += 1,
+                        SEA_LANTERN => lanterns += 1,
+                        CHEST => chests += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(bricks >= 10 && lanterns >= 1 && chests == 1, "ruins: bricks {bricks} lanterns {lanterns} chests {chests}");
+        assert!(w.ruins_contains(wx, wz) && !w.ruins_contains(wx + 60, wz + 60));
     }
 
     #[test]
