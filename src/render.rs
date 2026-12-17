@@ -443,6 +443,9 @@ pub struct Renderer {
     frenzy_left: f32,
     frenzy_cd: f32,
     bottle_cd: f32,
+    /// automation scan timers (hoppers/conveyors every 0.2 s, crop machines every 1.2 s)
+    auto_tick: f32,
+    auto_crop_tick: f32,
     beach_chest_cd: f32,
     festival_cd: f32,
     festival_left: f32,
@@ -1313,6 +1316,8 @@ impl Renderer {
             frenzy_left: 0.0,
             frenzy_cd: 140.0,
             bottle_cd: 90.0,
+            auto_tick: 0.0,
+            auto_crop_tick: 0.0,
             beach_chest_cd: 120.0,
             festival_cd: 160.0,
             festival_left: 0.0,
@@ -1811,6 +1816,8 @@ impl Renderer {
         self.frenzy_left = 0.0;
         self.frenzy_cd = 140.0;
         self.bottle_cd = 90.0;
+        self.auto_tick = 0.0;
+        self.auto_crop_tick = 0.0;
         self.beach_chest_cd = 120.0;
         self.festival_cd = 160.0;
         self.festival_left = 0.0;
@@ -5287,6 +5294,7 @@ impl Renderer {
                     }
                 }
             }
+            self.tick_automation(dt);
             let tnt_blasts = self.world.tick_tnt(dt);
             for bp in tnt_blasts {
                 self.apply_tnt_blast(bp);
@@ -5532,6 +5540,225 @@ impl Renderer {
     }
 
     /// Caravan and meteor-shower random world events (Overworld only).
+    /// Engineering automation: conveyors push entities every 0.2 s; hoppers relay one item
+    /// from the container above (or nearby drops) into the container below; sprinklers speed
+    /// up crop growth and harvesters collect ripe crops in a 7x7 area every 1.2 s.
+    fn tick_automation(&mut self, dt: f32) {
+        self.auto_tick += dt;
+        if self.auto_tick < 0.2 {
+            return;
+        }
+        let step = self.auto_tick;
+        self.auto_tick = 0.0;
+        self.auto_crop_tick += step;
+        let crop_due = self.auto_crop_tick >= 1.2;
+        if crop_due {
+            self.auto_crop_tick = 0.0;
+        }
+        let px = self.player.pos.x.floor() as i32;
+        let py = self.player.pos.y.floor() as i32;
+        let pz = self.player.pos.z.floor() as i32;
+        let r = 9i32;
+        let mut hoppers: Vec<(i32, i32, i32)> = Vec::new();
+        let mut conveyors: Vec<((i32, i32, i32), u8)> = Vec::new();
+        let mut sprinklers: Vec<(i32, i32, i32)> = Vec::new();
+        let mut harvesters: Vec<(i32, i32, i32)> = Vec::new();
+        for y in (py - 3)..=(py + 3) {
+            for z in (pz - r)..=(pz + r) {
+                for x in (px - r)..=(px + r) {
+                    let id = self.world.get_block(x, y, z);
+                    match id {
+                        HOPPER => hoppers.push((x, y, z)),
+                        CONVEYOR => {
+                            let f = self.world.conveyors.get(&(x, y, z)).copied().unwrap_or(0);
+                            conveyors.push(((x, y, z), f));
+                        }
+                        SPRINKLER if crop_due => sprinklers.push((x, y, z)),
+                        HARVESTER if crop_due => harvesters.push((x, y, z)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // conveyors: push dropped items, mobs and the standing player along their facing
+        for ((x, y, z), facing) in conveyors {
+            let (dx, dz) = crate::world::HORIZ_FACING[facing as usize % 4];
+            let (fx, fz) = (dx as f32, dz as f32);
+            let (x0, x1) = (x as f32, x as f32 + 1.0);
+            let (z0, z1) = (z as f32, z as f32 + 1.0);
+            let (y0, y1) = (y as f32 - 0.1, y as f32 + 1.45);
+            for e in self.item_entities.iter_mut() {
+                if e.pos.x >= x0 && e.pos.x < x1 && e.pos.z >= z0 && e.pos.z < z1 && e.pos.y >= y0 && e.pos.y < y1 {
+                    e.vel.x += fx * 5.0 * step;
+                    e.vel.z += fz * 5.0 * step;
+                }
+            }
+            for m in self.mobs.iter_mut() {
+                if !m.ridden && m.pos.x >= x0 - 0.3 && m.pos.x < x1 + 0.3 && m.pos.z >= z0 - 0.3 && m.pos.z < z1 + 0.3 && m.pos.y >= y0 && m.pos.y < y1 + 0.5 {
+                    m.vel.x += fx * 3.0 * step;
+                    m.vel.z += fz * 3.0 * step;
+                }
+            }
+            let pp = self.player.pos;
+            if pp.x >= x0 && pp.x < x1 && pp.z >= z0 && pp.z < z1 && pp.y >= y0 && pp.y < y1 && self.player.on_ground {
+                self.player.vel.x += fx * 7.0 * step;
+                self.player.vel.z += fz * 7.0 * step;
+            }
+        }
+        if self.net_is_client() {
+            return;
+        }
+        for hp in hoppers {
+            self.process_hopper(hp);
+        }
+        // sprinklers: add growth seconds to crops in a 7x7 area
+        for (x, y, z) in sprinklers {
+            let mut wet = false;
+            for dy in 0..=1i32 {
+                for dz in -3..=3i32 {
+                    for dx in -3..=3i32 {
+                        let pos = (x + dx, y + dy, z + dz);
+                        let b = self.world.get_block(pos.0, pos.1, pos.2);
+                        if crate::block::is_crop(b) && self.world.crop_growth.contains_key(&pos) {
+                            *self.world.crop_growth.get_mut(&pos).unwrap() += 0.9;
+                            wet = true;
+                        }
+                    }
+                }
+            }
+            if wet && self.mob_rng.f32() < 0.5 {
+                self.spawn_particles_at(Vec3::new(x as f32 + 0.5, y as f32 + 0.95, z as f32 + 0.5), atlas::t::WATER, 4);
+            }
+        }
+        // harvesters: collect ripe crops in a 7x7 area, dropping their harvest
+        for (x, y, z) in harvesters {
+            let mut did = false;
+            for dy in 0..=1i32 {
+                for dz in -3..=3i32 {
+                    for dx in -3..=3i32 {
+                        let (cx, cy, cz) = (x + dx, y + dy, z + dz);
+                        let b = self.world.get_block(cx, cy, cz);
+                        if !crate::block::is_crop(b) || crate::block::crop_stage(b) < 2 {
+                            continue;
+                        }
+                        if self.world.set_block(cx, cy, cz, AIR) {
+                            self.world.crop_growth.remove(&(cx, cy, cz));
+                            self.net_block_changed(cx, cy, cz, AIR);
+                            let c = Vec3::new(cx as f32 + 0.5, cy as f32 + 0.4, cz as f32 + 0.5);
+                            for drop in items::crop_harvest(b, &mut self.mob_rng) {
+                                self.scatter_item(c, drop);
+                            }
+                            self.spawn_particles_at(c, def(b).top, 4);
+                            did = true;
+                        }
+                    }
+                }
+            }
+            if did {
+                self.audio.play(Sfx::MiningHit(HARVESTER), Some(Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5)));
+            }
+        }
+    }
+
+    fn process_hopper(&mut self, hp: (i32, i32, i32)) {
+        let (x, y, z) = hp;
+        let above = (x, y + 1, z);
+        let below = (x, y - 1, z);
+        let above_id = self.world.get_block(above.0, above.1, above.2);
+        let below_id = self.world.get_block(below.0, below.1, below.2);
+        // peek one item from the source: container above, else drops sitting above the hopper
+        let src_stack = if matches!(above_id, CHEST | BARREL) {
+            self.world.chests.get(&above).and_then(|c| {
+                c.slots.iter().flatten().next().copied()
+            })
+        } else if above_id == FURNACE {
+            self.world.furnaces.get(&above).and_then(|f| f.output)
+        } else {
+            self.item_entities
+                .iter()
+                .find(|e| {
+                    e.item.count > 0
+                        && e.pos.x >= x as f32
+                        && e.pos.x < x as f32 + 1.0
+                        && e.pos.z >= z as f32
+                        && e.pos.z < z as f32 + 1.0
+                        && e.pos.y >= y as f32
+                        && e.pos.y < y as f32 + 2.0
+                })
+                .map(|e| e.item)
+        };
+        let Some(st) = src_stack else { return };
+        let one = ItemStack { count: 1, ..st };
+        // can the destination below accept it?
+        let can_dest = match below_id {
+            CHEST | BARREL => self.world.chests.get(&below).map_or(false, |c| can_put_in_slots(&c.slots[..], one)),
+            FURNACE => self.world.furnaces.get(&below).map_or(false, |f| {
+                (items::smelt_result(one.id).is_some() && can_put_slot(&f.input, one))
+                    || (items::fuel_value(one.id).is_some() && can_put_slot(&f.fuel, one))
+            }),
+            _ => false,
+        };
+        if !can_dest {
+            return;
+        }
+        // take one item from the source
+        let taken = if matches!(above_id, CHEST | BARREL) {
+            self.world.chests.get_mut(&above).and_then(|c| take_one_from_slots(&mut c.slots[..]))
+        } else if above_id == FURNACE {
+            self.world.furnaces.get_mut(&above).and_then(|f| take_one_slot(&mut f.output))
+        } else {
+            if let Some(i) = self.item_entities.iter().position(|e| {
+                e.item.count > 0
+                    && e.pos.x >= x as f32
+                    && e.pos.x < x as f32 + 1.0
+                    && e.pos.z >= z as f32
+                    && e.pos.z < z as f32 + 1.0
+                    && e.pos.y >= y as f32
+                    && e.pos.y < y as f32 + 2.0
+            }) {
+                let st = self.item_entities[i].item;
+                self.item_entities[i].item.count -= 1;
+                if self.item_entities[i].item.count == 0 {
+                    let nid = self.item_entities[i].net_id;
+                    self.item_entities.remove(i);
+                    if nid != 0 {
+                        self.broadcast_net(&crate::net::ServerMsg::ItemRemove { id: nid });
+                    }
+                }
+                Some(ItemStack { count: 1, ..st })
+            } else {
+                None
+            }
+        };
+        let Some(taken) = taken else { return };
+        // put into the destination
+        match below_id {
+            CHEST | BARREL => {
+                if let Some(c) = self.world.chests.get_mut(&below) {
+                    if !put_one_in_slots(&mut c.slots[..], taken) {
+                        self.scatter_item(Vec3::new(x as f32 + 0.5, y as f32 + 1.2, z as f32 + 0.5), taken);
+                    }
+                }
+            }
+            FURNACE => {
+                let mut placed = false;
+                if let Some(f) = self.world.furnaces.get_mut(&below) {
+                    if items::smelt_result(taken.id).is_some() && can_put_slot(&f.input, taken) {
+                        put_one_slot(&mut f.input, taken);
+                        placed = true;
+                    } else if items::fuel_value(taken.id).is_some() && can_put_slot(&f.fuel, taken) {
+                        put_one_slot(&mut f.fuel, taken);
+                        placed = true;
+                    }
+                }
+                if !placed {
+                    self.scatter_item(Vec3::new(x as f32 + 0.5, y as f32 + 1.2, z as f32 + 0.5), taken);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn update_events(&mut self, dt: f32) {
         // ---- wandering caravan ----
         self.caravan_timer -= dt;
@@ -8245,7 +8472,7 @@ impl Renderer {
                         }
                         if allowed && self.world.set_block(target.x, target.y, target.z, sel) {
                             self.world.notify_fluid(target.x, target.y, target.z);
-                            if matches!(sel, PISTON | STICKY_PISTON | REPEATER_OFF | OBSERVER) {
+                            if matches!(sel, PISTON | STICKY_PISTON | REPEATER_OFF | OBSERVER | CONVEYOR) {
                                 let look = self.player.forward();
                                 let (ax, ay, az) = (look.x.abs(), look.y.abs(), look.z.abs());
                                 let dir_idx = if sel == REPEATER_OFF {
@@ -8350,6 +8577,9 @@ impl Renderer {
         }
         if id == PISTON || id == STICKY_PISTON || id == PISTON_HEAD {
             self.world.detach_piston_at(pos.x, pos.y, pos.z);
+        }
+        if id == CONVEYOR {
+            self.world.conveyors.remove(&(pos.x, pos.y, pos.z));
         }
         self.world.set_block(pos.x, pos.y, pos.z, AIR);
         self.world.notify_fluid(pos.x, pos.y, pos.z);
@@ -12001,6 +12231,91 @@ fn append_boats(boats: &[Boat], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>)
     }
 }
 
+fn peek_slot(
+    slot: &Option<ItemStack>,
+) -> Option<ItemStack> {
+    slot.and_then(|st| if st.count > 0 { Some(st) } else { None })
+}
+
+fn can_put_slot(slot: &Option<ItemStack>, st: ItemStack) -> bool {
+    match slot {
+        None => true,
+        Some(cur) => {
+            let max = items::item_props(st.id).max_stack;
+            max > 1 && cur.id == st.id && cur.dur == st.dur && cur.ench == st.ench && cur.count < max
+        }
+    }
+}
+
+fn put_one_slot(slot: &mut Option<ItemStack>, st: ItemStack) {
+    match slot {
+        Some(cur) => {
+            let max = items::item_props(st.id).max_stack;
+            if cur.id == st.id && cur.dur == st.dur && cur.ench == st.ench && cur.count < max {
+                cur.count = cur.count.saturating_add(1);
+            } else if max <= 1 {
+                // should not happen thanks to can_put_slot
+            }
+        }
+        None => {
+            *slot = Some(ItemStack { count: 1, ..st });
+        }
+    }
+}
+
+fn take_one_slot(slot: &mut Option<ItemStack>) -> Option<ItemStack> {
+    let st = (*slot)?;
+    if st.count <= 1 {
+        *slot = None;
+    } else if let Some(cur) = slot.as_mut() {
+        cur.count -= 1;
+    }
+    Some(ItemStack { count: 1, ..st })
+}
+
+fn can_put_in_slots(slots: &[Option<ItemStack>], st: ItemStack) -> bool {
+    let max = items::item_props(st.id).max_stack;
+    slots.iter().any(|s| match s {
+        None => true,
+        Some(cur) => max > 1 && cur.id == st.id && cur.dur == st.dur && cur.ench == st.ench && cur.count < max,
+    })
+}
+
+fn put_one_in_slots(slots: &mut [Option<ItemStack>], st: ItemStack) -> bool {
+    let max = items::item_props(st.id).max_stack;
+    for s in slots.iter_mut() {
+        if let Some(cur) = s {
+            if max > 1 && cur.id == st.id && cur.dur == st.dur && cur.ench == st.ench && cur.count < max {
+                cur.count = cur.count.saturating_add(1);
+                return true;
+            }
+        }
+    }
+    for s in slots.iter_mut() {
+        if s.is_none() {
+            *s = Some(ItemStack { count: 1, ..st });
+            return true;
+        }
+    }
+    false
+}
+
+fn take_one_from_slots(slots: &mut [Option<ItemStack>]) -> Option<ItemStack> {
+    for s in slots.iter_mut() {
+        if let Some(st) = *s {
+            if st.count > 1 {
+                if let Some(cur) = s.as_mut() {
+                    cur.count -= 1;
+                }
+            } else {
+                *s = None;
+            }
+            return Some(ItemStack { count: 1, ..st });
+        }
+    }
+    None
+}
+
 fn to_net_stack(st: ItemStack) -> crate::net::NetStack {
     crate::net::NetStack { id: st.id, count: st.count, dur: st.dur, ench: st.ench }
 }
@@ -12348,6 +12663,30 @@ fn placement_supported(block: u8, hit_id: u8, hit_normal: IVec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hopper_slot_helpers_move_single_items() {
+        let mut slots: Vec<Option<ItemStack>> = vec![None; 3];
+        slots[0] = Some(ItemStack::new(items::ITEM_IRON_INGOT, 2));
+        assert!(can_put_in_slots(&slots, ItemStack::new(items::ITEM_DIAMOND, 1)));
+        let taken = take_one_from_slots(&mut slots).unwrap();
+        assert_eq!((taken.id, taken.count), (items::ITEM_IRON_INGOT, 1));
+        assert_eq!(slots[0].unwrap().count, 1);
+        let taken2 = take_one_from_slots(&mut slots).unwrap();
+        assert_eq!(taken2.count, 1);
+        assert!(slots[0].is_none());
+        let mut dst: Vec<Option<ItemStack>> = vec![None; 2];
+        assert!(put_one_in_slots(&mut dst, ItemStack::new(items::ITEM_IRON_INGOT, 1)));
+        assert!(put_one_in_slots(&mut dst, ItemStack::new(items::ITEM_IRON_INGOT, 1)));
+        assert_eq!(dst[0].unwrap().count, 2);
+        let mut slot = Some(ItemStack::new(items::ITEM_IRON_INGOT, 3));
+        assert!(can_put_slot(&slot, ItemStack::new(items::ITEM_IRON_INGOT, 1)));
+        put_one_slot(&mut slot, ItemStack::new(items::ITEM_IRON_INGOT, 1));
+        assert_eq!(slot.unwrap().count, 4);
+        let t = take_one_slot(&mut slot).unwrap();
+        assert_eq!(t.count, 1);
+        assert_eq!(slot.unwrap().count, 3);
+    }
 
     #[test]
     fn net_stack_chest_and_quest_roundtrips() {

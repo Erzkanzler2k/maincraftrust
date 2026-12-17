@@ -2141,6 +2141,27 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["WW", "SS"],
             key: key(vec![('W', Item(WOOL_WHITE as u16)), ('S', Item(ITEM_STICK))]),
         });
+        // engineering & automation recipes
+        v.push(Recipe {
+            result: ItemStack::new(HOPPER as u16, 1),
+            pattern: &["I I", "ICI", " I "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('C', Item(CHEST as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(CONVEYOR as u16, 3),
+            pattern: &["IRI", "III"],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(SPRINKLER as u16, 1),
+            pattern: &[" I ", "IBI"],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('B', Item(ITEM_WATER_BUCKET))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(HARVESTER as u16, 1),
+            pattern: &[" I ", "IRI", " S "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('R', Item(ITEM_REDSTONE_DUST)), ('S', Item(ITEM_STICK))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
@@ -2764,6 +2785,16 @@ pub fn creative_blocks() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engineering_block_recipes() {
+        for block in [HOPPER, CONVEYOR, SPRINKLER, HARVESTER] {
+            assert!(recipes().iter().any(|r| r.result.id == block as u16), "automation recipe missing for block {block}");
+            assert_ne!(item_props(block as u16).name, "UNKNOWN");
+        }
+        let conv = recipes().iter().find(|r| r.result.id == CONVEYOR as u16).unwrap();
+        assert_eq!(conv.result.count, 3);
+    }
 
     #[test]
     fn furniture_and_decor_recipes() {

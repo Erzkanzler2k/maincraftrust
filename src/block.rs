@@ -211,6 +211,11 @@ pub const CARPET_RED: u8 = 166;
 pub const CARPET_BLUE: u8 = 167;
 pub const CARPET_GREEN: u8 = 168;
 pub const PAINTING: u8 = 169;
+// engineering & automation
+pub const HOPPER: u8 = 170;
+pub const CONVEYOR: u8 = 171;
+pub const SPRINKLER: u8 = 172;
+pub const HARVESTER: u8 = 173;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -237,7 +242,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 170;
+pub const BLOCK_COUNT: usize = 174;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -448,10 +453,14 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: CARPET_BLUE, ..cube("Blue Carpet", t::WOOL_WHITE + 5, t::WOOL_WHITE + 5, t::WOOL_WHITE + 5, true, 0.3) }, // 167
     BlockDef { drop: CARPET_GREEN, ..cube("Green Carpet", t::WOOL_WHITE + 4, t::WOOL_WHITE + 4, t::WOOL_WHITE + 4, true, 0.3) }, // 168
     BlockDef { drop: PAINTING, ..cube("Painting", t::GOLD_BLOCK, t::GOLD_BLOCK, t::AUTUMN_LEAVES, true, 0.4) }, // 169
+    BlockDef { drop: HOPPER, ..cube("Hopper", t::IRON_INGOT, t::IRON_INGOT, t::IRON_INGOT, true, 1.2) }, // 170
+    BlockDef { drop: CONVEYOR, ..cube("Conveyor Belt", t::RAILS, t::IRON_INGOT, t::PLANKS, true, 0.8) }, // 171
+    BlockDef { drop: SPRINKLER, ..cube("Sprinkler", t::BUCKET, t::IRON_INGOT, t::IRON_INGOT, true, 0.8) }, // 172
+    BlockDef { drop: HARVESTER, ..cube("Harvester", t::IRON_INGOT, t::IRON_INGOT, t::PLANKS, true, 1.0) }, // 173
 ];
 
-/// First id reserved for dynamic data-driven mod blocks (max 5: 170..174).
-pub const MOD_BLOCK_BASE: u8 = 170;
+/// First id reserved for dynamic data-driven mod blocks (max 5: 174..178).
+pub const MOD_BLOCK_BASE: u8 = 174;
 pub const MOD_BLOCK_COUNT: u8 = 5;
 
 /// True for any crop plant block (sprout/growing/ripe).

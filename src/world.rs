@@ -430,6 +430,8 @@ pub struct World {
     pub weather_forced: Option<Weather>,
     /// planted crop growth timers: position -> seconds accumulated toward the next stage
     pub crop_growth: HashMap<(i32, i32, i32), f32>,
+    /// conveyor belt facing (HORIZ_FACING index) keyed by base position
+    pub conveyors: HashMap<(i32, i32, i32), u8>,
     /// village reputation keyed by region cell (rx, rz); higher = discounts, low = refusal
     pub reputation: HashMap<(i32, i32), i32>,
     /// persisted villager trade states: (rx, rz, villager index, offer index) -> (uses, demand)
@@ -493,6 +495,7 @@ impl World {
             fire_tick_count: 0,
             weather_forced: None,
             crop_growth: HashMap::new(),
+            conveyors: HashMap::new(),
             reputation: HashMap::new(),
             trade_states: HashMap::new(),
             observers: HashMap::new(),
@@ -6948,6 +6951,15 @@ impl World {
                 self.repeaters.insert(pos, RepeaterState { facing, delay: 2, output, pending: None, timer: 0.0 });
                 self.redstone_dirty = true;
             }
+            CONVEYOR => {
+                let dv = DIRS6[dir as usize % 6];
+                let (dx, dz) = if dv.0 == 0 && dv.2 == 0 { (0, 1) } else { (dv.0, dv.2) };
+                let facing = HORIZ_FACING
+                    .iter()
+                    .position(|&(hx, hz)| hx == dx.signum() && hz == dz.signum())
+                    .unwrap_or(2) as u8;
+                self.conveyors.insert(pos, facing);
+            }
             _ => {}
         }
     }
@@ -7953,6 +7965,19 @@ impl World {
                 out.push(s);
             }
         }
+        // conveyor belt facings (tag 0xF2; omitted when no belts exist)
+        if !self.conveyors.is_empty() {
+            out.push(0xF2);
+            let mut keys: Vec<(i32, i32, i32)> = self.conveyors.keys().copied().collect();
+            keys.sort();
+            out.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+            for k in keys {
+                out.extend_from_slice(&k.0.to_le_bytes());
+                out.extend_from_slice(&k.1.to_le_bytes());
+                out.extend_from_slice(&k.2.to_le_bytes());
+                out.push(self.conveyors[&k] % 4);
+            }
+        }
         out
     }
 
@@ -8483,6 +8508,18 @@ impl World {
                 *s = r.take(1)?[0].min(crate::player::SKILL_MAX);
             }
             player.skills = skills;
+        }
+        // optional trailing conveyor section (tag 0xF2)
+        if r.pos < data.len() && data[r.pos] == 0xF2 {
+            r.pos += 1;
+            let n = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(100_000);
+            for _ in 0..n {
+                let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let facing = r.take(1)?[0] % 4;
+                world.conveyors.insert((x, y, z), facing);
+            }
         }
         if !is_mcr11 {
             // legacy saves used item ids 100..153 which now overlap the block registry
@@ -10599,6 +10636,26 @@ mod tests {
         assert_eq!(loaded.inv.accessories[1].map(|s| s.id), Some(crate::items::ITEM_RING_FORTUNE));
         assert_eq!(loaded.inv.accessories[2].map(|s| s.id), Some(crate::items::ITEM_AMULET_WARD));
         assert_eq!(loaded.inv.accessories[3].map(|s| s.id), Some(crate::items::ITEM_BELT_FEATHER));
+    }
+
+    #[test]
+    fn conveyor_facings_save_roundtrip() {
+        let mut w = World::new(9);
+        w.ensure_chunk(0, 0);
+        w.set_block(5, 90, 5, CONVEYOR);
+        w.set_component_facing(5, 90, 5, 0);
+        w.set_block(7, 90, 5, CONVEYOR);
+        w.set_component_facing(7, 90, 5, 4);
+        assert_eq!(w.conveyors.get(&(5, 90, 5)).copied(), Some(0));
+        assert_eq!(w.conveyors.get(&(7, 90, 5)).copied(), Some(2));
+        let pl = crate::player::Player::new(w.spawn);
+        let data = w.encode_save(&crate::player::PlayerSave::from_player(&pl), &[]);
+        let path = std::env::temp_dir().join(format!("mcr_conveyor_save_{}.bin", std::process::id()));
+        std::fs::write(&path, &data).unwrap();
+        let (loaded, _, _, _) = World::load_full(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.conveyors.get(&(5, 90, 5)).copied(), Some(0));
+        assert_eq!(loaded.conveyors.get(&(7, 90, 5)).copied(), Some(2));
     }
 
     #[test]
