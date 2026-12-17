@@ -22,6 +22,7 @@ use crate::stream::{self, WorkerPool};
 use crate::shaders;
 use crate::sound::{Sfx, VolumeChannel};
 use crate::villagers::{self, Villager};
+use crate::npcs::{self, NpcKind, Wanderer};
 use crate::world::{Dimension, World, CHUNK_SIZE, DAY_LENGTH, SAVE_FILE};
 
 pub const RENDER_DISTANCE: i32 = 7;
@@ -139,6 +140,8 @@ enum InvUi {
     Anvil,
     /// village quest board contracts
     Quests,
+    /// dialogue with a wandering NPC
+    Dialogue,
 }
 
 /// Clickable regions inside the open inventory / furnace UI.
@@ -164,6 +167,7 @@ enum UiSlot {
     RuneSlot(usize),
     AnvilReforge,
     SkillUp(u8),
+    NpcChoice(u8),
     SkinColor(u8, u8),
     SkinDone,
     WorldLoad(usize),
@@ -386,6 +390,14 @@ pub struct Renderer {
     caravan: Option<Caravan>,
     caravan_timer: f32,
     caravan_offers: Vec<(ItemStack, ItemStack, u8)>,
+    /// wandering NPCs (merchants / hermits) and dialogue state
+    wanderers: Vec<Wanderer>,
+    wander_spawn_timer: f32,
+    wander_event_cd: f32,
+    dialogue_npc: Option<usize>,
+    dialogue_line: String,
+    shop_title: String,
+    npc_task: Option<(ItemStack, ItemStack)>,
     /// meteor shower event state
     meteors: Vec<Meteor>,
     meteor_day: i64,
@@ -1306,6 +1318,13 @@ impl Renderer {
             caravan: None,
             caravan_timer: 90.0,
             caravan_offers: Vec::new(),
+            wanderers: Vec::new(),
+            wander_spawn_timer: 0.5,
+            wander_event_cd: 180.0,
+            dialogue_npc: None,
+            dialogue_line: String::new(),
+            shop_title: "WANDERING CARAVAN".to_string(),
+            npc_task: None,
             meteors: Vec::new(),
             meteor_day: -1,
             meteor_shower_left: 0,
@@ -1816,6 +1835,12 @@ impl Renderer {
         self.parachute_timer = 0.0;
         self.caravan = None;
         self.caravan_offers.clear();
+        self.wanderers.clear();
+        self.wander_spawn_timer = 0.5;
+        self.wander_event_cd = 180.0;
+        self.dialogue_npc = None;
+        self.dialogue_line.clear();
+        self.npc_task = None;
         self.meteors.clear();
         self.meteor_shower_left = 0;
         self.creative_scroll = 0;
@@ -3216,6 +3241,7 @@ impl Renderer {
             UiSlot::RuneSlot(k) => self.click_rune_slot(k, right),
             UiSlot::AnvilReforge => self.apply_anvil_reforge(),
             UiSlot::SkillUp(k) => self.click_skill_up(k),
+            UiSlot::NpcChoice(i) => self.click_npc_choice(i),
             UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
             _ => {}
         }
@@ -3725,6 +3751,345 @@ impl Renderer {
             }
         }
         (picked, picked_ids)
+    }
+
+    fn open_npc_dialogue(&mut self, idx: usize) {
+        if idx >= self.wanderers.len() {
+            return;
+        }
+        let (name, kind, seed) = {
+            let w = &self.wanderers[idx];
+            (w.name().to_string(), w.kind, w.seed)
+        };
+        self.dialogue_npc = Some(idx);
+        self.dialogue_line = format!("{}: {}", name, kind.greeting(seed));
+        self.open_inventory(InvUi::Dialogue);
+    }
+
+    fn find_rumor(&mut self) -> String {
+        let p = self.player.pos;
+        let (px, pz) = (p.x.floor() as i32, p.z.floor() as i32);
+        let mut best: Option<(f32, &'static str, i32, i32)> = None;
+        {
+            let mut consider = |name: &'static str, x: i32, z: i32, best: &mut Option<(f32, &'static str, i32, i32)>| {
+                let dx = (x - px) as f32;
+                let dz = (z - pz) as f32;
+                let d = (dx * dx + dz * dz).sqrt();
+                if d > 24.0 && best.map_or(true, |(bd, _, _, _)| d < bd) {
+                    *best = Some((d, name, x, z));
+                }
+            };
+            use crate::world::*;
+            for rz in -3..=3 {
+                for rx in -3..=3 {
+                    if let Some((vx, vz, _)) = self.world.village_site(rx, rz) {
+                        consider("VILLAGE", vx, vz, &mut best);
+                    }
+                }
+            }
+            let scan = |cell: i32, range: i32, cx: i32, cz: i32| -> Vec<(i32, i32)> {
+                let gx = cx.div_euclid(cell);
+                let gz = cz.div_euclid(cell);
+                let mut v = Vec::new();
+                for dz in -range..=range {
+                    for dx in -range..=range {
+                        v.push((gx + dx, gz + dz));
+                    }
+                }
+                v
+            };
+            for (gx, gz) in scan(CRYPT_CELL, 2, px, pz) {
+                if let Some((x, z, _)) = self.world.crypt_site(gx, gz) { consider("ANCIENT CRYPT", x, z, &mut best); }
+            }
+            for (gx, gz) in scan(ARENA_CELL, 2, px, pz) {
+                if let Some((x, z, _)) = self.world.arena_site(gx, gz) { consider("TRIAL ARENA", x, z, &mut best); }
+            }
+            for (gx, gz) in scan(COLOSSEUM_CELL, 2, px, pz) {
+                if let Some((x, z, _)) = self.world.colosseum_site(gx, gz) { consider("COLOSSEUM", x, z, &mut best); }
+            }
+            for (gx, gz) in scan(FORGE_CELL, 2, px, pz) {
+                if let Some((x, z, _)) = self.world.forge_site(gx, gz) { consider("OBSIDIAN FORGE", x, z, &mut best); }
+            }
+            for (gx, gz) in scan(VAULT_CELL, 2, px, pz) {
+                if let Some((x, z, _)) = self.world.crystal_vault_site(gx, gz) { consider("CRYSTAL VAULT", x, z, &mut best); }
+            }
+            for (gx, gz) in scan(DEEP_FORGE_CELL, 2, px, pz) {
+                if let Some((x, z, _)) = self.world.deep_forge_site(gx, gz) { consider("DEEP FORGE", x, z, &mut best); }
+            }
+            for (gx, gz) in scan(TRADEPOST_CELL, 2, px, pz) {
+                if let Some((x, z, _)) = self.world.tradepost_site(gx, gz) { consider("TRADING POST", x, z, &mut best); }
+            }
+            for (gx, gz) in scan(HERMIT_CELL, 2, px, pz) {
+                if let Some((x, z, _)) = self.world.hermit_site(gx, gz) { consider("HERMIT HUT", x, z, &mut best); }
+            }
+        }
+        if let Some((d, name, x, z)) = best {
+            let dir = items::compass_direction(x as f32 - p.x, z as f32 - p.z);
+            format!("Rumor: {} lies {} about {:.0}m from here.", name, dir, d)
+        } else {
+            "The roads are quiet... no landmarks nearby that I know of.".to_string()
+        }
+    }
+
+    fn click_npc_choice(&mut self, i: u8) {
+        let Some(idx) = self.dialogue_npc else { return };
+        if idx >= self.wanderers.len() {
+            self.close_inventory();
+            return;
+        }
+        match i {
+            0 => {
+                let (kind, seed, name) = {
+                    let w = &self.wanderers[idx];
+                    (w.kind, w.seed, w.name().to_string())
+                };
+                self.caravan_offers = npcs::shop_offers(kind, seed);
+                self.shop_title = format!("{} - SHOP", name);
+                self.inv_ui = InvUi::Caravan;
+                self.audio.play(Sfx::UiClick, None);
+            }
+            1 => {
+                self.dialogue_line = self.find_rumor();
+                self.audio.play(Sfx::UiClick, None);
+            }
+            2 => {
+                if let Some((need, reward)) = self.npc_task {
+                    if self.player.inv.count(need.id) >= need.count as u32 {
+                        self.player.inv.remove_item(need.id, need.count as u32);
+                        self.give_or_drop(reward);
+                        self.toast = Some((format!("TASK COMPLETE: +{}x {}", reward.count, items::item_props(reward.id).name), 2.2));
+                        self.ach("npc_errand");
+                        self.audio.play(Sfx::Craft, None);
+                        self.npc_task = None;
+                        self.dialogue_line = "My thanks, friend. Well done!".to_string();
+                    } else {
+                        self.dialogue_line = format!(
+                            "Still need {}x {} (you have {}).",
+                            need.count,
+                            items::item_props(need.id).name,
+                            self.player.inv.count(need.id)
+                        );
+                        self.audio.play(Sfx::CraftFail, None);
+                    }
+                } else {
+                    let seed = npcs::task_seed(
+                        self.world.seed,
+                        idx as i32,
+                        self.world.season_index() as i32,
+                        self.wanderers[idx].seed as i32,
+                    );
+                    let (need, reward) = npcs::pick_task(seed);
+                    self.dialogue_line = format!(
+                        "Bring me {}x {}. I will pay {}x {}.",
+                        need.count,
+                        items::item_props(need.id).name,
+                        reward.count,
+                        items::item_props(reward.id).name
+                    );
+                    self.npc_task = Some((need, reward));
+                    self.audio.play(Sfx::UiClick, None);
+                }
+            }
+            _ => self.close_inventory(),
+        }
+    }
+
+    fn build_dialogue_ui(&mut self, w: f32, h: f32, u: f32) {
+        let Some(idx) = self.dialogue_npc else { return };
+        if idx >= self.wanderers.len() {
+            self.inv_ui = InvUi::None;
+            return;
+        }
+        let name = self.wanderers[idx].name().to_string();
+        let pad = 16.0 * u;
+        let row_h = 36.0 * u;
+        let row_gap = 6.0 * u;
+        let pw = 620.0 * u;
+        let ph = pad + 34.0 * u + 62.0 * u + 4.0 * (row_h + row_gap) + pad;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(px0 + pad, py0 + 10.0 * u, &name, 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        // wrap the dialogue line into up to two lines of ~66 chars
+        let line = self.dialogue_line.clone();
+        let mut parts: Vec<String> = Vec::new();
+        let mut rest = line.as_str();
+        while !rest.is_empty() && parts.len() < 2 {
+            let take = rest.char_indices().nth(66).map(|(i, _)| i).unwrap_or(rest.len());
+            parts.push(rest[..take].to_string());
+            rest = rest[take..].trim_start();
+        }
+        for (k, part) in parts.iter().enumerate() {
+            self.hud.text(px0 + pad, py0 + 34.0 * u + k as f32 * 24.0 * u, part, 1.05 * u, rgba(0.12, 0.12, 0.14, 0.95));
+        }
+        let task_label = if let Some((need, reward)) = self.npc_task {
+            let have = self.player.inv.count(need.id);
+            if have >= need.count as u32 {
+                format!("DELIVER: {}x {}  ->  {}x {}", need.count, items::item_props(need.id).name, reward.count, items::item_props(reward.id).name)
+            } else {
+                format!("TASK: BRING {}x {} ({}/{})", need.count, items::item_props(need.id).name, have, need.count)
+            }
+        } else {
+            "ASK FOR A TASK".to_string()
+        };
+        let choices = [
+            "TRADE - BUY AND SELL".to_string(),
+            "RUMORS - ASK ABOUT LANDMARKS".to_string(),
+            task_label,
+            "LEAVE".to_string(),
+        ];
+        let mut y = py0 + pad + 34.0 * u + 66.0 * u;
+        let rw = pw - pad * 2.0;
+        let (mx, my) = self.cursor_pos;
+        for (i, label) in choices.iter().enumerate() {
+            let x = px0 + pad;
+            let hovered = mx >= x && mx <= x + rw && my >= y && my <= y + row_h;
+            self.hud.rect(x, y, rw, row_h, if hovered { rgba(0.30, 0.50, 0.24, 0.34) } else { rgba(0.0, 0.0, 0.0, 0.16) });
+            self.hud.frame(x, y, rw, row_h, 1.0 * u, if hovered { rgba(0.2, 0.4, 0.15, 0.9) } else { rgba(0.0, 0.0, 0.0, 0.3) });
+            self.hud.text(x + 10.0 * u, y + 9.0 * u, label, 1.1 * u, rgba(0.12, 0.12, 0.16, 1.0));
+            self.ui_slots.push((x, y, rw, row_h, UiSlot::NpcChoice(i as u8)));
+            y += row_h + row_gap;
+        }
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, "LMB: CHOOSE   -   E / ESC: CLOSE", 1.1 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
+    fn update_wanderers(&mut self, dt: f32) {
+        let p = self.player.pos;
+        for w in self.wanderers.iter_mut() {
+            w.phase += dt;
+            let to = p - w.pos;
+            let d = Vec3::new(to.x, 0.0, to.z).length();
+            if d < 10.0 && d > 0.01 {
+                let target = to.x.atan2(to.z);
+                let mut diff = target - w.yaw;
+                while diff > std::f32::consts::PI { diff -= std::f32::consts::TAU; }
+                while diff < -std::f32::consts::PI { diff += std::f32::consts::TAU; }
+                w.yaw += diff * (1.0 - (-5.0 * dt).exp());
+            }
+            if w.timer > 0.0 {
+                w.timer -= dt;
+            }
+        }
+        self.wanderers.retain(|w| {
+            let d = w.pos.distance(p);
+            if w.timer > 0.0 { d < 110.0 } else { d < 150.0 }
+        });
+        // persistent NPCs at trading posts and hermit huts
+        self.wander_spawn_timer -= dt;
+        if self.wander_spawn_timer <= 0.0 {
+            self.wander_spawn_timer = 0.5;
+            let (px, pz) = (p.x.floor() as i32, p.z.floor() as i32);
+            let mut want: Vec<Wanderer> = Vec::new();
+            let c = crate::world::TRADEPOST_CELL;
+            let (gx0, gx1) = ((px - 90).div_euclid(c), (px + 90).div_euclid(c));
+            let (gz0, gz1) = ((pz - 90).div_euclid(c), (pz + 90).div_euclid(c));
+            for gz in gz0..=gz1 {
+                for gx in gx0..=gx1 {
+                    if let Some((wx, wz, gy)) = self.world.tradepost_site(gx, gz) {
+                        let key = (gx, gz, 0u8);
+                        if !self.wanderers.iter().any(|w| w.site == Some(key)) && !want.iter().any(|w| w.site == Some(key)) {
+                            let seed = (wx as u32).wrapping_mul(31) ^ (wz as u32) ^ 0x5EED;
+                            want.push(Wanderer {
+                                kind: NpcKind::Merchant,
+                                pos: Vec3::new(wx as f32 + 0.5, gy as f32 + 1.02, wz as f32 + 0.5),
+                                yaw: 0.0,
+                                phase: 0.0,
+                                timer: 0.0,
+                                seed,
+                                site: Some(key),
+                            });
+                        }
+                    }
+                }
+            }
+            let c = crate::world::HERMIT_CELL;
+            let (gx0, gx1) = ((px - 90).div_euclid(c), (px + 90).div_euclid(c));
+            let (gz0, gz1) = ((pz - 90).div_euclid(c), (pz + 90).div_euclid(c));
+            for gz in gz0..=gz1 {
+                for gx in gx0..=gx1 {
+                    if let Some((wx, wz, gy)) = self.world.hermit_site(gx, gz) {
+                        let key = (gx, gz, 1u8);
+                        if !self.wanderers.iter().any(|w| w.site == Some(key)) && !want.iter().any(|w| w.site == Some(key)) {
+                            let seed = (wx as u32).wrapping_mul(17) ^ (wz as u32) ^ 0x4E47;
+                            want.push(Wanderer {
+                                kind: NpcKind::Hermit,
+                                pos: Vec3::new(wx as f32 + 0.5, gy as f32 + 1.02, wz as f32 + 0.5),
+                                yaw: 0.0,
+                                phase: 0.0,
+                                timer: 0.0,
+                                seed,
+                                site: Some(key),
+                            });
+                        }
+                    }
+                }
+            }
+            self.wanderers.extend(want);
+        }
+        // rare roaming merchant / hermit encounter
+        self.wander_event_cd -= dt;
+        if self.wander_event_cd <= 0.0 {
+            self.wander_event_cd = 20.0;
+            let over = self.world.dimension == Dimension::Overworld && !self.in_menu && !self.net_is_client();
+            let has_temp = self.wanderers.iter().any(|w| w.site.is_none());
+            if over && !has_temp {
+                let mut placed = None;
+                for _ in 0..24 {
+                    let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                    let dist = 12.0 + self.mob_rng.f32() * 10.0;
+                    let x = (p.x + ang.cos() * dist).floor() as i32;
+                    let z = (p.z + ang.sin() * dist).floor() as i32;
+                    if !self.world.is_loaded(x, z) {
+                        continue;
+                    }
+                    let col = self.world.column_info(x, z);
+                    if matches!(
+                        col.biome,
+                        crate::world::Biome::Ocean
+                            | crate::world::Biome::FrozenOcean
+                            | crate::world::Biome::Beach
+                            | crate::world::Biome::Swamp
+                            | crate::world::Biome::VolcanicWastes
+                    ) || col.height < crate::world::SEA_LEVEL + 1
+                        || col.height > crate::world::WORLD_HEIGHT as i32 - 6
+                    {
+                        continue;
+                    }
+                    let h = col.height;
+                    let surf = self.world.get_block(x, h, z);
+                    if !is_solid(surf) || is_liquid(surf) || is_plant(surf) {
+                        continue;
+                    }
+                    if self.world.get_block(x, h + 1, z) != AIR || self.world.get_block(x, h + 2, z) != AIR {
+                        continue;
+                    }
+                    placed = Some((x, h + 1, z));
+                    break;
+                }
+                if let Some((x, y, z)) = placed {
+                    let seed = self.mob_rng.int(1000) as u32;
+                    let kind = if self.mob_rng.f32() < 0.65 { NpcKind::Merchant } else { NpcKind::Hermit };
+                    let pos = Vec3::new(x as f32 + 0.5, y as f32 + 1.02, z as f32 + 0.5);
+                    self.wanderers.push(Wanderer {
+                        kind,
+                        pos,
+                        yaw: self.player.yaw,
+                        phase: 0.0,
+                        timer: 120.0,
+                        seed,
+                        site: None,
+                    });
+                    let dx = x as f32 - p.x;
+                    let dz = z as f32 - p.z;
+                    let dir = items::compass_direction(dx, dz);
+                    let dist = (dx * dx + dz * dz).sqrt();
+                    let label = if kind == NpcKind::Merchant { "WANDERING MERCHANT" } else { "WANDERING HERMIT" };
+                    self.toast = Some((format!("{} NEARBY: {} {:.0}m", label, dir, dist), 3.0));
+                    self.audio.play(Sfx::UiOpen, None);
+                    self.wander_event_cd = 240.0 + self.mob_rng.f32() * 200.0;
+                }
+            }
+        }
     }
 
     /// Spawn villagers for villages the player walks up to (within 80 blocks) and despawn
@@ -5226,6 +5591,7 @@ impl Renderer {
             if !death_cued && self.player.health < prev_health - 0.001 {
                 self.audio.play(Sfx::PlayerHurt, None);
             }
+            self.update_wanderers(dt);
             if self.world.dimension == Dimension::Overworld {
                 self.villager_timer -= dt;
                 if self.villager_timer <= 0.0 {
@@ -7767,6 +8133,16 @@ impl Renderer {
                 }
             }
         }
+        let mut npc_hit: Option<(usize, f32)> = None;
+        for (i, w) in self.wanderers.iter().enumerate() {
+            let min = Vec3::new(w.pos.x - 0.35, w.pos.y, w.pos.z - 0.35);
+            let max = Vec3::new(w.pos.x + 0.35, w.pos.y + 1.9, w.pos.z + 0.35);
+            if let Some(t) = ray_aabb(eye, dir, min, max) {
+                if t <= PLAYER_REACH && npc_hit.map_or(true, |(_, bd)| t < bd) {
+                    npc_hit = Some((i, t));
+                }
+            }
+        }
         // remote LAN players under the crosshair (PvP)
         let mut player_hit: Option<(usize, f32)> = None;
         for (i, p) in self.remote_players.iter().enumerate() {
@@ -7779,16 +8155,20 @@ impl Renderer {
             }
         }
         let player_dist = player_hit.map(|(_, t)| t).unwrap_or(f32::MAX);
+        let npc_dist = npc_hit.map(|(_, t)| t).unwrap_or(f32::MAX);
         let block_dist = hit.map_or(f32::MAX, |h| h.dist);
         let mob_dist = mob_hit.map(|(_, t)| t).unwrap_or(f32::MAX);
         let villager_dist = villager_hit.map(|(_, t)| t).unwrap_or(f32::MAX);
-        let mob_is_target = mob_hit.map_or(false, |(_, t)| t <= block_dist && t <= villager_dist && t <= player_dist);
-        let villager_is_target = villager_hit.map_or(false, |(_, t)| t <= block_dist && t <= mob_dist && t <= player_dist);
-        let player_is_target = player_hit.map_or(false, |(_, t)| t <= block_dist && t <= mob_dist && t <= villager_dist);
+        let mob_is_target = mob_hit.map_or(false, |(_, t)| t <= block_dist && t <= villager_dist && t <= player_dist && t <= npc_dist);
+        let villager_is_target = villager_hit.map_or(false, |(_, t)| t <= block_dist && t <= mob_dist && t <= player_dist && t <= npc_dist);
+        let player_is_target = player_hit.map_or(false, |(_, t)| t <= block_dist && t <= mob_dist && t <= villager_dist && t <= npc_dist);
+        let npc_is_target = npc_hit.map_or(false, |(_, t)| t <= block_dist && t <= mob_dist && t <= villager_dist && t <= player_dist);
         self.debug_mob = if mob_is_target {
             mob_hit.map(|(i, t)| (self.mobs[i].kind.name().to_string(), self.mobs[i].health, t))
         } else if villager_is_target {
             villager_hit.map(|(i, t)| (format!("VILLAGER {}", self.villagers[i].profession.name()), self.villagers[i].health, t))
+        } else if npc_is_target {
+            npc_hit.map(|(i, t)| (self.wanderers[i].name().to_string(), 20.0, t))
         } else {
             None
         };
@@ -8306,6 +8686,12 @@ impl Renderer {
                 }
             }
         }
+        if rclick && npc_is_target && !rclick_used {
+            if let Some((idx, _)) = npc_hit {
+                self.open_npc_dialogue(idx);
+                rclick_used = true;
+            }
+        }
         if rclick && villager_is_target && !rclick_used {
             let vi = villager_hit.unwrap().0;
             let v = &self.villagers[vi];
@@ -8334,6 +8720,7 @@ impl Renderer {
                 false
             };
             if hit_caravan {
+                self.shop_title = "WANDERING CARAVAN".to_string();
                 self.open_inventory(InvUi::Caravan);
                 self.audio.play(Sfx::UiOpen, None);
                 rclick_used = true;
@@ -8727,7 +9114,7 @@ impl Renderer {
         }
 
         // ---- breaking ----
-        if self.mouse_left && !mob_is_target && !villager_is_target && !player_is_target {
+        if self.mouse_left && !mob_is_target && !villager_is_target && !player_is_target && !npc_is_target {
             if let Some(h) = hit {
                 let hardness = def(h.id).hardness;
                 if hardness < 0.0 {
@@ -9615,6 +10002,7 @@ impl Renderer {
         append_caravans(&self.caravan, &mut self.mob_v, &mut self.mob_i);
         append_meteors(&self.meteors, &mut self.mob_v, &mut self.mob_i);
         append_remote_players(&self.remote_players, &mut self.mob_v, &mut self.mob_i);
+        append_wanderers(&self.wanderers, &mut self.mob_v, &mut self.mob_i);
         append_boats(&self.boats, &mut self.mob_v, &mut self.mob_i);
         append_spell_projectiles(&self.spell_projectiles, &mut self.mob_v, &mut self.mob_i);
         append_thrown_items(&self.thrown, &mut self.mob_v, &mut self.mob_i);
@@ -11737,7 +12125,7 @@ impl Renderer {
         let px0 = (w - pw) * 0.5;
         let py0 = (h - ph) * 0.5;
         self.mc_panel(px0, py0, pw, ph, u);
-        self.hud.text(px0 + pad, py0 + 9.0 * u, "WANDERING CARAVAN", 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        self.hud.text(px0 + pad, py0 + 9.0 * u, &self.shop_title, 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
         let mut y = py0 + pad + title_h;
         let (mx, my) = self.cursor_pos;
         let slot = 40.0 * u;
@@ -12152,6 +12540,30 @@ impl Renderer {
             }
         }
 
+        // wandering NPC name tags
+        if !self.wanderers.is_empty() {
+            let vp = self.hud_vp;
+            let eye = self.player.eye();
+            for npcw in &self.wanderers {
+                let clip = vp * glam::Vec4::new(npcw.pos.x, npcw.pos.y + 2.15, npcw.pos.z, 1.0);
+                if clip.w > 0.01 {
+                    let nx = clip.x / clip.w;
+                    let ny = clip.y / clip.w;
+                    if nx.abs() < 1.0 && ny.abs() < 1.0 {
+                        let dist = (npcw.pos - eye).length();
+                        if dist < 40.0 {
+                            let sx = (nx * 0.5 + 0.5) * w;
+                            let sy = (0.5 - ny * 0.5) * h;
+                            let label = npcw.name();
+                            let sc = 1.0 * u;
+                            let tw = Hud::text_width(label, sc) - sc;
+                            self.hud.text_shadow(sx - tw * 0.5, sy - 10.0 * u, label, sc, rgba(1.0, 0.92, 0.65, 0.92));
+                        }
+                    }
+                }
+            }
+        }
+
         // chat log (bottom-left) and input line
         if !self.chat_log.is_empty() {
             let bx = 16.0 * u;
@@ -12199,6 +12611,7 @@ impl Renderer {
                 InvUi::Caravan => self.build_caravan_ui(w, h, u),
                 InvUi::Anvil => self.build_anvil_ui(w, h, u),
                 InvUi::Quests => self.build_quests_ui(w, h, u),
+                InvUi::Dialogue => self.build_dialogue_ui(w, h, u),
                 InvUi::None => {}
             }
             // highlighted slots while dragging a stack across the inventory
@@ -12806,6 +13219,36 @@ fn ray_aabb(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
         None
     } else {
         Some(tmin)
+    }
+}
+
+fn append_wanderers(list: &[Wanderer], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    for w in list {
+        let c = w.pos + Vec3::new(0.0, (w.phase * 1.8).sin() * 0.015, 0.0);
+        let yaw = w.yaw;
+        match w.kind {
+            NpcKind::Merchant => {
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, -0.12, 0.42, 0.0), [0.22, 0.84, 0.24], yaw, atlas::t::PLAYER_PANTS);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.12, 0.42, 0.0), [0.22, 0.84, 0.24], yaw, atlas::t::PLAYER_PANTS);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, -0.12, 0.06, 0.04), [0.24, 0.14, 0.32], yaw, atlas::t::PLAYER_SHOES);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.12, 0.06, 0.04), [0.24, 0.14, 0.32], yaw, atlas::t::PLAYER_SHOES);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 1.12, 0.0), [0.52, 0.62, 0.3], yaw, atlas::t::WOOL_WHITE + 2);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, -0.37, 1.12, 0.0), [0.16, 0.6, 0.2], yaw, atlas::t::WOOL_WHITE + 2);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.37, 1.12, 0.0), [0.16, 0.6, 0.2], yaw, atlas::t::WOOL_WHITE + 2);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 1.66, 0.0), [0.46, 0.46, 0.46], yaw, atlas::t::PLAYER_FACE);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 1.93, 0.0), [0.62, 0.08, 0.62], yaw, atlas::t::WOOL_WHITE + 7);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 2.05, 0.0), [0.36, 0.2, 0.36], yaw, atlas::t::WOOL_WHITE + 3);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 1.15, -0.3), [0.42, 0.52, 0.24], yaw, atlas::t::CRAFT_TOP);
+            }
+            NpcKind::Hermit => {
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 0.62, 0.0), [0.56, 1.24, 0.42], yaw, atlas::t::WOOL_WHITE + 7);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 1.55, 0.02), [0.5, 0.5, 0.48], yaw, atlas::t::WOOL_WHITE + 7);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 1.55, 0.26), [0.34, 0.34, 0.06], yaw, atlas::t::PLAYER_FACE);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.0, 1.2, 0.02), [0.62, 0.14, 0.48], yaw, atlas::t::WOOL_WHITE + 4);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.48, 1.0, 0.18), [0.07, 0.07, 1.5], yaw, atlas::t::STICK);
+                push_dyn_box(verts, indices, yaw_offset(c, yaw, 0.48, 1.78, 0.18), [0.16, 0.16, 0.16], yaw, atlas::t::GLOW_MUSHROOM);
+            }
+        }
     }
 }
 

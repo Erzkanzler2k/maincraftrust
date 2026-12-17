@@ -113,6 +113,8 @@ pub const RUINS_CELL: i32 = 160;
 pub const COLOSSEUM_CELL: i32 = 384;
 pub const VAULT_CELL: i32 = 192;
 pub const DEEP_FORGE_CELL: i32 = 208;
+pub const TRADEPOST_CELL: i32 = 320;
+pub const HERMIT_CELL: i32 = 256;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -2962,6 +2964,26 @@ impl World {
                 }
             }
         }
+        // trading posts (11x11: padding 7)
+        let (gx0, gx1) = ((x0 - 7).div_euclid(TRADEPOST_CELL), (x1 + 7).div_euclid(TRADEPOST_CELL));
+        let (gz0, gz1) = ((z0 - 7).div_euclid(TRADEPOST_CELL), (z1 + 7).div_euclid(TRADEPOST_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.tradepost_site(gx, gz) {
+                    self.build_tradepost(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // hermit huts (7x7: padding 5)
+        let (gx0, gx1) = ((x0 - 5).div_euclid(HERMIT_CELL), (x1 + 5).div_euclid(HERMIT_CELL));
+        let (gz0, gz1) = ((z0 - 5).div_euclid(HERMIT_CELL), (z1 + 5).div_euclid(HERMIT_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.hermit_site(gx, gz) {
+                    self.build_hermit(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
         // crystal vaults underground (13x13: padding 8)
         let (gx0, gx1) = ((x0 - 8).div_euclid(VAULT_CELL), (x1 + 8).div_euclid(VAULT_CELL));
         let (gz0, gz1) = ((z0 - 8).div_euclid(VAULT_CELL), (z1 + 8).div_euclid(VAULT_CELL));
@@ -4184,6 +4206,145 @@ impl World {
             }
         }
         false
+    }
+
+    /// Trading Post site: a flat roadside post one in three cells.
+    pub fn tradepost_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(29000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * TRADEPOST_CELL + 40 + ((hv % 220) as i32);
+        let wz = gz * TRADEPOST_CELL + 40 + (((hv >> 8) % 220) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if !matches!(c.biome, Biome::Plains | Biome::Forest | Biome::Savanna | Biome::GoldenSteppe | Biome::Moor | Biome::FlowerMeadow | Biome::BirchGrove) {
+                return None;
+            }
+            if c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 14 || c.ravine > 0.2 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        if self.near_village(wx, wz, 14) || self.near_monument(wx, wz, 10) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_tradepost(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        let s = self.seed.wrapping_add(29010);
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, DIRT, true);
+            }
+            let floor = if dx.abs() <= 4 && dz.abs() <= 4 {
+                if hash3(gx, y0, gz, s) % 5 == 0 { COBBLE } else { OAK_PLANKS }
+            } else {
+                GRASS
+            };
+            self.stamp(blocks, cx, cz, gx, y0, gz, floor, true);
+            for y in 1..=6 {
+                self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true);
+            }
+        }}
+        // 4 oak posts and a striped wool awning
+        for &(px, pz) in &[(-3i32, -2i32), (3, -2), (-3, 2), (3, 2)] {
+            for y in 1..=4 {
+                self.stamp(blocks, cx, cz, wx + px, y0 + y, wz + pz, OAK_LOG, true);
+            }
+        }
+        for dz in -2..=2i32 { for dx in -3..=3i32 {
+            if dx.abs() == 3 && dz.abs() == 2 { continue; }
+            let id = if (dx + dz).rem_euclid(2) == 0 { WOOL_WHITE } else { WOOL_RED };
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 5, wz + dz, id, true);
+        }}
+        self.stamp(blocks, cx, cz, wx, y0 + 6, wz, WOOL_WHITE, true);
+        // wooden counter, barrels and a chest behind it
+        for dx in -2..=2i32 {
+            let id = if dx == 0 { TABLE } else if dx % 2 == 0 { TABLE } else { OAK_SLAB };
+            self.stamp(blocks, cx, cz, wx + dx, y0 + 1, wz + 2, id, true);
+        }
+        self.stamp(blocks, cx, cz, wx - 3, y0 + 1, wz - 2, BARREL, true);
+        self.stamp(blocks, cx, cz, wx + 3, y0 + 1, wz - 2, BARREL, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz - 3, CHEST, true);
+        for &(tx, tz) in &[(-3i32, 2i32), (3, 2)] {
+            self.stamp(blocks, cx, cz, wx + tx, y0 + 1, wz + tz - 1, TORCH, true);
+        }
+    }
+
+    /// Hermit Hut site: a tiny hut in a quiet woodland cell one in three.
+    pub fn hermit_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(30000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * HERMIT_CELL + 32 + ((hv % 160) as i32);
+        let wz = gz * HERMIT_CELL + 32 + (((hv >> 8) % 160) as i32);
+        let c = self.column_info(wx, wz);
+        if !matches!(c.biome, Biome::Forest | Biome::Taiga | Biome::Swamp | Biome::DarkForest | Biome::AutumnForest | Biome::BirchGrove) {
+            return None;
+        }
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -3..=3i32 { for dx in -3..=3i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if !matches!(c.biome, Biome::Forest | Biome::Taiga | Biome::Swamp | Biome::DarkForest | Biome::AutumnForest | Biome::BirchGrove) {
+                return None;
+            }
+            if c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 14 || c.ravine > 0.2 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 4 { return None; }
+        if self.near_village(wx, wz, 12) || self.near_monument(wx, wz, 10) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_hermit(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        let s = self.seed.wrapping_add(30010);
+        for dz in -3..=3i32 { for dx in -3..=3i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, DIRT, true);
+            }
+            self.stamp(blocks, cx, cz, gx, y0, gz, PODZOL, true);
+            for y in 1..=5 {
+                self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true);
+            }
+        }}
+        // 5x5 hut with log corners, plank walls and a leaf-and-plank roof
+        for dz in -2..=2i32 { for dx in -2..=2i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let edge = dx.abs() == 2 || dz.abs() == 2;
+            let corner = dx.abs() == 2 && dz.abs() == 2;
+            let door = dx == 0 && dz == 2;
+            let window = edge && !corner && !door && ((dx == 0 && dz.abs() == 2) || (dz == 0 && dx.abs() == 2));
+            for h in 1..=3 {
+                let id = if !edge {
+                    AIR
+                } else if corner {
+                    OAK_LOG
+                } else if door && h <= 2 {
+                    AIR
+                } else if window && h == 2 {
+                    GLASS
+                } else if hash3(gx, y0 + h, gz, s) % 5 == 0 {
+                    MOSSY_COBBLE
+                } else {
+                    OAK_PLANKS
+                };
+                self.stamp(blocks, cx, cz, gx, y0 + h, gz, id, true);
+            }
+            let roof = if dx.abs() <= 1 && dz.abs() <= 1 { MOSSY_COBBLE } else if (dx + dz).rem_euclid(2) == 0 { OAK_PLANKS } else { OAK_LEAVES };
+            self.stamp(blocks, cx, cz, gx, y0 + 4, gz, roof, true);
+        }}
+        // herb garden, chest and a furnace corner
+        self.stamp(blocks, cx, cz, wx - 1, y0 + 1, wz - 1, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 1, y0 + 1, wz - 1, FURNACE, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz - 2, TORCH, true);
+        for &(dx, dz) in &[(3i32, -1i32), (3, 1), (2, 2), (3, 2), (-3, 0)] {
+            let g = self.column_info(wx + dx, wz + dz).height;
+            let id = match (dx + dz).rem_euclid(3) { 0 => GLOW_MUSHROOM, 1 => CAVE_MUSHROOM, _ => CAVE_MOSS };
+            self.stamp(blocks, cx, cz, wx + dx, g + 1, wz + dz, id, false);
+        }
     }
 
     /// Crystal Vault site: an underground chamber in a buried cell one in three.
@@ -11085,6 +11246,82 @@ mod tests {
         assert!(g.get(&DRY_GRASS).copied().unwrap_or(0) > 50, "golden steppe needs dry grass, got {:?}", g.get(&DRY_GRASS));
         assert!(g.get(&DANDELION).copied().unwrap_or(0) > 10, "golden steppe needs dandelions");
         assert!(g.get(&SAVANNA_GRASS).copied().unwrap_or(0) > 20 || g.get(&GRASS).copied().unwrap_or(0) > 200);
+    }
+
+    #[test]
+    fn trading_posts_and_hermit_huts_generate() {
+        let mut post = None;
+        'ps: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13, 7, 21, 88, 314] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.tradepost_site(gx, gz) {
+                        assert_eq!(Some(site), w.tradepost_site(gx, gz), "tradepost site deterministic");
+                        post = Some((seed, site));
+                        break 'ps;
+                    }
+                }
+            }
+        }
+        let (seed, (wx, wz, y0)) = post.expect("no tradepost site found");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((wx >> 4) + dx, (wz >> 4) + dz);
+            }
+        }
+        let (mut logs, mut tables, mut barrels, mut chests, mut wool) = (0, 0, 0, 0, 0);
+        for z in (wz - 4)..=(wz + 4) {
+            for x in (wx - 4)..=(wx + 4) {
+                for y in (y0 + 1)..=(y0 + 6) {
+                    match w.get_block(x, y, z) {
+                        OAK_LOG => logs += 1,
+                        TABLE | OAK_SLAB => tables += 1,
+                        BARREL => barrels += 1,
+                        CHEST => chests += 1,
+                        WOOL_WHITE | WOOL_RED => wool += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(logs >= 12 && tables >= 3 && barrels == 2 && chests == 1 && wool > 20, "tradepost: logs {logs} tables {tables} barrels {barrels} chests {chests} wool {wool}");
+
+        let mut hut = None;
+        'hs: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13, 7, 21, 88, 314] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.hermit_site(gx, gz) {
+                        assert_eq!(Some(site), w.hermit_site(gx, gz), "hermit site deterministic");
+                        hut = Some((seed, site));
+                        break 'hs;
+                    }
+                }
+            }
+        }
+        let (seed, (hx, hz, hy)) = hut.expect("no hermit site found");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((hx >> 4) + dx, (hz >> 4) + dz);
+            }
+        }
+        let (mut logs, mut planks, mut chests, mut furnaces) = (0, 0, 0, 0);
+        for z in (hz - 3)..=(hz + 3) {
+            for x in (hx - 3)..=(hx + 3) {
+                for y in (hy + 1)..=(hy + 4) {
+                    match w.get_block(x, y, z) {
+                        OAK_LOG => logs += 1,
+                        OAK_PLANKS => planks += 1,
+                        CHEST => chests += 1,
+                        FURNACE => furnaces += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(logs >= 8 && planks >= 8 && chests == 1 && furnaces == 1, "hermit hut: logs {logs} planks {planks} chests {chests} furnaces {furnaces}");
     }
 
     #[test]

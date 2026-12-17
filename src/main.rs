@@ -8,6 +8,7 @@ mod magic;
 mod mesh;
 mod mobs;
 mod net;
+mod npcs;
 mod mods;
 mod packfs;
 mod noise;

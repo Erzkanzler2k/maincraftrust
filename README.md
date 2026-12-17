@@ -1043,6 +1043,34 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Структуры и NPC
+
+- **Trading Post** (равнины, леса, саванна, Golden Steppe, мур, луга, берёзовые рощи):
+  крытая площадка 11×11 с четырьмя дубовыми столбами, полосатым шерстяным навесом,
+  деревянной стойкой (столы/плиты), двумя бочками, сундуком и факелами. Внутри стоит
+  **NPC-торговец** (один из: Bram the Trader, Mira the Peddler, Otto the Packman).
+- **Hermit Hut** (леса, тайга, болото, тёмный/осенний лес, берёзовые рощи): хижина 5×5
+  из брёвен и досок с мшистой крышей, стеклянными окнами, сундуком, печью и грядкой
+  светящихся грибов/мха. Рядом живёт **Отшельник** (Old Sage, Hedge Witch, Forest Hermit).
+- **Диалоги NPC** (ПКМ по NPC, скруглённая панель с именем и репликой):
+  - **TRADE** — магазин на базе окна каравана: торговец продаёт Blank Runestone, Storm
+    Rune, Backpack, Healing Salve, Golden Bread; отшельник — зелья регенерации/ночного
+    зрения, Fishing Net, Pearl, Fertilizer (у каждого лимит запаса);
+  - **RUMORS** — NPC называет ближайшую интересную структуру (деревня, Ancient Crypt,
+    Trial Arena, Colosseum, Obsidian Forge, Crystal Vault, Deep Forge, Trading Post,
+    Hermit Hut) с направлением и расстоянием: `Rumor: ... lies NE about 240m`;
+  - **ASK FOR A TASK** — случайное поручение «принеси N× предмет → получи награду»
+    (8 пшеницы → 2 золота, 4 рыбы → алмаз, 10 угля → 3 железа, 8 нити → жемчужина,
+    6 клубники → 2 золота, 6 костей → 3 аметистовых осколка); после сбора — **DELIVER**
+    (предметы списываются, награда выдаётся, достижение **Errand Runner**);
+  - **LEAVE** — закрыть диалог.
+- **Случайные встречи**: раз в ~4–7 минут неподалёку (12–22 блока) на суше появляется
+  блуждающий торговец или отшельник (держится ~2 минуты), с тостом-направлением
+  `WANDERING MERCHANT NEARBY: NE 15m`; у него те же диалог/магазин/поручения.
+- NPC имеют собственные модели (торговец в оранжевом с тёмной шляпой и рюкзаком, отшельник
+  в тёмном балахоне с посохом и светящимся грибом), имена над головой и поворачиваются
+  к игроку. Достижений теперь 45.
+
 ## Пещеры и подземелья 2
 
 - **Crystal Vault** (подземный склеп-сокровищница 13×13 на глубине y≈10–29): стены и
@@ -1864,8 +1892,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs)
 ```
 
 ## Чего пока нет
