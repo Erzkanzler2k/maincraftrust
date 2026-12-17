@@ -4,6 +4,7 @@ mod epochs;
 mod block;
 mod hud;
 mod items;
+mod magic;
 mod mesh;
 mod mobs;
 mod net;

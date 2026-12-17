@@ -210,6 +210,15 @@ struct Boat {
     phase: f32,
 }
 
+/// A spell projectile in flight (fireball or ice lance).
+struct SpellProjectile {
+    pos: Vec3,
+    vel: Vec3,
+    spell: crate::magic::Spell,
+    life: f32,
+    trail: f32,
+}
+
 /// A wandering trader caravan: a wagon pulled by a pack animal with two traders.
 struct Caravan {
     pos: Vec3,
@@ -334,6 +343,8 @@ pub struct Renderer {
     boats: Vec<Boat>,
     riding_boat: Option<usize>,
     riding_horse: Option<usize>,
+    spell_projectiles: Vec<SpellProjectile>,
+    spell_cooldown: f32,
     raid_day: i64,
     raid_wave: u32,
     raid_timer: f32,
@@ -1215,6 +1226,8 @@ impl Renderer {
             boats: Vec::new(),
             riding_boat: None,
             riding_horse: None,
+            spell_projectiles: Vec::new(),
+            spell_cooldown: 0.0,
             raid_day: -1,
             raid_wave: 0,
             raid_timer: 0.0,
@@ -1700,6 +1713,8 @@ impl Renderer {
         self.boats.clear();
         self.riding_boat = None;
         self.riding_horse = None;
+        self.spell_projectiles.clear();
+        self.spell_cooldown = 0.0;
         self.caravan = None;
         self.caravan_offers.clear();
         self.meteors.clear();
@@ -4312,6 +4327,8 @@ impl Renderer {
                 self.toast = Some(("YOU DIED - ITEMS DROPPED".into(), 3.0));
             }
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
+            self.spell_cooldown = (self.spell_cooldown - dt).max(0.0);
+            self.player.mana = (self.player.mana + dt * 8.0).min(crate::magic::MANA_MAX);
             if !self.in_achievements
                 && self.riding_cart.is_none()
                 && self.riding_boat.is_none()
@@ -4853,6 +4870,7 @@ impl Renderer {
             }
             self.update_particles(dt);
             self.update_fishing(dt);
+            self.update_spell_projectiles(dt);
             self.spawn_ambient_particles(dt);
             self.save_timer += dt;
             if self.save_timer > 20.0 {
@@ -5382,6 +5400,233 @@ impl Renderer {
         }
     }
 
+    fn cast_spell(&mut self, spell: crate::magic::Spell) {
+        use crate::magic::Spell;
+        if self.spell_cooldown > 0.0 && self.player.mode != GameMode::Creative {
+            return;
+        }
+        let cost = crate::magic::mana_cost(spell);
+        if self.player.mode != GameMode::Creative {
+            if self.player.mana < cost {
+                self.toast = Some(("NOT ENOUGH MANA".into(), 1.4));
+                self.audio.play(Sfx::CraftFail, None);
+                self.spell_cooldown = 0.25;
+                return;
+            }
+            self.player.mana -= cost;
+        }
+        self.spell_cooldown = crate::magic::cooldown(spell);
+        let dir = self.player.forward();
+        let eye = self.player.eye();
+        match spell {
+            Spell::Fireball => {
+                self.spell_projectiles.push(SpellProjectile {
+                    pos: eye + dir * 0.8,
+                    vel: dir * 18.0,
+                    spell,
+                    life: 4.0,
+                    trail: 0.0,
+                });
+                self.audio.play(Sfx::FireCrackle, Some(eye));
+            }
+            Spell::IceLance => {
+                self.spell_projectiles.push(SpellProjectile {
+                    pos: eye + dir * 0.8,
+                    vel: dir * 30.0,
+                    spell,
+                    life: 2.5,
+                    trail: 0.0,
+                });
+                self.audio.play(Sfx::Splash, Some(eye));
+            }
+            Spell::Heal => {
+                self.player.health = (self.player.health + 8.0).min(self.player.max_health);
+                for m in self.mobs.iter_mut() {
+                    if m.tamed && m.health > 0.0 && m.pos.distance(self.player.pos) < 10.0 {
+                        m.health = (m.health + 6.0).min(m.kind.max_health());
+                    }
+                }
+                self.spawn_particles_at(self.player.pos + Vec3::new(0.0, 1.0, 0.0), atlas::t::CAVE_MOSS, 22);
+                self.audio.play(Sfx::Craft, None);
+                self.toast = Some(("HEALED".into(), 1.2));
+            }
+            Spell::Blink => {
+                let mut dest: Option<Vec3> = None;
+                for step in 1..=24 {
+                    let t = step as f32 * 0.5;
+                    let p = eye + dir * t;
+                    let bx = p.x.floor() as i32;
+                    let bz = p.z.floor() as i32;
+                    if !self.world.is_loaded(bx, bz) {
+                        break;
+                    }
+                    let fy = (p.y - 1.62).floor() as i32;
+                    let b1 = self.world.get_block(bx, fy, bz);
+                    let b2 = self.world.get_block(bx, fy + 1, bz);
+                    if is_solid(b1) || is_solid(b2) || is_liquid(b1) || is_liquid(b2) {
+                        break;
+                    }
+                    let ground = self.world.get_block(bx, fy - 1, bz);
+                    let cand = Vec3::new(bx as f32 + 0.5, fy as f32, bz as f32 + 0.5);
+                    if is_solid(ground) || dest.is_none() {
+                        dest = Some(cand);
+                    }
+                }
+                if let Some(d) = dest {
+                    let old = self.player.pos;
+                    self.player.pos = d;
+                    self.player.vel = Vec3::ZERO;
+                    self.player.fall_distance = 0.0;
+                    self.spawn_particles_at(old + Vec3::new(0.0, 1.0, 0.0), atlas::t::END_PORTAL, 16);
+                    self.spawn_particles_at(d + Vec3::new(0.0, 1.0, 0.0), atlas::t::END_PORTAL, 16);
+                    self.audio.play(Sfx::UiOpen, None);
+                } else {
+                    self.toast = Some(("NO ROOM TO BLINK".into(), 1.2));
+                    self.audio.play(Sfx::CraftFail, None);
+                }
+            }
+        }
+        self.ach("spell");
+    }
+
+    fn spell_explode(&mut self, center: Vec3, radius: f32, dmg: f32, fire: bool) {
+        for m in self.mobs.iter_mut() {
+            if m.health <= 0.0 || m.tamed {
+                continue;
+            }
+            let c = m.pos + Vec3::new(0.0, m.kind.height() * 0.5, 0.0);
+            let d = c.distance(center);
+            if d < radius {
+                let k = 1.0 - d / radius;
+                m.health -= dmg * (0.55 + 0.45 * k);
+                m.hurt_timer = 0.35;
+                let away = (c - center).normalize_or_zero();
+                m.vel += away * (4.0 + 5.0 * k) + Vec3::new(0.0, 3.0 * k, 0.0);
+                if fire && m.health > 0.0 {
+                    m.burning = m.burning.max(3.0);
+                }
+            }
+        }
+        let tile = if fire { atlas::t::LAVA } else { atlas::t::ICE };
+        self.spawn_particles_at(center, tile, 26);
+        // bright tinted burst
+        let col = if fire { [1.0, 0.45, 0.15, 1.0] } else { [0.65, 0.9, 1.0, 1.0] };
+        for _ in 0..24 {
+            let a = self.mob_rng.f32() * std::f32::consts::TAU;
+            let el = (self.mob_rng.f32() - 0.5) * std::f32::consts::PI;
+            let speed = 2.0 + self.mob_rng.f32() * 4.0;
+            let life = 0.55 + self.mob_rng.f32() * 0.5;
+            self.particles.push(Particle {
+                pos: center,
+                vel: Vec3::new(a.cos() * el.cos() * speed, el.sin() * speed, a.sin() * el.cos() * speed),
+                life,
+                max_life: life,
+                color: col,
+                gravity: 4.0,
+            });
+        }
+        self.audio.play(Sfx::Explosion, Some(center));
+    }
+
+    fn spell_frost(&mut self, center: Vec3) {
+        self.spell_explode(center, 2.4, 7.5, false);
+        // freeze nearby water into ice
+        let (cx, cy, cz) = (center.x.floor() as i32, center.y.floor() as i32, center.z.floor() as i32);
+        for dy in -1..=1i32 {
+            for dz in -2..=2i32 {
+                for dx in -2..=2i32 {
+                    if dx * dx + dy * dy + dz * dz > 5 {
+                        continue;
+                    }
+                    let (x, y, z) = (cx + dx, cy + dy, cz + dz);
+                    if self.world.get_block(x, y, z) == WATER {
+                        self.world.set_block(x, y, z, ICE);
+                        self.net_block_changed(x, y, z, ICE);
+                    }
+                }
+            }
+        }
+    }
+
+    fn update_spell_projectiles(&mut self, dt: f32) {
+        use crate::magic::Spell;
+        let mut i = 0;
+        while i < self.spell_projectiles.len() {
+            let (pos, vel, spell, mut life, mut trail) = {
+                let p = &self.spell_projectiles[i];
+                (p.pos, p.vel, p.spell, p.life, p.trail)
+            };
+            let steps = ((vel.length() * dt) / 0.3).ceil().max(1.0) as usize;
+            let step_dt = dt / steps as f32;
+            let mut p = pos;
+            let mut hit: Option<Vec3> = None;
+            'step: for _ in 0..steps {
+                let np = p + vel * step_dt;
+                let bx = np.x.floor() as i32;
+                let by = np.y.floor() as i32;
+                let bz = np.z.floor() as i32;
+                if is_solid(self.world.get_block(bx, by, bz)) {
+                    hit = Some(p);
+                    break 'step;
+                }
+                p = np;
+                for m in self.mobs.iter() {
+                    if m.health <= 0.0 || m.tamed {
+                        continue;
+                    }
+                    let c = m.pos + Vec3::new(0.0, m.kind.height() * 0.5, 0.0);
+                    if p.distance(c) < 0.7 + m.kind.half_width() {
+                        hit = Some(p);
+                        break 'step;
+                    }
+                }
+            }
+            if let Some(h) = hit {
+                match spell {
+                    Spell::Fireball => self.spell_explode(h, 3.4, 9.0, true),
+                    Spell::IceLance => self.spell_frost(h),
+                    _ => {}
+                }
+                self.spell_projectiles.remove(i);
+                continue;
+            }
+            life -= dt;
+            if life <= 0.0 {
+                if spell == Spell::Fireball {
+                    self.spell_explode(p, 2.6, 6.0, true);
+                }
+                self.spell_projectiles.remove(i);
+                continue;
+            }
+            trail -= dt;
+            if trail <= 0.0 {
+                trail = 0.025;
+                let (col, grav) = match spell {
+                    Spell::Fireball => ([1.0, 0.52, 0.18, 1.0], -0.5),
+                    _ => ([0.68, 0.9, 1.0, 1.0], -0.2),
+                };
+                let j = 0.8 + self.mob_rng.f32() * 0.4;
+                self.particles.push(Particle {
+                    pos: p + Vec3::new(
+                        (self.mob_rng.f32() - 0.5) * 0.25,
+                        (self.mob_rng.f32() - 0.5) * 0.25,
+                        (self.mob_rng.f32() - 0.5) * 0.25,
+                    ),
+                    vel: Vec3::new((self.mob_rng.f32() - 0.5) * 1.2, 0.4, (self.mob_rng.f32() - 0.5) * 1.2),
+                    life: 0.35,
+                    max_life: 0.35,
+                    color: [col[0] * j, col[1] * j, col[2] * j, 1.0],
+                    gravity: grav,
+                });
+            }
+            let pr = &mut self.spell_projectiles[i];
+            pr.pos = p;
+            pr.life = life;
+            pr.trail = trail;
+            i += 1;
+        }
+    }
+
     fn update_fishing(&mut self, dt: f32) {
         let Some(mut f) = self.fishing.take() else { return };
         let eye = self.player.eye();
@@ -5707,6 +5952,29 @@ impl Renderer {
             }
             self.bow_charging = false;
             self.bow_charge = 0.0;
+        }
+        // staff spells and spellbook mana restore
+        if rclick && !rclick_used {
+            if let Some(st) = held {
+                if let Some(spell) = crate::magic::staff_spell(st.id) {
+                    self.cast_spell(spell);
+                    rclick_used = true;
+                } else if st.id == items::ITEM_SPELLBOOK {
+                    if self.player.mana < crate::magic::MANA_MAX - 0.5 {
+                        self.player.mana = (self.player.mana + 70.0).min(crate::magic::MANA_MAX);
+                        if !creative {
+                            self.consume_held(1);
+                        }
+                        self.toast = Some(("MANA RESTORED".into(), 1.5));
+                        self.audio.play(Sfx::Eat, None);
+                        self.spawn_particles_at(self.player.eye() - Vec3::new(0.0, 0.5, 0.0), atlas::t::AMETHYST_BLOCK, 12);
+                    } else {
+                        self.toast = Some(("MANA FULL".into(), 1.2));
+                        self.audio.play(Sfx::CraftFail, None);
+                    }
+                    rclick_used = true;
+                }
+            }
         }
         // minecart: place/ride on rails
         if rclick && !rclick_used {
@@ -7021,6 +7289,7 @@ impl Renderer {
         append_meteors(&self.meteors, &mut self.mob_v, &mut self.mob_i);
         append_remote_players(&self.remote_players, &mut self.mob_v, &mut self.mob_i);
         append_boats(&self.boats, &mut self.mob_v, &mut self.mob_i);
+        append_spell_projectiles(&self.spell_projectiles, &mut self.mob_v, &mut self.mob_i);
         let mob_v_n = self.mob_v.len().min(MOB_V_CAP);
         let mob_i_n = self.mob_i.len().min(MOB_I_CAP);
         if mob_i_n > 0 {
@@ -8339,6 +8608,8 @@ impl Renderer {
         self.boats.clear();
         self.riding_boat = None;
         self.riding_horse = None;
+        self.spell_projectiles.clear();
+        self.spell_cooldown = 0.0;
         self.caravan = None;
         self.caravan_offers.clear();
         self.meteors.clear();
@@ -9201,6 +9472,20 @@ impl Renderer {
             }
         }
 
+        // mana bar (survival)
+        if survival {
+            let mw = 180.0 * u;
+            let mh = 5.0 * u;
+            let mx = (w - mw) * 0.5;
+            let my = y0 - 14.0 * u;
+            let frac = (self.player.mana / crate::magic::MANA_MAX).clamp(0.0, 1.0);
+            self.hud.rect(mx - 1.5 * u, my - 1.5 * u, mw + 3.0 * u, mh + 3.0 * u, rgba(0.0, 0.0, 0.0, 0.55));
+            self.hud.rect(mx, my, mw, mh, rgba(0.10, 0.12, 0.22, 0.9));
+            self.hud.rect(mx, my, mw * frac, mh, rgba(0.32, 0.58, 1.0, 0.96));
+            let label = format!("MANA {:.0}", self.player.mana);
+            self.hud.text(mx + mw + 8.0 * u, my - 4.0 * u, &label, 0.85 * u, rgba(0.72, 0.86, 1.0, 0.92));
+        }
+
         // remote player name tags (projected from world space)
         if !self.remote_players.is_empty() {
             let vp = self.hud_vp;
@@ -9615,6 +9900,24 @@ fn append_meteors(meteors: &[Meteor], verts: &mut Vec<Vertex>, indices: &mut Vec
         let s = 0.42 + 0.06 * ((i as f32) + m.pos.x).sin().abs();
         push_dyn_box(verts, indices, m.pos, [s, s, s], 0.7, atlas::t::LAVA);
         push_dyn_box(verts, indices, m.pos, [s * 0.55, s * 0.55, s * 0.55], 0.3, atlas::t::GOLD_BLOCK);
+    }
+}
+
+fn append_spell_projectiles(projs: &[SpellProjectile], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    for p in projs {
+        match p.spell {
+            crate::magic::Spell::Fireball => {
+                let s = 0.28 + 0.05 * ((p.life * 18.0).sin());
+                push_dyn_box(verts, indices, p.pos, [s, s, s], p.life * 3.0, atlas::t::LAVA);
+                push_dyn_box(verts, indices, p.pos, [s * 0.55, s * 0.55, s * 0.55], 0.0, atlas::t::GOLD_BLOCK);
+            }
+            crate::magic::Spell::IceLance => {
+                let yaw = p.vel.x.atan2(p.vel.z);
+                push_dyn_box(verts, indices, p.pos, [0.16, 0.16, 0.72], yaw, atlas::t::ICE);
+                push_dyn_box(verts, indices, p.pos, [0.09, 0.09, 0.5], yaw, atlas::t::SEA_LANTERN);
+            }
+            _ => {}
+        }
     }
 }
 

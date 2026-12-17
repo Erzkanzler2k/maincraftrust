@@ -57,6 +57,8 @@ pub struct Player {
     pub head_in_water: bool,
     pub health: f32,
     pub max_health: f32,
+    /// spellcasting mana (0..MANA_MAX), regenerates over time
+    pub mana: f32,
     pub mode: GameMode,
     /// slots 0..9 are the hotbar, 9..36 the backpack
     pub inv: Inventory,
@@ -89,6 +91,7 @@ impl Player {
             head_in_water: false,
             health: 20.0,
             max_health: 20.0,
+            mana: 100.0,
             mode: GameMode::Survival,
             inv: Inventory::new(),
             backpack: [None; 9],
@@ -222,6 +225,7 @@ impl Player {
         self.pos = self.spawn;
         self.vel = Vec3::ZERO;
         self.health = self.max_health;
+        self.mana = 100.0;
         self.flying = false;
         self.fall_distance = 0.0;
         self.damage_flash = 0.0;

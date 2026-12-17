@@ -281,14 +281,14 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 
 ## Достижения
 
-- **30 достижений** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
+- **31 достижение** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
   первое бревно, верстак, камень, печь, первый инструмент, медный инструмент, железный слиток,
   алмаз, обсидиановый инструмент, убийство враждебного моба, вход в Незер, вход в Энд,
   победа над драконом, торговля с жителем, варка зелья, выпитое зелье, еда, поджог TNT,
   аметист, открытие рюкзака, торговля с караваном, добыча метеоритного осколка,
   победа над Crystal Warden и над Frost Titan, зачарование предмета на наковальне,
   выполнение контракта на доске заданий, поимка рыбы удочкой, приручение питомца,
-  вход в Aether и победа над Sky Warden.
+  вход в Aether, победа над Sky Warden, первое заклинание посохом.
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
@@ -329,6 +329,27 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   целевые слоты подсвечиваются зелёной рамкой во время протягивания. Обычный клик и
   Shift+клик работают как раньше (действие применяется на отпускании кнопки, если не было
   протягивания).
+
+## Магия и посохи
+
+- **Мана**: 0–100, восстанавливается ~8 ед/с; тонкая синяя полоса `MANA` под сердцами
+  (в выживании). Заклинания тратят ману; в креативе — бесплатно и без кулдауна.
+- **Mana Crystal** — рецепт: 1 аметистовый осколок + 1 кварц. Материал для посохов.
+- **Spellbook** — рецепт: книжная полка + Mana Crystal; ПКМ восстанавливает +70 маны
+  (расходуется, стак до 16).
+- **Посохи** (ПКМ — каст вперёд по взгляду):
+  - **Fire Staff** (рубин + Mana Crystal + палка) — **Fireball**: огненный шар 18 б/с,
+    взрыв радиусом 3.4 (до 9 урона с отбрасыванием, поджигает мобов на 3 с), стоимость 25,
+    кулдаун 0.9 с; след из огненных частиц, при попадании — `Explosion`.
+  - **Ice Staff** (сапфир + Mana Crystal + палка) — **Ice Lance**: ледяное копьё 30 б/с,
+    урон до 7.5 в радиусе 2.4, отбрасывание и **заморозка воды в лёд** вокруг попадания;
+    стоимость 20, кулдаун 0.65 с.
+  - **Healing Staff** (золотая рыба + Mana Crystal + палка) — **Healing Light**:
+    +8 HP игроку и +6 HP приручённым питомцам в радиусе 10; стоимость 35, кулдаун 2.2 с.
+  - **Teleport Staff** (алмаз + Mana Crystal + палка) — **Blink**: мгновенный прыжок до
+    12 блоков вперёд в безопасное место (воздух + твёрдая опора); стоимость 18, кулдаун 1.1 с.
+- Снаряды рисуются светящимися боксами (шар/копьё) с шлейфом частиц. Достижение
+  «Apprentice» (всего 31). Новые заклинания не бьют приручённых питомцев.
 
 ## Новое измерение Aether
 
@@ -1370,8 +1391,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs)
 ```
 
 ## Чего пока нет

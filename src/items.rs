@@ -122,6 +122,12 @@ pub const ITEM_SKY_HEART: u16 = 353;
 pub const ITEM_AETHER_BLADE: u16 = 354;
 pub const ITEM_SKY_IDOL: u16 = 355;
 pub const AETHER_BLADE_DUR: u16 = 1000;
+pub const ITEM_FIRE_STAFF: u16 = 356;
+pub const ITEM_ICE_STAFF: u16 = 357;
+pub const ITEM_HEAL_STAFF: u16 = 358;
+pub const ITEM_TELEPORT_STAFF: u16 = 359;
+pub const ITEM_MANA_CRYSTAL: u16 = 360;
+pub const ITEM_SPELLBOOK: u16 = 361;
 
 // ---- enchantments ----
 pub const ENCH_SHARPNESS: u8 = 0;
@@ -585,6 +591,12 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_SKY_HEART => ItemProps { name: "SKY HEART", tile: t::SEA_LANTERN, max_stack: 64, tool: None, food: None },
         ITEM_AETHER_BLADE => ItemProps { name: "AETHER BLADE", tile: t::OBSIDIAN_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
         ITEM_SKY_IDOL => ItemProps { name: "SKY IDOL", tile: t::GOLD_BLOCK, max_stack: 1, tool: None, food: None },
+        ITEM_FIRE_STAFF => ItemProps { name: "FIRE STAFF", tile: t::LAVA, max_stack: 1, tool: None, food: None },
+        ITEM_ICE_STAFF => ItemProps { name: "ICE STAFF", tile: t::ICE, max_stack: 1, tool: None, food: None },
+        ITEM_HEAL_STAFF => ItemProps { name: "HEALING STAFF", tile: t::CAVE_MOSS, max_stack: 1, tool: None, food: None },
+        ITEM_TELEPORT_STAFF => ItemProps { name: "TELEPORT STAFF", tile: t::END_PORTAL, max_stack: 1, tool: None, food: None },
+        ITEM_MANA_CRYSTAL => ItemProps { name: "MANA CRYSTAL", tile: t::AMETHYST_BLOCK, max_stack: 64, tool: None, food: None },
+        ITEM_SPELLBOOK => ItemProps { name: "SPELLBOOK", tile: t::BOOKSHELF, max_stack: 16, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -1418,6 +1430,36 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(ITEM_METEOR_BLADE, 1),
             pattern: &["SS", "ST"],
             key: key(vec![('S', Item(ITEM_METEOR_SHARD)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
+            pattern: &["AQ"],
+            key: key(vec![('A', Item(ITEM_AMETHYST_SHARD)), ('Q', Item(ITEM_QUARTZ))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FIRE_STAFF, 1),
+            pattern: &["R", "M", "S"],
+            key: key(vec![('R', Item(ITEM_RUBY)), ('M', Item(ITEM_MANA_CRYSTAL)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_ICE_STAFF, 1),
+            pattern: &["P", "M", "S"],
+            key: key(vec![('P', Item(ITEM_SAPPHIRE)), ('M', Item(ITEM_MANA_CRYSTAL)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_HEAL_STAFF, 1),
+            pattern: &["G", "M", "S"],
+            key: key(vec![('G', Item(ITEM_GOLDEN_FISH)), ('M', Item(ITEM_MANA_CRYSTAL)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_TELEPORT_STAFF, 1),
+            pattern: &["D", "M", "S"],
+            key: key(vec![('D', Item(ITEM_DIAMOND)), ('M', Item(ITEM_MANA_CRYSTAL)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_SPELLBOOK, 1),
+            pattern: &["B", "M"],
+            key: key(vec![('B', Item(BOOKSHELF as u16)), ('M', Item(ITEM_MANA_CRYSTAL))]),
         });
         v.push(Recipe {
             result: ItemStack::new(ITEM_AETHER_CRYSTAL, 1),
