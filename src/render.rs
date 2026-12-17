@@ -2852,6 +2852,12 @@ impl Renderer {
         if self.world.ruins_contains(pos.0, pos.2) {
             return items::ruins_chest_loot(seed, pos.0, pos.1, pos.2);
         }
+        if self.world.vault_contains(pos.0, pos.2) {
+            return items::crystal_vault_loot(seed, pos.0, pos.1, pos.2);
+        }
+        if self.world.deep_forge_contains(pos.0, pos.2) {
+            return items::deep_forge_loot(seed, pos.0, pos.1, pos.2);
+        }
         let biome = self.world.column_info(pos.0, pos.2).biome;
         match biome {
             Ocean | Beach | Glacier | CrystalFields if pos.1 >= 48 => items::treasure_chest_loot(seed, pos.0, pos.1, pos.2),
@@ -2869,6 +2875,9 @@ impl Renderer {
         if let InvUi::Chest(pos) = ui {
             self.last_chest_pos = None;
             self.last_chest_net.clear();
+            if self.world.vault_contains(pos.0, pos.2) || self.world.deep_forge_contains(pos.0, pos.2) {
+                self.ach("delver");
+            }
             if self.net_is_client() {
                 // ask the host for the authoritative chest contents; keep an empty placeholder
                 self.chest_sync_ready = false;

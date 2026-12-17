@@ -111,6 +111,8 @@ pub const FORGE_CELL: i32 = 256;
 pub const CAMP_CELL: i32 = 224;
 pub const RUINS_CELL: i32 = 160;
 pub const COLOSSEUM_CELL: i32 = 384;
+pub const VAULT_CELL: i32 = 192;
+pub const DEEP_FORGE_CELL: i32 = 208;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -2960,6 +2962,26 @@ impl World {
                 }
             }
         }
+        // crystal vaults underground (13x13: padding 8)
+        let (gx0, gx1) = ((x0 - 8).div_euclid(VAULT_CELL), (x1 + 8).div_euclid(VAULT_CELL));
+        let (gz0, gz1) = ((z0 - 8).div_euclid(VAULT_CELL), (z1 + 8).div_euclid(VAULT_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, wy)) = self.crystal_vault_site(gx, gz) {
+                    self.build_crystal_vault(blocks, cx, cz, wx, wz, wy);
+                }
+            }
+        }
+        // deep forges underground (9x9: padding 6)
+        let (gx0, gx1) = ((x0 - 6).div_euclid(DEEP_FORGE_CELL), (x1 + 6).div_euclid(DEEP_FORGE_CELL));
+        let (gz0, gz1) = ((z0 - 6).div_euclid(DEEP_FORGE_CELL), (z1 + 6).div_euclid(DEEP_FORGE_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, wy)) = self.deep_forge_site(gx, gz) {
+                    self.build_deep_forge(blocks, cx, cz, wx, wz, wy);
+                }
+            }
+        }
         // colosseums with trial altars (15x15: padding 9)
         let (gx0, gx1) = ((x0 - 9).div_euclid(COLOSSEUM_CELL), (x1 + 9).div_euclid(COLOSSEUM_CELL));
         let (gz0, gz1) = ((z0 - 9).div_euclid(COLOSSEUM_CELL), (z1 + 9).div_euclid(COLOSSEUM_CELL));
@@ -4156,6 +4178,147 @@ impl World {
             for dx in -1..=1 {
                 if let Some((sx, sz, _)) = self.camp_site(gx + dx, gz + dz) {
                     if (wx - sx).abs() <= 5 && (wz - sz).abs() <= 5 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Crystal Vault site: an underground chamber in a buried cell one in three.
+    pub fn crystal_vault_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(27000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * VAULT_CELL + 24 + ((hv % 140) as i32);
+        let wz = gz * VAULT_CELL + 24 + (((hv >> 8) % 140) as i32);
+        let wy = 10 + ((hv >> 16) % 20) as i32;
+        for &(dx, dz) in &[(0i32, 0i32), (-7, 0), (7, 0), (0, -7), (0, 7), (-6, -6), (6, 6)] {
+            let c = self.column_info(wx + dx, wz + dz);
+            if matches!(c.biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach) || c.height < wy + 16 || c.height > WORLD_HEIGHT as i32 - 10 {
+                return None;
+            }
+        }
+        Some((wx, wz, wy))
+    }
+
+    fn build_crystal_vault(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, wy: i32) {
+        let s = self.seed.wrapping_add(27010);
+        for dz in -6..=6i32 { for dx in -6..=6i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let edge = dx.abs() == 6 || dz.abs() == 6;
+            let h = hash3(gx, wy, gz, s) % 100;
+            let floor = if (dx + dz).rem_euclid(4) == 0 { AMETHYST_BLOCK } else if h < 20 { GEODE_SHELL } else { STONE_BRICKS };
+            self.stamp(blocks, cx, cz, gx, wy - 1, gz, floor, true);
+            for y in wy..=(wy + 5) {
+                let id = if edge || y == wy + 5 {
+                    let hv = hash3(gx, y, gz, s) % 100;
+                    if hv < 18 {
+                        AMETHYST_BLOCK
+                    } else {
+                        GEODE_SHELL
+                    }
+                } else {
+                    AIR
+                };
+                self.stamp(blocks, cx, cz, gx, y, gz, id, true);
+            }
+        }}
+        for &(px, pz) in &[(-3i32, -3i32), (3, -3), (-3, 3), (3, 3)] {
+            for y in 0..=4 {
+                let id = if y % 2 == 0 { AMETHYST_BLOCK } else { GEODE_SHELL };
+                self.stamp(blocks, cx, cz, wx + px, wy + y, wz + pz, id, true);
+            }
+        }
+        self.stamp(blocks, cx, cz, wx, wy, wz, GOLD_BLOCK, true);
+        self.stamp(blocks, cx, cz, wx, wy + 1, wz, AMETHYST_BLOCK, true);
+        self.stamp(blocks, cx, cz, wx - 2, wy, wz - 3, CHEST, true);
+        self.stamp(blocks, cx, cz, wx + 2, wy, wz + 3, CHEST, true);
+        for &(lx, lz) in &[(-4i32, 4i32), (4, -4)] {
+            self.stamp(blocks, cx, cz, wx + lx, wy, wz + lz, SEA_LANTERN, true);
+        }
+    }
+
+    /// Deep Forge site: a buried smithy one in three cells.
+    pub fn deep_forge_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(28000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * DEEP_FORGE_CELL + 24 + ((hv % 144) as i32);
+        let wz = gz * DEEP_FORGE_CELL + 24 + (((hv >> 8) % 144) as i32);
+        let wy = 8 + ((hv >> 16) % 16) as i32;
+        for &(dx, dz) in &[(0i32, 0i32), (-5, -5), (5, 5), (-5, 5), (5, -5)] {
+            let c = self.column_info(wx + dx, wz + dz);
+            if matches!(c.biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach) || c.height < wy + 14 || c.height > WORLD_HEIGHT as i32 - 8 {
+                return None;
+            }
+        }
+        Some((wx, wz, wy))
+    }
+
+    fn build_deep_forge(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, wy: i32) {
+        let s = self.seed.wrapping_add(28010);
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let edge = dx.abs() == 4 || dz.abs() == 4;
+            let basin = (-3..=-2).contains(&dx) && (-3..=-2).contains(&dz);
+            let floor = if basin {
+                LAVA
+            } else if hash3(gx, wy - 1, gz, s) % 5 == 0 {
+                COBBLE
+            } else {
+                STONE_BRICKS
+            };
+            self.stamp(blocks, cx, cz, gx, wy - 1, gz, floor, true);
+            for y in wy..=(wy + 4) {
+                let id = if edge || y == wy + 4 {
+                    if edge && y < wy + 4 && hash3(gx, y, gz, s) % 4 == 0 {
+                        OBSIDIAN
+                    } else {
+                        STONE_BRICKS
+                    }
+                } else {
+                    AIR
+                };
+                self.stamp(blocks, cx, cz, gx, y, gz, id, true);
+            }
+        }}
+        for &(px, pz) in &[(-4i32, -4i32), (4, -4), (-4, 4), (4, 4)] {
+            for y in 1..=3 {
+                self.stamp(blocks, cx, cz, wx + px, wy + y, wz + pz, OBSIDIAN, true);
+            }
+        }
+        self.stamp(blocks, cx, cz, wx + 2, wy, wz - 1, ANVIL, true);
+        self.stamp(blocks, cx, cz, wx + 3, wy, wz - 2, FURNACE, true);
+        self.stamp(blocks, cx, cz, wx + 3, wy, wz + 2, FURNACE, true);
+        self.stamp(blocks, cx, cz, wx - 2, wy, wz + 3, CHEST, true);
+        self.stamp(blocks, cx, cz, wx, wy + 1, wz + 2, TORCH, true);
+        self.stamp(blocks, cx, cz, wx - 3, wy + 1, wz - 3, TORCH, true);
+    }
+
+    /// True when (wx, wz) lies inside a Crystal Vault footprint.
+    pub fn vault_contains(&self, wx: i32, wz: i32) -> bool {
+        let gx = wx.div_euclid(VAULT_CELL);
+        let gz = wz.div_euclid(VAULT_CELL);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some((sx, sz, _)) = self.crystal_vault_site(gx + dx, gz + dz) {
+                    if (wx - sx).abs() <= 8 && (wz - sz).abs() <= 8 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// True when (wx, wz) lies inside a Deep Forge footprint.
+    pub fn deep_forge_contains(&self, wx: i32, wz: i32) -> bool {
+        let gx = wx.div_euclid(DEEP_FORGE_CELL);
+        let gz = wz.div_euclid(DEEP_FORGE_CELL);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some((sx, sz, _)) = self.deep_forge_site(gx + dx, gz + dz) {
+                    if (wx - sx).abs() <= 6 && (wz - sz).abs() <= 6 {
                         return true;
                     }
                 }
@@ -10922,6 +11085,82 @@ mod tests {
         assert!(g.get(&DRY_GRASS).copied().unwrap_or(0) > 50, "golden steppe needs dry grass, got {:?}", g.get(&DRY_GRASS));
         assert!(g.get(&DANDELION).copied().unwrap_or(0) > 10, "golden steppe needs dandelions");
         assert!(g.get(&SAVANNA_GRASS).copied().unwrap_or(0) > 20 || g.get(&GRASS).copied().unwrap_or(0) > 200);
+    }
+
+    #[test]
+    fn crystal_vault_and_deep_forge_generate_with_chests() {
+        let mut vault = None;
+        'vs: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13, 7, 21, 88, 314] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.crystal_vault_site(gx, gz) {
+                        assert_eq!(Some(site), w.crystal_vault_site(gx, gz), "vault site deterministic");
+                        vault = Some((seed, site));
+                        break 'vs;
+                    }
+                }
+            }
+        }
+        let (seed, (wx, wz, wy)) = vault.expect("no crystal vault site found");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((wx >> 4) + dx, (wz >> 4) + dz);
+            }
+        }
+        let (mut amethyst, mut geode, mut chests) = (0, 0, 0);
+        for z in (wz - 6)..=(wz + 6) {
+            for x in (wx - 6)..=(wx + 6) {
+                for y in (wy - 1)..=(wy + 5) {
+                    match w.get_block(x, y, z) {
+                        AMETHYST_BLOCK => amethyst += 1,
+                        GEODE_SHELL => geode += 1,
+                        CHEST => chests += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(amethyst >= 8 && geode >= 20 && chests == 2, "vault: amethyst {amethyst} geode {geode} chests {chests}");
+        assert!(w.vault_contains(wx, wz));
+
+        let mut forge = None;
+        'fs: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13, 7, 21, 88, 314] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.deep_forge_site(gx, gz) {
+                        assert_eq!(Some(site), w.deep_forge_site(gx, gz), "forge site deterministic");
+                        forge = Some((seed, site));
+                        break 'fs;
+                    }
+                }
+            }
+        }
+        let (seed, (fx, fz, fy)) = forge.expect("no deep forge site found");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((fx >> 4) + dx, (fz >> 4) + dz);
+            }
+        }
+        let (mut bricks, mut lava, mut chests, mut anvils) = (0, 0, 0, 0);
+        for z in (fz - 4)..=(fz + 4) {
+            for x in (fx - 4)..=(fx + 4) {
+                for y in (fy - 1)..=(fy + 4) {
+                    match w.get_block(x, y, z) {
+                        STONE_BRICKS => bricks += 1,
+                        LAVA => lava += 1,
+                        CHEST => chests += 1,
+                        ANVIL => anvils += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(bricks >= 30 && lava >= 4 && chests == 1 && anvils == 1, "deep forge: bricks {bricks} lava {lava} chests {chests} anvils {anvils}");
+        assert!(w.deep_forge_contains(fx, fz));
     }
 
     #[test]

@@ -1019,6 +1019,24 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Пещеры и подземелья 2
+
+- **Crystal Vault** (подземный склеп-сокровищница 13×13 на глубине y≈10–29): стены и
+  потолок из оболочки жеоды с аметистовыми друзами, пол в шахматном узоре из каменного
+  кирпича/жеоды/аметиста, 4 кристальные колонны, золотой пьедестал с аметистом и два
+  сундука. Лут: 4–8 аметистовых осколков, 2–4 кристальных осколка, золото, с шансом
+  алмазы, Storm Rune и Blank Runestone (×2).
+- **Deep Forge** (подземная кузница 9×9 на глубине y≈8–23): каменный кирпич с
+  обсидиановыми колоннами, лавовая купель 2×2, наковальня, две печи, сундук и факелы.
+  Лут: железо, стальные и золотые слитки, уголь, обсидиан, с шансом Igniter, Fire Rune
+  и алмаз.
+- Сундуки подземелий определяются по координатам (`vault_contains`/`deep_forge_contains`),
+  лут сохраняется/синхронизируется в LAN; за открытие сундука в любом из них — достижение
+  **Deep Delver** (всего 44).
+- **Cave Brute** (новый враждебный моб, id 27): 60 HP, каменный голем с аметистовым ядром
+  и шипом на голове; обыск глубоких пещер (y ≤ 34, шанс ~16% при спавне враждебных) —
+  медленный, но бьёт на 5.5 урона с отбросом 7; дроп: железо и аметистовые осколки, 12 XP.
+
 ## Бой и экипировка
 
 - **Dragon Armor (tier 5)** из **Dragon Scale** (Эндер-дракон теперь роняет 4–6 чешуек
@@ -1822,8 +1840,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2)
 ```
 
 ## Чего пока нет

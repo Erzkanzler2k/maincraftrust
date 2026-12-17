@@ -38,6 +38,7 @@ pub enum MobKind {
     Lich,
     ArenaChampion,
     Parrot,
+    CaveBrute,
 }
 
 impl MobKind {
@@ -70,6 +71,7 @@ impl MobKind {
             MobKind::Lich => 24,
             MobKind::ArenaChampion => 25,
             MobKind::Parrot => 26,
+            MobKind::CaveBrute => 27,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -101,6 +103,7 @@ impl MobKind {
             24 => Some(MobKind::Lich),
             25 => Some(MobKind::ArenaChampion),
             26 => Some(MobKind::Parrot),
+            27 => Some(MobKind::CaveBrute),
             _ => None,
         }
     }
@@ -124,6 +127,7 @@ impl MobKind {
                 | MobKind::SkyWarden
                 | MobKind::Lich
                 | MobKind::ArenaChampion
+                | MobKind::CaveBrute
         )
     }
     pub fn max_health(self) -> f32 {
@@ -155,6 +159,7 @@ impl MobKind {
             MobKind::Lich => 260.0,
             MobKind::ArenaChampion => 240.0,
             MobKind::Parrot => 6.0,
+            MobKind::CaveBrute => 60.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -186,6 +191,7 @@ impl MobKind {
             MobKind::Lich => 0.42,
             MobKind::ArenaChampion => 0.45,
             MobKind::Parrot => 0.22,
+            MobKind::CaveBrute => 0.5,
         }
     }
     pub fn height(self) -> f32 {
@@ -217,6 +223,7 @@ impl MobKind {
             MobKind::Lich => 2.4,
             MobKind::ArenaChampion => 2.2,
             MobKind::Parrot => 0.62,
+            MobKind::CaveBrute => 2.25,
         }
     }
     pub fn speed(self) -> f32 {
@@ -248,6 +255,7 @@ impl MobKind {
             MobKind::Lich => 2.3,
             MobKind::ArenaChampion => 3.3,
             MobKind::Parrot => 2.8,
+            MobKind::CaveBrute => 2.1,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -279,6 +287,7 @@ impl MobKind {
             MobKind::Lich => t::WOOL_WHITE + 7,
             MobKind::ArenaChampion => t::GOLD_BLOCK,
             MobKind::Parrot => t::WOOL_WHITE + 1,
+            MobKind::CaveBrute => t::GOLEM_SKIN,
         }
     }
     pub fn name(self) -> &'static str {
@@ -310,6 +319,7 @@ impl MobKind {
             MobKind::Lich => "Ancient Lich",
             MobKind::ArenaChampion => "Arena Champion",
             MobKind::Parrot => "Parrot",
+            MobKind::CaveBrute => "Cave Brute",
         }
     }
 }
@@ -554,6 +564,16 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
             bx(0.0, 1.82, 0.02, 0.5, 0.5, 0.5, t::IRON_INGOT, Some(t::GOLEM_FACE), 0, 0.0),
             bx(0.0, 2.16, 0.02, 0.14, 0.3, 0.3, t::WOOL_WHITE + 1, None, 0, 0.0),
             bx(0.42, 1.25, 0.5, 0.1, 0.18, 1.0, t::IRON_INGOT, None, 0, 0.0),
+        ],
+        MobKind::CaveBrute => vec![
+            bx(-0.28, 0.55, 0.0, 0.36, 1.1, 0.4, t::GOLEM_SKIN, None, 1, 1.1),
+            bx(0.28, 0.55, 0.0, 0.36, 1.1, 0.4, t::GOLEM_SKIN, None, 2, 1.1),
+            bx(0.0, 1.55, 0.0, 0.95, 0.95, 0.6, t::GOLEM_SKIN, None, 0, 0.0),
+            bx(0.0, 1.6, 0.32, 0.28, 0.28, 0.1, t::AMETHYST_BLOCK, None, 0, 0.0),
+            bx(-0.68, 1.5, 0.12, 0.3, 1.15, 0.34, t::GOLEM_SKIN, None, 0, 0.0),
+            bx(0.68, 1.5, 0.12, 0.3, 1.15, 0.34, t::GOLEM_SKIN, None, 0, 0.0),
+            bx(0.0, 2.12, 0.04, 0.55, 0.55, 0.5, t::GOLEM_SKIN, Some(t::GOLEM_FACE), 0, 0.0),
+            bx(0.0, 2.5, 0.04, 0.2, 0.3, 0.2, t::AMETHYST_BLOCK, None, 0, 0.0),
         ],
         MobKind::Parrot => vec![
             bx(0.0, 0.34, 0.0, 0.3, 0.32, 0.44, t::WOOL_WHITE + 1, None, 0, 0.0),
@@ -1346,6 +1366,7 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                             MobKind::Raider => 1.8,
                             MobKind::Scorpion => 1.5,
                             MobKind::CrystalCrawler => 1.8,
+                            MobKind::CaveBrute => 2.1,
                             _ => 1.5,
                         };
                         if horiz_dist < reach && to_player.y.abs() < 2.4 && m.attack_cooldown <= 0.0 {
@@ -1355,6 +1376,7 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                                 MobKind::Raider => 0.9,
                                 MobKind::Scorpion => 0.65,
                                 MobKind::CrystalCrawler => 0.9,
+                                MobKind::CaveBrute => 1.15,
                                 _ => 1.0,
                             };
                             player.damage(match m.kind {
@@ -1362,18 +1384,21 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                                 MobKind::Raider => 3.0,
                                 MobKind::Scorpion => 2.5,
                                 MobKind::CrystalCrawler => 3.5,
+                                MobKind::CaveBrute => 5.5,
                                 _ => 2.0,
                             });
                             let kb = match m.kind {
                                 MobKind::AncientGolem => 9.0,
                                 MobKind::Scorpion => 3.5,
                                 MobKind::CrystalCrawler => 5.0,
+                                MobKind::CaveBrute => 7.0,
                                 _ => 4.5,
                             };
                             let up = match m.kind {
                                 MobKind::AncientGolem => 5.5,
                                 MobKind::Scorpion => 2.6,
                                 MobKind::CrystalCrawler => 3.2,
+                                MobKind::CaveBrute => 4.0,
                                 _ => 3.2,
                             };
                             player.vel += dir * kb + Vec3::new(0.0, up, 0.0);
@@ -1896,11 +1921,15 @@ pub fn try_spawn_cave(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng:
                 if hostile >= 8 {
                     continue;
                 }
-                match rng.int(10) {
-                    0..=3 => MobKind::Zombie,
-                    4..=6 => MobKind::Skeleton,
-                    7..=8 => MobKind::Spider,
-                    _ => MobKind::Creeper,
+                if y <= 34 && rng.f32() < 0.16 {
+                    MobKind::CaveBrute
+                } else {
+                    match rng.int(10) {
+                        0..=3 => MobKind::Zombie,
+                        4..=6 => MobKind::Skeleton,
+                        7..=8 => MobKind::Spider,
+                        _ => MobKind::Creeper,
+                    }
                 }
             };
             let mut m = Mob::new(kind, Vec3::new(x as f32 + 0.5, y as f32 + 0.05, z as f32 + 0.5));

@@ -1219,6 +1219,7 @@ pub fn mob_xp(kind: MobKind) -> f32 {
         MobKind::Scorpion => 8.0,
         MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Piglin | MobKind::WitherSkeleton => 6.0,
         MobKind::IronGolem => 20.0,
+        MobKind::CaveBrute => 12.0,
         MobKind::Enderman => 14.0,
         MobKind::Pig | MobKind::Sheep | MobKind::Cow | MobKind::Wolf | MobKind::Horse | MobKind::Cat | MobKind::Parrot | MobKind::Bat => 1.5,
     }
@@ -1261,6 +1262,10 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::SkyWarden => vec![ItemStack::new(ITEM_SKY_HEART, 2 + rng.int(2) as u8)],
         MobKind::Lich => vec![ItemStack::new(ITEM_LICH_CROWN, 1), ItemStack::new(ITEM_ANCIENT_SIGIL, 1 + rng.int(2) as u8)],
         MobKind::ArenaChampion => vec![ItemStack::new(ITEM_ARENA_CREST, 1 + rng.int(2) as u8)],
+        MobKind::CaveBrute => vec![
+            ItemStack::new(ITEM_IRON_INGOT, 1 + rng.int(2) as u8),
+            ItemStack::new(ITEM_AMETHYST_SHARD, 1 + rng.int(2) as u8),
+        ],
         MobKind::Creeper => vec![ItemStack::new(ITEM_GUNPOWDER, 1 + rng.int(2) as u8)],
         MobKind::Bat | MobKind::Wolf | MobKind::Horse | MobKind::Cat | MobKind::Parrot => vec![],
     };
@@ -2863,6 +2868,71 @@ pub fn winter_gift_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
     chest
 }
 
+/// Crystal Vault chest: amethyst, diamonds, rune stones and crystal loot.
+pub fn crystal_vault_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, count: u8) {
+        let stack = ItemStack::new(id, count.max(1));
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0x7A017)) as u64) | 1);
+    let mut chest = ChestState::default();
+    let shards = 4 + rng.int(5) as u8;
+    put(&mut rng, &mut chest, ITEM_AMETHYST_SHARD, shards);
+    let crystal = 2 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_CRYSTAL_SHARD, crystal);
+    let gold = 2 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_GOLD_INGOT, gold);
+    if rng.int(2) == 0 {
+        let n = 1 + rng.int(2) as u8;
+        put(&mut rng, &mut chest, ITEM_DIAMOND, n);
+    }
+    if rng.int(3) == 0 { put(&mut rng, &mut chest, ITEM_RUNE_STORM, 1); }
+    if rng.int(3) == 0 { put(&mut rng, &mut chest, ITEM_BLANK_RUNE, 2); }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count); }
+    chest
+}
+
+/// Deep Forge chest: smithing metals, coal and fire tools.
+pub fn deep_forge_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, count: u8) {
+        let stack = ItemStack::new(id, count.max(1));
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0xD337)) as u64) | 1);
+    let mut chest = ChestState::default();
+    let iron = 3 + rng.int(4) as u8;
+    put(&mut rng, &mut chest, ITEM_IRON_INGOT, iron);
+    let steel = 1 + rng.int(2) as u8;
+    put(&mut rng, &mut chest, ITEM_STEEL_INGOT, steel);
+    let gold = 2 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_GOLD_INGOT, gold);
+    let coal = 5 + rng.int(5) as u8;
+    put(&mut rng, &mut chest, ITEM_COAL, coal);
+    let obs = 2 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, OBSIDIAN as u16, obs);
+    if rng.int(2) == 0 { put(&mut rng, &mut chest, ITEM_IGNITER, 1); }
+    if rng.int(4) == 0 { put(&mut rng, &mut chest, ITEM_RUNE_FIRE, 1); }
+    if rng.int(4) == 0 { put(&mut rng, &mut chest, ITEM_DIAMOND, 1); }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count); }
+    chest
+}
+
 /// Loot for any generated chest that has no stored state yet: underground chests (dungeons,
 /// mineshafts) use the deeper table, surface ones (villages) the village table.
 pub fn generated_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
@@ -2937,6 +3007,26 @@ mod tests {
             let r = recipes().iter().find(|r| r.result.id == c).unwrap();
             assert_eq!(r.result.count, 3);
         }
+    }
+
+    #[test]
+    fn cave_structure_loot_and_cave_brute() {
+        let v = crystal_vault_loot(3, 10, 20, 10);
+        let slots: Vec<_> = v.slots.iter().flatten().collect();
+        assert!(slots.iter().any(|s| s.id == ITEM_AMETHYST_SHARD));
+        assert!(slots.iter().any(|s| s.id == ITEM_GOLD_INGOT));
+        let f = deep_forge_loot(3, 10, 20, 10);
+        let slots: Vec<_> = f.slots.iter().flatten().collect();
+        assert!(slots.iter().any(|s| s.id == ITEM_IRON_INGOT));
+        assert!(slots.iter().any(|s| s.id == ITEM_COAL));
+        assert!(slots.iter().any(|s| s.id == OBSIDIAN as u16));
+        let mut rng = Rng::new(6);
+        let loot = mob_loot(MobKind::CaveBrute, &mut rng);
+        assert!(loot.iter().any(|s| s.id == ITEM_IRON_INGOT));
+        assert!(loot.iter().any(|s| s.id == ITEM_AMETHYST_SHARD));
+        assert!(mob_xp(MobKind::CaveBrute) >= 10.0);
+        assert_eq!(MobKind::from_index(27), Some(MobKind::CaveBrute));
+        assert!(MobKind::CaveBrute.hostile());
     }
 
     #[test]
