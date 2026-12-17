@@ -857,6 +857,18 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
             synth::lowpass(&mut v, 2200.0, SR);
             (v, dur)
         }
+        MobKind::SkyWarden => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (170.0, 120.0, 1.0, 0.4),
+                "hurt" => (210.0, 150.0, 0.42, 0.16),
+                _ => (180.0, 80.0, 1.15, 0.44),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Sine, 0.06, decay, 0.7, 4.5, 0.03);
+            let chime = sweep(f0 * 3.5, f0 * 5.2, dur * 0.6, Wave::Sine, 0.02, decay * 1.3, 0.3, 6.0, 0.02);
+            for (i, c) in chime.iter().enumerate() { if i < v.len() { v[i] += c; } }
+            synth::lowpass(&mut v, 2000.0, SR);
+            (v, dur)
+        }
         MobKind::Cat => {
             let (f0, f1, dur, decay) = match text {
                 "ambient" => (620.0, 480.0, 0.42, 0.18),

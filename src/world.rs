@@ -260,6 +260,7 @@ pub enum Dimension {
     Overworld,
     Nether,
     End,
+    Aether,
 }
 
 impl Dimension {
@@ -268,12 +269,14 @@ impl Dimension {
             Dimension::Overworld => 0,
             Dimension::Nether => 1,
             Dimension::End => 2,
+            Dimension::Aether => 3,
         }
     }
     pub fn from_index(v: u8) -> Dimension {
         match v {
             1 => Dimension::Nether,
             2 => Dimension::End,
+            3 => Dimension::Aether,
             _ => Dimension::Overworld,
         }
     }
@@ -960,6 +963,9 @@ impl World {
         }
         if self.dimension == Dimension::End {
             return self.generate_end_chunk(cx, cz, edits);
+        }
+        if self.dimension == Dimension::Aether {
+            return self.generate_aether_chunk(cx, cz, edits);
         }
         let mut chunk = Chunk::new();
         let blocks = &mut chunk.blocks;
@@ -1894,6 +1900,170 @@ impl World {
             }
         }
         None
+    }
+
+    /// Height of the floating sky island at (x, z) in the Aether, or None over the void.
+    pub fn aether_height(&self, x: i32, z: i32) -> Option<i32> {
+        let s = self.seed;
+        let fx = x as f32;
+        let fz = z as f32;
+        let d = (fx * fx + fz * fz).sqrt();
+        // guaranteed central spawn island around the return portal
+        if d < 34.0 {
+            let edge = 1.0 - (d / 34.0).powi(2);
+            let top = 78.0 + edge * 6.0 + perlin2(fx * 0.08, fz * 0.08, s.wrapping_add(9104)) * 1.2;
+            return Some((top.round() as i32).clamp(60, 108));
+        }
+        let warp = perlin2(fx * 0.018, fz * 0.018, s.wrapping_add(9101)) * 18.0;
+        let cont = fbm2((fx + warp) * 0.0052, (fz + warp) * 0.0052, 2, s.wrapping_add(9100));
+        let detail = fbm2(fx * 0.021, fz * 0.021, 3, s.wrapping_add(9102));
+        let val = cont + detail * 0.28;
+        if val < 0.16 {
+            return None;
+        }
+        let top = 70.0 + (val - 0.16) * 44.0 + perlin2(fx * 0.06, fz * 0.06, s.wrapping_add(9103)) * 2.5;
+        Some((top.round() as i32).clamp(46, 112))
+    }
+
+    fn generate_aether_chunk(&self, cx: i32, cz: i32, edits: Option<&HashMap<u16, u8>>) -> Chunk {
+        let mut chunk = Chunk::new();
+        let blocks = &mut chunk.blocks;
+        let s = self.seed;
+        let x0 = cx * CHUNK_SIZE as i32;
+        let z0 = cz * CHUNK_SIZE as i32;
+        let mut tops = [[None::<i32>; CHUNK_SIZE]; CHUNK_SIZE];
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let wx = x0 + lx as i32;
+                let wz = z0 + lz as i32;
+                let Some(top) = self.aether_height(wx, wz) else { continue };
+                tops[lz][lx] = Some(top);
+                let thick = 4 + ((hash2(wx >> 2, wz >> 2, s.wrapping_add(9110)) % 4) as i32);
+                let bottom = (top - thick - if top > 84 { 3 } else { 0 }).max(24);
+                for y in bottom..=top {
+                    let i = chunk_idx(lx, y as usize, lz);
+                    let id = if y == top {
+                        AETHER_GRASS
+                    } else if y >= bottom + 1 && hash3(wx, y, wz, s.wrapping_add(9111)) % 210 == 0 {
+                        AETHER_ORE
+                    } else {
+                        AETHER_STONE
+                    };
+                    blocks[i] = id;
+                }
+                // hanging crystals / glowstone under some island edges
+                if hash3(wx, bottom, wz, s.wrapping_add(9112)) % 160 == 0 && bottom > 27 {
+                    let yy = bottom - 1;
+                    blocks[chunk_idx(lx, yy as usize, lz)] = if hash3(wx, yy, wz, s.wrapping_add(9113)) % 2 == 0 {
+                        AMETHYST_BLOCK
+                    } else {
+                        GLOWSTONE
+                    };
+                    if hash3(wx, yy, wz, s.wrapping_add(9114)) % 3 == 0 && yy > 27 {
+                        blocks[chunk_idx(lx, (yy - 1) as usize, lz)] = AMETHYST_BLOCK;
+                    }
+                }
+            }
+        }
+        // return portal on the central island (0, top+1, 0)
+        if x0 <= 0 && x0 + CHUNK_SIZE as i32 > 0 && z0 <= 0 && z0 + CHUNK_SIZE as i32 > 0 {
+            if let Some(top) = self.aether_height(0, 0) {
+                for dz in -1..=1i32 {
+                    for dx in -1..=1i32 {
+                        let id = if dx == 0 && dz == 0 { AETHER_PORTAL } else { AETHER_STONE };
+                        self.stamp(blocks, cx, cz, dx, top + 1, dz, id, true);
+                        self.stamp(blocks, cx, cz, dx, top + 2, dz, AIR, true);
+                    }
+                }
+                for &(dx, dz) in &[(-2i32, -2i32), (2, -2), (-2, 2), (2, 2)] {
+                    for y in 1..=2 {
+                        self.stamp(blocks, cx, cz, dx, top + y, dz, OAK_FENCE, true);
+                    }
+                    self.stamp(blocks, cx, cz, dx, top + 3, dz, GLOWSTONE, true);
+                }
+            }
+        }
+        // sky trees (cherry logs / leaves) on a 7-block grid
+        let gx0 = (x0 - 3).div_euclid(7) - 1;
+        let gx1 = (x0 + CHUNK_SIZE as i32 + 3).div_euclid(7);
+        let gz0 = (z0 - 3).div_euclid(7) - 1;
+        let gz1 = (z0 + CHUNK_SIZE as i32 + 3).div_euclid(7);
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                let hv = hash2(gx, gz, s.wrapping_add(9120));
+                if (hv % 3) == 0 && frand(hv >> 8) > 0.45 {
+                    continue;
+                }
+                let wx = gx * 7 + (hv % 4) as i32 + 1;
+                let wz = gz * 7 + ((hv >> 4) % 4) as i32 + 1;
+                let Some(top) = self.aether_height(wx, wz) else { continue };
+                if self.aether_height(wx + 2, wz).is_none() || self.aether_height(wx - 2, wz).is_none() {
+                    continue;
+                }
+                let th = 4 + ((hv >> 10) % 3) as i32;
+                for y in 1..=th {
+                    self.stamp(blocks, cx, cz, wx, top + y, wz, CHERRY_LOG, true);
+                }
+                let t = top + th;
+                for (dy, rad) in [(-1i32, 2i32), (0, 3), (1, 2)] {
+                    for dz in -rad..=rad {
+                        for dx in -rad..=rad {
+                            let d2 = dx * dx + dz * dz;
+                            if rad == 3 && d2 > 6 {
+                                continue;
+                            }
+                            if rad == 2 && d2 > 5 {
+                                continue;
+                            }
+                            self.stamp(blocks, cx, cz, wx + dx, t + dy, wz + dz, CHERRY_LEAVES, false);
+                        }
+                    }
+                }
+            }
+        }
+        // small crystal clusters, flowers and glow mushrooms on the grass
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let Some(top) = tops[lz][lx] else { continue };
+                if top + 4 >= WORLD_HEIGHT as i32 {
+                    continue;
+                }
+                if blocks[chunk_idx(lx, top as usize, lz)] != AETHER_GRASS {
+                    continue;
+                }
+                if blocks[chunk_idx(lx, (top + 1) as usize, lz)] != AIR {
+                    continue;
+                }
+                let wx = x0 + lx as i32;
+                let wz = z0 + lz as i32;
+                let hv = hash2(wx, wz, s.wrapping_add(9130));
+                let r = frand(hv);
+                if r < 0.012 {
+                    let hh = 1 + (hv >> 8) % 3;
+                    for ly in 1..=hh as i32 {
+                        if top + 1 + ly < WORLD_HEIGHT as i32 {
+                            blocks[chunk_idx(lx, (top + 1 + ly) as usize, lz)] =
+                                if ly as u32 == hh { AMETHYST_BLOCK } else { GEODE_SHELL };
+                        }
+                    }
+                } else if r < 0.06 {
+                    blocks[chunk_idx(lx, (top + 1) as usize, lz)] =
+                        if hv & 1 == 0 { WHITE_FLOWER } else { BLUE_FLOWER };
+                } else if r < 0.10 {
+                    blocks[chunk_idx(lx, (top + 1) as usize, lz)] =
+                        if hv & 1 == 0 { TALL_GRASS } else { GLOW_MUSHROOM };
+                }
+            }
+        }
+        if let Some(map) = edits {
+            for (&idx, &id) in map {
+                if (idx as usize) < blocks.len() {
+                    blocks[idx as usize] = id;
+                }
+            }
+        }
+        chunk.dirty = true;
+        chunk
     }
 
     fn generate_end_chunk(&self, cx: i32, cz: i32, edits: Option<&HashMap<u16, u8>>) -> Chunk {
@@ -6649,6 +6819,50 @@ impl World {
         false
     }
 
+    /// Ignite an Aether portal using the same 3x3 End Portal Frame ring as the End portal,
+    /// but with Aether Crystals: turns the air centre into an Aether Portal block.
+    pub fn try_ignite_aether_portal(&mut self, fx: i32, fy: i32, fz: i32) -> bool {
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                let (cx, cz) = (fx + dx, fz + dz);
+                if self.get_block(cx, fy, cz) != AIR {
+                    continue;
+                }
+                let mut ring_ok = true;
+                for rz in -1..=1i32 {
+                    for rx in -1..=1i32 {
+                        if rx == 0 && rz == 0 {
+                            continue;
+                        }
+                        if self.get_block(cx + rx, fy, cz + rz) != END_PORTAL_FRAME {
+                            ring_ok = false;
+                            break;
+                        }
+                    }
+                    if !ring_ok {
+                        break;
+                    }
+                }
+                if ring_ok {
+                    self.set_block(cx, fy, cz, AETHER_PORTAL);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Arrival point on the Aether central island, beside the return portal.
+    pub fn aether_arrival(&mut self) -> Vec3 {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                self.ensure_chunk(dx, dz);
+            }
+        }
+        let top = self.aether_height(3, 1).unwrap_or(80);
+        Vec3::new(3.5, top as f32 + 1.02, 1.5)
+    }
+
     /// Arrival point in the End near the central exit portal (assumes End chunks are loaded).
     pub fn end_arrival(&mut self) -> Vec3 {
         for dz in -1..=1 {
@@ -7704,6 +7918,9 @@ impl World {
         if self.dimension == Dimension::End {
             return Vec3::new(0.35, 0.72, 0.2).normalize();
         }
+        if self.dimension == Dimension::Aether {
+            return Vec3::new(0.25, 0.85, 0.35).normalize();
+        }
         let a = (self.time / DAY_LENGTH) as f32 * std::f32::consts::TAU;
         Vec3::new(a.cos(), a.sin(), 0.28).normalize()
     }
@@ -7715,6 +7932,9 @@ impl World {
         }
         if self.dimension == Dimension::End {
             return 0.32;
+        }
+        if self.dimension == Dimension::Aether {
+            return 0.95;
         }
         let s = self.sun_dir().y;
         smoothstep(-0.12, 0.22, s)
@@ -10620,6 +10840,49 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn aether_generates_floating_islands_ores_and_return_portal() {
+        let mut w = World::new_with_dimension(42, Dimension::Aether);
+        for dz in -5..=5 {
+            for dx in -5..=5 {
+                w.ensure_chunk(dx, dz);
+            }
+        }
+        let top = w.aether_height(0, 0).expect("central island");
+        assert_eq!(w.get_block(0, top + 1, 0), AETHER_PORTAL, "return portal at central island");
+        assert_eq!(w.get_block(0, top, 0), AETHER_GRASS, "island surface is aether grass");
+        let arr = w.aether_arrival();
+        assert!(w.aether_height(arr.x.floor() as i32, arr.z.floor() as i32).is_some(), "arrival above island");
+        let (mut grass, mut stone, mut ore, mut logs, mut portal) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        for ch in w.chunks.values() {
+            for &b in ch.blocks.iter() {
+                match b {
+                    AETHER_GRASS => grass += 1,
+                    AETHER_STONE => stone += 1,
+                    AETHER_ORE => ore += 1,
+                    CHERRY_LOG => logs += 1,
+                    AETHER_PORTAL => portal += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(grass > 100, "aether grass on island tops, got {}", grass);
+        assert!(stone > 1000, "aether stone island bodies, got {}", stone);
+        assert!(ore > 3, "aether ore in islands, got {}", ore);
+        assert!(logs > 5, "aether sky trees, got {}", logs);
+        assert!(portal >= 1, "return portal present, got {}", portal);
+        let mut void_found = false;
+        'void: for z in (-220..=220).step_by(8) {
+            for x in (-220..=220).step_by(8) {
+                if w.aether_height(x, z).is_none() {
+                    void_found = true;
+                    break 'void;
+                }
+            }
+        }
+        assert!(void_found, "open void between floating islands expected");
+    }
 
     #[test]
     fn backpack_survives_save_roundtrip() {

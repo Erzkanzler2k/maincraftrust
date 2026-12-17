@@ -170,7 +170,7 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     let tile = tile_of(i.uv);
     let daylight = g.params.w;
     let t = g.params.x;
-    let sky = select(clamp(i.sky, 0.0, 1.0), 0.72, g.dim.x > 0.5);
+    let sky = select(clamp(i.sky, 0.0, 1.0), select(0.72, 1.0, g.dim.x > 2.5), g.dim.x > 0.5);
     let blk = clamp(i.blk, 0.0, 1.0);
     let sun_y = g.sun_dir.y;
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
@@ -426,7 +426,7 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     let time = g.params.x;
     let sun_y = sun.y;
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
-    if (g.dim.x > 1.5) {
+    if (g.dim.x > 1.5 && g.dim.x < 2.5) {
         // the End: deep violet void with drifting nebula and cold stars
         let h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
         let low = vec3<f32>(0.035, 0.015, 0.065);
@@ -445,7 +445,7 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
         }
         return vec4<f32>(col_e, 1.0);
     }
-    if (g.dim.x > 0.5) {
+    if (g.dim.x > 0.5 && g.dim.x < 1.5) {
         // the Nether: dark crimson haze, no sun, moon, stars or clouds
         let h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
         let low = vec3<f32>(0.34, 0.08, 0.04);
@@ -457,6 +457,11 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     }
 
     var col = sky_tint(sun_y, day, dir.y);
+    // the Aether: bright cerulean sky with a soft golden veil
+    if (g.dim.x > 2.5) {
+        col = mix(col, vec3<f32>(0.58, 0.80, 1.0), 0.22);
+        col = mix(col, vec3<f32>(1.0, 0.92, 0.72), smoothstep(0.35, 0.0, abs(dir.y)) * 0.18);
+    }
     if (dir.y < 0.0) {
         col = col * 0.82;
     }

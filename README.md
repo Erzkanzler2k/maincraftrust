@@ -281,13 +281,14 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 
 ## Достижения
 
-- **28 достижений** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
+- **30 достижений** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
   первое бревно, верстак, камень, печь, первый инструмент, медный инструмент, железный слиток,
   алмаз, обсидиановый инструмент, убийство враждебного моба, вход в Незер, вход в Энд,
   победа над драконом, торговля с жителем, варка зелья, выпитое зелье, еда, поджог TNT,
   аметист, открытие рюкзака, торговля с караваном, добыча метеоритного осколка,
   победа над Crystal Warden и над Frost Titan, зачарование предмета на наковальне,
-  выполнение контракта на доске заданий, поимка рыбы удочкой, приручение питомца.
+  выполнение контракта на доске заданий, поимка рыбы удочкой, приручение питомца,
+  вход в Aether и победа над Sky Warden.
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
@@ -328,6 +329,29 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   целевые слоты подсвечиваются зелёной рамкой во время протягивания. Обычный клик и
   Shift+клик работают как раньше (действие применяется на отпускании кнопки, если не было
   протягивания).
+
+## Новое измерение Aether
+
+- **Aether** — небесное измерение (индекс 3): парящие острова с травой, деревьями и рудой
+  в пустоте, яркое золотисто-голубое небо, постоянный день и солнечные тени.
+- **Блоки**: **Aether Stone** (id 139), **Aether Grass** (id 140), **Aether Ore** (id 141,
+  добывается железной киркой и даёт **Aether Crystal**), **Aether Portal** (id 142).
+- **Портал**: тот же 3×3-кольцо из 8 **End Portal Frame**, но активируется ПКМ по рамке
+  **Aether Crystal** (рецепт кристалла: 1 аметистовый осколок + 1 алмаз) — центр
+  заполняется порталом Aether. Постоять 3 с в портале — перенос на центральный остров
+  Aether (с порталом возврата и фонарями); постоять в портале возврата — назад к спавну.
+- **Генерация**: центральный остров радиусом ~34 блока, вокруг — россыпь островов из
+  шума (между ними пустота); толщина островов 4–7 блоков, снизу свисают аметист и
+  glowstone, на поверхности — вишнёвые деревья, цветы, glow-грибы и кристальные кластеры.
+  В камне — Aether Ore (~0.5% блоков).
+- **Мобы и босс**: **Sky Warden** (300 HP): ближний удар 9 урона с отбрасыванием + залп
+  из 3 ветряных болтов каждые 3.2 с; вызывается ПКМ **Sky Idol** (4 Aether Crystal +
+  золотой слиток), дроп — 2–3 **Sky Heart**. **Aether Blade** (Aether Crystal + Sky Heart +
+  палка): урон 12.0, замах 0.35 с, дальность +0.5, прочность 1000.
+  Достижения: «Above the Clouds» (вход в Aether) и «Cloudbreaker» (Sky Warden).
+- Портал Aether работает как End-портал в обе стороны; в меню миров измерение
+  подписывается `AETHER`; при смерти в Aether игрок возвращается к спавну Overworld.
+- Слоты модовых блоков сдвинуты на 143–147 (до 5 блоков).
 
 ## Рыбалка, транспорт и питомцы
 
@@ -484,7 +508,7 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   - **Fire Aspect** (оружие): поджигает цель на 2 + уровень секунд.
 - Зачарованные предметы помечены фиолетовой меткой в слоте, а в подсказке/тултипе
   показывается список зачарований.
-- Слоты модовых блоков сдвинуты на 139–147 (до 9 блоков).
+- Слоты модовых блоков сдвинуты на 143–147 (до 5 блоков).
 
 ## Ещё 20+ предметов и крафтов (партия 2)
 
@@ -619,7 +643,7 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 - **Езда**: W/A/S/D двигают вагонетку по рельсам (до 7.5 б/с, направление по взгляду
   выравнивается по оси), Shift — сойти. Вагонетка едет только пока впереди есть рельсы;
   модели — железный кузов. Вагонетки временные (не сохраняются в сейв).
-- Моды: слоты блоков сдвинуты на 139–147 (до 9 блоков), тайл 119 занят рельсами.
+- Моды: слоты блоков сдвинуты на 143–147 (до 5 блоков), тайл 119 занят рельсами.
 
 ## Новые структуры и подземелья
 
@@ -1346,8 +1370,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension)
 ```
 
 ## Чего пока нет

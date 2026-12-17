@@ -4358,7 +4358,8 @@ impl Renderer {
             let eye_q = self.player.eye();
             let feet_block = self.world.get_block(feet_q.x.floor() as i32, feet_q.y.floor() as i32, feet_q.z.floor() as i32);
             let eye_block = self.world.get_block(eye_q.x.floor() as i32, eye_q.y.floor() as i32, eye_q.z.floor() as i32);
-            let in_portal = matches!(feet_block, NETHER_PORTAL | END_PORTAL) || matches!(eye_block, NETHER_PORTAL | END_PORTAL);
+            let in_portal = matches!(feet_block, NETHER_PORTAL | END_PORTAL | AETHER_PORTAL)
+                || matches!(eye_block, NETHER_PORTAL | END_PORTAL | AETHER_PORTAL);
             if in_portal && self.portal_cooldown <= 0.0 {
                 self.portal_timer += dt;
                 if self.portal_timer >= 3.0 {
@@ -4573,6 +4574,9 @@ impl Renderer {
                     } else if kind == mobs::MobKind::FrostTitan {
                         self.ach("frost_titan");
                         self.toast = Some(("FROST TITAN DEFEATED!".into(), 2.8));
+                    } else if kind == mobs::MobKind::SkyWarden {
+                        self.ach("sky_warden");
+                        self.toast = Some(("SKY WARDEN DEFEATED!".into(), 2.8));
                     }
                 }
                 // hunt contract progress
@@ -4697,7 +4701,11 @@ impl Renderer {
                         let Renderer { world, mobs, mob_rng, player, .. } = self;
                         mobs::try_spawn_nether(world, mobs, player.pos, mob_rng);
                     }
-                } else if self.spawn_timer > 3.0 && self.mobs.len() < 12 && !self.net_is_client() {
+                } else if self.world.dimension == Dimension::End
+                    && self.spawn_timer > 3.0
+                    && self.mobs.len() < 12
+                    && !self.net_is_client()
+                {
                     // end: endermen on end stone
                     self.spawn_timer = 0.0;
                     let Renderer { world, mobs, mob_rng, player, .. } = self;
@@ -5852,6 +5860,12 @@ impl Renderer {
                         "FROST TITAN AWAKENED!",
                         atlas::t::ICE,
                     )),
+                    items::ITEM_SKY_IDOL => Some((
+                        mobs::MobKind::SkyWarden,
+                        "A SKY WARDEN ALREADY ROAMS",
+                        "SKY WARDEN AWAKENED!",
+                        atlas::t::SEA_LANTERN,
+                    )),
                     _ => None,
                 };
                 if let Some((kind, already_msg, wake_msg, tile)) = boss {
@@ -6062,6 +6076,18 @@ impl Renderer {
                             self.audio.play(Sfx::CraftFail, None);
                             self.toast = Some(("CAN'T IGNITE THERE".into(), 1.3));
                         }
+                    }
+                    rclick_used = true;
+                } else if h.id == END_PORTAL_FRAME && held.map_or(false, |s| s.id == items::ITEM_AETHER_CRYSTAL) {
+                    let c = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5);
+                    if self.world.try_ignite_aether_portal(h.block.x, h.block.y, h.block.z) {
+                        self.consume_held(1);
+                        self.audio.play(Sfx::Craft, Some(c));
+                        self.spawn_particles_at(c + Vec3::new(0.0, 0.4, 0.0), atlas::t::SEA_LANTERN, 14);
+                        self.toast = Some(("AETHER PORTAL OPEN".into(), 2.0));
+                    } else {
+                        self.audio.play(Sfx::CraftFail, Some(c));
+                        self.toast = Some(("NEED A 3x3 RING OF 8 FRAMES".into(), 1.8));
                     }
                     rclick_used = true;
                 } else if h.id == END_PORTAL_FRAME && held.map_or(false, |s| s.id == items::ITEM_ENDER_EYE) {
@@ -6483,6 +6509,8 @@ impl Renderer {
             ([1.0, 0.52, 0.16], -0.3, 0.35, 1.3)
         } else if self.world.dimension == Dimension::End {
             ([0.78, 0.56, 1.0], 0.05, 0.35, 1.8)
+        } else if self.world.dimension == Dimension::Aether {
+            ([1.0, 0.93, 0.55], -0.15, 0.4, 2.0)
         } else {
             use crate::world::Biome::*;
             let colinfo = self.world.column_info(p.x.floor() as i32, p.z.floor() as i32);
@@ -6781,10 +6809,27 @@ impl Renderer {
 
         let nether = self.world.dimension == Dimension::Nether;
         let end = self.world.dimension == Dimension::End;
+        let aether = self.world.dimension == Dimension::Aether;
         let dark_dim = nether || end;
-        let sun_dir = if nether { Vec3::new(-0.35, 0.80, 0.45).normalize() } else if end { Vec3::new(0.35, 0.72, 0.2).normalize() } else { self.world.sun_dir() };
-        let daylight = if nether { 0.72 } else if end { 0.42 } else { self.world.daylight() };
-        let precip = if dark_dim { 0.0 } else { self.world.precipitation_intensity() };
+        let sun_dir = if nether {
+            Vec3::new(-0.35, 0.80, 0.45).normalize()
+        } else if end {
+            Vec3::new(0.35, 0.72, 0.2).normalize()
+        } else if aether {
+            Vec3::new(0.25, 0.85, 0.35).normalize()
+        } else {
+            self.world.sun_dir()
+        };
+        let daylight = if nether {
+            0.72
+        } else if end {
+            0.42
+        } else if aether {
+            0.95
+        } else {
+            self.world.daylight()
+        };
+        let precip = if dark_dim || aether { 0.0 } else { self.world.precipitation_intensity() };
         let flash = if dark_dim { 0.0 } else { self.lightning_flash.clamp(0.0, 1.0) };
         let daylight_sh = (daylight * (1.0 - 0.35 * precip) + flash * 0.55).clamp(0.0, 1.4);
         let shadows_on = self.audio.settings().graphics_shadows() && !end;
@@ -6801,7 +6846,15 @@ impl Renderer {
                 Mat4::IDENTITY
             }
         };
-        let mut fog_color = if nether { [0.30, 0.07, 0.04] } else if end { [0.055, 0.025, 0.10] } else { fog_color_for(&sun_dir, daylight) };
+        let mut fog_color = if nether {
+            [0.30, 0.07, 0.04]
+        } else if end {
+            [0.055, 0.025, 0.10]
+        } else if aether {
+            [0.58, 0.76, 0.96]
+        } else {
+            fog_color_for(&sun_dir, daylight)
+        };
         let mut fog_start = if dark_dim { (self.render_dist as f32 * 16.0) * 0.16 } else { (self.render_dist as f32 * 16.0) * 0.62 };
         let mut fog_end = if dark_dim { (self.render_dist as f32 * 16.0) * 0.78 } else { (self.render_dist as f32 * 16.0) as f32 - 2.0 };
         let underwater = !cinematic && self.player.head_in_water;
@@ -6814,7 +6867,7 @@ impl Renderer {
             }
             fog_end *= 1.0 - 0.22 * precip;
         }
-        if !dark_dim && self.sandstorm_left > 0.0 && !underwater {
+        if !dark_dim && !aether && self.sandstorm_left > 0.0 && !underwater {
             let dimf = 0.35 + 0.65 * daylight.min(1.0);
             fog_color = [0.64 * dimf, 0.50 * dimf, 0.30 * dimf];
             fog_start = (self.render_dist as f32 * 16.0) * 0.10;
@@ -6844,7 +6897,7 @@ impl Renderer {
             ],
             shadow_vp: shadow_vp.to_cols_array_2d(),
             dim: [
-                if nether { 1.0 } else if end { 2.0 } else { 0.0 },
+                if nether { 1.0 } else if end { 2.0 } else if aether { 3.0 } else { 0.0 },
                 precip,
                 flash,
                 if self.player.held().map_or(false, |s| s.id == items::ITEM_LANTERN) { 1.0 } else { 0.0 },
@@ -7679,7 +7732,7 @@ impl Renderer {
                     let info = format!(
                         "SEED {}  -  {}  -  DAY {}  {:02}:{:02}  -  HP {:.0}  -  {:.1} MB",
                         m.seed,
-                        match m.dimension { Dimension::Nether => "NETHER", Dimension::End => "END", _ => "OVERWORLD" },
+                        match m.dimension { Dimension::Nether => "NETHER", Dimension::End => "END", Dimension::Aether => "AETHER", _ => "OVERWORLD" },
                         (m.time / DAY_LENGTH) as i64,
                         dayf as i32,
                         (dayf.fract() * 60.0) as i32,
@@ -7852,6 +7905,7 @@ impl Renderer {
             } else if st.id == items::ITEM_FROST_CLEAVER { items::FROST_CLEAVER_DUR as f32
             } else if st.id == items::ITEM_VENOM_BLADE { items::VENOM_BLADE_DUR as f32
             } else if st.id == items::ITEM_FISHING_ROD { items::FISHING_ROD_DURABILITY as f32
+            } else if st.id == items::ITEM_AETHER_BLADE { items::AETHER_BLADE_DUR as f32
             } else {
                 0.0
             };
@@ -8323,6 +8377,57 @@ impl Renderer {
             self.player.pos.y.floor() as i32,
             self.player.pos.z.floor() as i32,
         );
+        if self.world.dimension == Dimension::Aether {
+            // leave the Aether back to the overworld spawn area
+            let target_dim = Dimension::Overworld;
+            let tx = self.player.spawn.x.round() as i32;
+            let tz = self.player.spawn.z.round() as i32;
+            let mut target = match self.other_world.take() {
+                Some(w) if w.dimension == target_dim => w,
+                Some(w) => {
+                    self.other_world = Some(w);
+                    World::new_with_dimension(self.world.seed, target_dim)
+                }
+                None => World::new_with_dimension(self.world.seed, target_dim),
+            };
+            target.ensure_chunk(tx >> 4, tz >> 4);
+            let h = target.column_info(tx, tz).height;
+            let arrival = Vec3::new(tx as f32 + 0.5, h as f32 + 1.05, tz as f32 + 0.5);
+            let old = std::mem::replace(&mut self.world, target);
+            self.other_world = Some(old);
+            self.player.pos = arrival;
+            self.player.vel = Vec3::ZERO;
+            self.player.fall_distance = 0.0;
+            self.reset_dimension_render_state();
+            self.portal_cooldown = 3.0;
+            self.fade = 1.0;
+            self.audio.play(Sfx::UiOpen, None);
+            log::info!("returned from Aether to {:?}", arrival);
+            return;
+        }
+        if feet_block == AETHER_PORTAL && self.world.dimension == Dimension::Overworld {
+            let mut target = match self.other_world.take() {
+                Some(w) if w.dimension == Dimension::Aether => w,
+                Some(w) => {
+                    self.other_world = Some(w);
+                    World::new_with_dimension(self.world.seed, Dimension::Aether)
+                }
+                None => World::new_with_dimension(self.world.seed, Dimension::Aether),
+            };
+            let arrival = target.aether_arrival();
+            let old = std::mem::replace(&mut self.world, target);
+            self.other_world = Some(old);
+            self.player.pos = arrival;
+            self.player.vel = Vec3::ZERO;
+            self.player.fall_distance = 0.0;
+            self.reset_dimension_render_state();
+            self.portal_cooldown = 3.5;
+            self.fade = 1.0;
+            self.audio.play(Sfx::UiOpen, None);
+            self.ach("aether");
+            log::info!("teleported to Aether at {:?}", arrival);
+            return;
+        }
         if self.world.dimension == Dimension::End {
             // leave the End back to the overworld spawn area
             let target_dim = Dimension::Overworld;
@@ -8402,7 +8507,7 @@ impl Renderer {
 
     /// Death in the Nether brings the player back to the overworld spawn.
     fn return_to_overworld_spawn(&mut self) {
-        if self.world.dimension != Dimension::Nether {
+        if !matches!(self.world.dimension, Dimension::Nether | Dimension::Aether) {
             return;
         }
         let got = match self.other_world.take() {

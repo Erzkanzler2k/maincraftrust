@@ -178,6 +178,10 @@ pub const END_PORTAL: u8 = 135;
 pub const RAILS: u8 = 136;
 pub const ANVIL: u8 = 137;
 pub const QUEST_BOARD: u8 = 138;
+pub const AETHER_STONE: u8 = 139;
+pub const AETHER_GRASS: u8 = 140;
+pub const AETHER_ORE: u8 = 141;
+pub const AETHER_PORTAL: u8 = 142;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -204,7 +208,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 139;
+pub const BLOCK_COUNT: usize = 143;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -384,11 +388,15 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { name: "Rails", kind: BlockKind::Cube, top: t::RAILS, bottom: t::RAILS, side: t::RAILS, solid: false, opaque: false, hardness: 0.4, drop: RAILS, replaceable: false }, // 136
     BlockDef { drop: ANVIL, ..cube("Anvil", t::OBSIDIAN, t::OBSIDIAN, t::STONE_BRICKS, true, 3.5) }, // 137
     BlockDef { drop: QUEST_BOARD, ..cube("Quest Board", t::PLANKS, t::PLANKS, t::BOOKSHELF, true, 1.2) }, // 138
+    BlockDef { drop: AETHER_STONE, ..cube("Aether Stone", t::END_STONE, t::END_STONE, t::END_STONE, true, 1.4) }, // 139
+    BlockDef { drop: AETHER_GRASS, ..cube("Aether Grass", t::SAVANNA_TOP, t::END_STONE, t::SAVANNA_SIDE, true, 0.6) }, // 140
+    BlockDef { drop: AETHER_ORE, ..cube("Aether Ore", t::DIAMOND_ORE, t::END_STONE, t::DIAMOND_ORE, true, 2.4) }, // 141
+    BlockDef { name: "Aether Portal", kind: BlockKind::Plant, top: t::END_PORTAL, bottom: t::END_PORTAL, side: t::END_PORTAL, solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: true }, // 142
 ];
 
-/// First id reserved for dynamic data-driven mod blocks (max 9: 139..147).
-pub const MOD_BLOCK_BASE: u8 = 139;
-pub const MOD_BLOCK_COUNT: u8 = 9;
+/// First id reserved for dynamic data-driven mod blocks (max 5: 143..147).
+pub const MOD_BLOCK_BASE: u8 = 143;
+pub const MOD_BLOCK_COUNT: u8 = 5;
 
 #[inline]
 pub fn def(id: u8) -> &'static BlockDef {

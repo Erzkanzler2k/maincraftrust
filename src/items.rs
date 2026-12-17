@@ -117,6 +117,11 @@ pub const ITEM_COOKED_FISH: u16 = 349;
 pub const ITEM_GOLDEN_FISH: u16 = 350;
 pub const ITEM_BOAT: u16 = 351;
 pub const FISHING_ROD_DURABILITY: u16 = 64;
+pub const ITEM_AETHER_CRYSTAL: u16 = 352;
+pub const ITEM_SKY_HEART: u16 = 353;
+pub const ITEM_AETHER_BLADE: u16 = 354;
+pub const ITEM_SKY_IDOL: u16 = 355;
+pub const AETHER_BLADE_DUR: u16 = 1000;
 
 // ---- enchantments ----
 pub const ENCH_SHARPNESS: u8 = 0;
@@ -386,6 +391,7 @@ impl ItemStack {
         } else if id == ITEM_FROST_CLEAVER { FROST_CLEAVER_DUR
         } else if id == ITEM_VENOM_BLADE { VENOM_BLADE_DUR
         } else if id == ITEM_FISHING_ROD { FISHING_ROD_DURABILITY
+        } else if id == ITEM_AETHER_BLADE { AETHER_BLADE_DUR
         } else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
@@ -575,6 +581,10 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_COOKED_FISH => ItemProps { name: "COOKED FISH", tile: t::FOOD_BASE + 1, max_stack: 64, tool: None, food: Some((5.0, false)) },
         ITEM_GOLDEN_FISH => ItemProps { name: "GOLDEN FISH", tile: t::GOLD_INGOT, max_stack: 16, tool: None, food: Some((10.0, false)) },
         ITEM_BOAT => ItemProps { name: "BOAT", tile: t::PLANKS, max_stack: 1, tool: None, food: None },
+        ITEM_AETHER_CRYSTAL => ItemProps { name: "AETHER CRYSTAL", tile: t::DIAMOND, max_stack: 64, tool: None, food: None },
+        ITEM_SKY_HEART => ItemProps { name: "SKY HEART", tile: t::SEA_LANTERN, max_stack: 64, tool: None, food: None },
+        ITEM_AETHER_BLADE => ItemProps { name: "AETHER BLADE", tile: t::OBSIDIAN_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_SKY_IDOL => ItemProps { name: "SKY IDOL", tile: t::GOLD_BLOCK, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -600,6 +610,9 @@ pub fn block_mining(block: u8) -> (Option<ToolKind>, Option<u8>) {
         DIAMOND_ORE | REDSTONE_ORE => (Some(ToolKind::Pickaxe), Some(2)),
         NETHER_QUARTZ_ORE => (Some(ToolKind::Pickaxe), Some(0)),
         NETHER_BRICK => (Some(ToolKind::Pickaxe), Some(0)),
+        AETHER_ORE => (Some(ToolKind::Pickaxe), Some(1)),
+        AETHER_STONE | AETHER_PORTAL => (Some(ToolKind::Pickaxe), Some(0)),
+        AETHER_GRASS => (Some(ToolKind::Shovel), None),
         PISTON | STICKY_PISTON | PISTON_HEAD | OBSERVER | OBSERVER_ON | GEODE_SHELL | AMETHYST_BLOCK | PRISMARINE | SEA_LANTERN | END_STONE | END_PORTAL_FRAME | BREWING_STAND => (Some(ToolKind::Pickaxe), Some(0)),
         OBSIDIAN => (Some(ToolKind::Pickaxe), Some(3)),
         GLASS | ICE => (Some(ToolKind::Pickaxe), None),
@@ -678,6 +691,7 @@ fn base_attack_damage(held: Option<ItemStack>) -> f32 {
         Some(ITEM_CRYSTAL_BLADE) => 11.5,
         Some(ITEM_FROST_CLEAVER) => 12.5,
         Some(ITEM_VENOM_BLADE) => 8.5,
+        Some(ITEM_AETHER_BLADE) => 12.0,
         _ => match held.and_then(|s| tool_info(s.id)) {
             Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
             Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
@@ -707,6 +721,7 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
         Some(ITEM_CRYSTAL_BLADE) => 0.40,
         Some(ITEM_FROST_CLEAVER) => 0.85,
         Some(ITEM_VENOM_BLADE) => 0.32,
+        Some(ITEM_AETHER_BLADE) => 0.35,
         _ => 0.42,
     }
 }
@@ -725,6 +740,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
         Some(ITEM_CRYSTAL_BLADE) => 0.5,
         Some(ITEM_FROST_CLEAVER) => 0.5,
         Some(ITEM_VENOM_BLADE) => 0.3,
+        Some(ITEM_AETHER_BLADE) => 0.5,
         _ => 0.0,
     }
 }
@@ -732,7 +748,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -808,6 +824,7 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
         DIAMOND_ORE => Some(ItemStack::new(ITEM_DIAMOND, 1)),
         REDSTONE_ORE => Some(ItemStack::new(ITEM_REDSTONE_DUST, 3)),
         NETHER_QUARTZ_ORE => Some(ItemStack::new(ITEM_QUARTZ, 1)),
+        AETHER_ORE => Some(ItemStack::new(ITEM_AETHER_CRYSTAL, 1)),
         REDSTONE_WIRE => Some(ItemStack::new(ITEM_REDSTONE_DUST, 1)),
         REDSTONE_LAMP_ON => Some(ItemStack::new(REDSTONE_LAMP_OFF as u16, 1)),
         DOOR_OPEN => Some(ItemStack::new(DOOR_CLOSED as u16, 1)),
@@ -848,6 +865,7 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::IceWraith => vec![ItemStack::new(ITEM_FROZEN_CORE, 1 + (rng.int(2) as u8).min(1))],
         MobKind::CrystalWarden => vec![ItemStack::new(ITEM_CRYSTAL_HEART, 2 + rng.int(2) as u8)],
         MobKind::FrostTitan => vec![ItemStack::new(ITEM_TITAN_HEART, 2 + rng.int(2) as u8)],
+        MobKind::SkyWarden => vec![ItemStack::new(ITEM_SKY_HEART, 2 + rng.int(2) as u8)],
         MobKind::Creeper | MobKind::Bat | MobKind::Wolf | MobKind::Horse | MobKind::Cat => vec![],
     };
     let target = kind.name().to_ascii_lowercase().replace(' ', "_");
@@ -1400,6 +1418,21 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(ITEM_METEOR_BLADE, 1),
             pattern: &["SS", "ST"],
             key: key(vec![('S', Item(ITEM_METEOR_SHARD)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_AETHER_CRYSTAL, 1),
+            pattern: &["SD"],
+            key: key(vec![('S', Item(ITEM_AMETHYST_SHARD)), ('D', Item(ITEM_DIAMOND))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_AETHER_BLADE, 1),
+            pattern: &["C", "H", "T"],
+            key: key(vec![('C', Item(ITEM_AETHER_CRYSTAL)), ('H', Item(ITEM_SKY_HEART)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_SKY_IDOL, 1),
+            pattern: &[" C ", "CGC", " C "],
+            key: key(vec![('C', Item(ITEM_AETHER_CRYSTAL)), ('G', Item(ITEM_GOLD_INGOT))]),
         });
         v.push(Recipe {
             result: ItemStack::new(ITEM_FISHING_ROD, 1),
