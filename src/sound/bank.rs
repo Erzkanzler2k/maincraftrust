@@ -869,6 +869,30 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
             synth::lowpass(&mut v, 2000.0, SR);
             (v, dur)
         }
+        MobKind::Lich => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (96.0, 74.0, 1.05, 0.42),
+                "hurt" => (128.0, 92.0, 0.4, 0.16),
+                _ => (104.0, 55.0, 1.2, 0.45),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.08, decay, 0.65, 2.6, 0.02);
+            let ghost = sweep(f0 * 2.01, f1 * 2.6, dur * 0.8, Wave::Sine, 0.03, decay * 1.2, 0.3, 4.0, 0.02);
+            for (i, g) in ghost.iter().enumerate() { if i < v.len() { v[i] += g; } }
+            synth::lowpass(&mut v, 1400.0, SR);
+            (v, dur)
+        }
+        MobKind::ArenaChampion => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (132.0, 118.0, 0.75, 0.3),
+                "hurt" => (176.0, 132.0, 0.32, 0.12),
+                _ => (140.0, 70.0, 0.95, 0.34),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Saw, 0.03, decay, 0.8, 3.0, 0.03);
+            let brass = sweep(f0 * 1.5, f1 * 1.6, dur * 0.8, Wave::Sine, 0.02, decay, 0.35, 2.0, 0.02);
+            for (i, b) in brass.iter().enumerate() { if i < v.len() { v[i] += b; } }
+            synth::lowpass(&mut v, 1700.0, SR);
+            (v, dur)
+        }
         MobKind::Cat => {
             let (f0, f1, dur, decay) = match text {
                 "ambient" => (620.0, 480.0, 0.42, 0.18),

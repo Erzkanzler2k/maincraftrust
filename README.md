@@ -1019,6 +1019,31 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Новые боссы и подземелья
+
+- **Ancient Crypt** (равнины, леса, тёмный лес, болото, пустоши/мур, берёзовые рощи):
+  каменный склеп 13×13 с обсидиановыми колоннами, ступенчатой крышей со шпилем и
+  алтарём; дверь с южной стороны, факелы, гарантированный сундук с **Lich Idol** и
+  костями/золотом/углём/железом (иногда аметист/алмаз).
+- **Trial Arena** (пустыня, саванна, бедленды): арена 17×17 с каменными стенами и
+  воротами с четырёх сторон, четырьмя угловыми колоннами с золотыми навершиями и
+  факелами, постаментом с сундуком (**Arena Horn** + золото/сталь/еда/железо, иногда
+  алмаз/рубин) и центральной жаровней.
+- **Сундуки подземелий** определяются по координатам (`crypt_contains`/`arena_contains`):
+  лут генерируется один раз и синхронизируется в LAN как обычные сундуки.
+- **Ancient Lich** (призыв Lich Idol): 260 HP, держит дистанцию 7–13 блоков, стреляет
+  парными тёмными зарядами (4 урона, скорость 18), вблизи бьёт посохом (6 урона + отброс).
+  Дроп: **Lich Crown** + 1–2 **Ancient Sigil**; достижение **Rest in Peace**.
+- **Arena Champion** (призыв Arena Horn): 240 HP, агрессивный гладиатор — делает рывки
+  с 3–8.5 блоков, вблизи бьёт на 7 урона с сильным отбросом (0.75 с КД). Дроп: 1–2
+  **Arena Crest**; достижение **Arena Victor**.
+- **Новое оружие**:
+  - **Soulblade** (Lich Crown + Ancient Sigil + Steel Ingot): урон 12, КД 0.55, дальность
+    +0.5, прочность 1400; **лечит владельца на +1.5 HP за каждое попадание** по мобу/игроку.
+  - **Champion Blade** (Arena Crest + Steel Ingot + палка): урон 11.5, КД 0.45, дальность
+    +0.7, прочность 1100; **усиленный отброс** цели (7.5 вместо 5.0).
+  Оба оружия поддерживают зачарования и изнашиваются; полоски прочности в UI добавлены.
+
 ## Аксессуары и кольца
 
 - **4 слота аксессуаров** в окне инвентаря (`E`): сетка 2×2 под колонкой брони —
@@ -1577,8 +1602,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2)
 ```
 
 ## Чего пока нет

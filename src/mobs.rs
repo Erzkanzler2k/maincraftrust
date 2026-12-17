@@ -35,6 +35,8 @@ pub enum MobKind {
     FrostTitan,
     Cat,
     SkyWarden,
+    Lich,
+    ArenaChampion,
 }
 
 impl MobKind {
@@ -64,6 +66,8 @@ impl MobKind {
             MobKind::FrostTitan => 21,
             MobKind::Cat => 22,
             MobKind::SkyWarden => 23,
+            MobKind::Lich => 24,
+            MobKind::ArenaChampion => 25,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -92,6 +96,8 @@ impl MobKind {
             21 => Some(MobKind::FrostTitan),
             22 => Some(MobKind::Cat),
             23 => Some(MobKind::SkyWarden),
+            24 => Some(MobKind::Lich),
+            25 => Some(MobKind::ArenaChampion),
             _ => None,
         }
     }
@@ -113,6 +119,8 @@ impl MobKind {
                 | MobKind::CrystalWarden
                 | MobKind::FrostTitan
                 | MobKind::SkyWarden
+                | MobKind::Lich
+                | MobKind::ArenaChampion
         )
     }
     pub fn max_health(self) -> f32 {
@@ -141,6 +149,8 @@ impl MobKind {
             MobKind::FrostTitan => 340.0,
             MobKind::Cat => 8.0,
             MobKind::SkyWarden => 300.0,
+            MobKind::Lich => 260.0,
+            MobKind::ArenaChampion => 240.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -169,6 +179,8 @@ impl MobKind {
             MobKind::FrostTitan => 0.95,
             MobKind::Cat => 0.3,
             MobKind::SkyWarden => 0.8,
+            MobKind::Lich => 0.42,
+            MobKind::ArenaChampion => 0.45,
         }
     }
     pub fn height(self) -> f32 {
@@ -197,6 +209,8 @@ impl MobKind {
             MobKind::FrostTitan => 4.0,
             MobKind::Cat => 0.55,
             MobKind::SkyWarden => 3.3,
+            MobKind::Lich => 2.4,
+            MobKind::ArenaChampion => 2.2,
         }
     }
     pub fn speed(self) -> f32 {
@@ -225,6 +239,8 @@ impl MobKind {
             MobKind::FrostTitan => 1.4,
             MobKind::Cat => 2.8,
             MobKind::SkyWarden => 1.6,
+            MobKind::Lich => 2.3,
+            MobKind::ArenaChampion => 3.3,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -253,6 +269,8 @@ impl MobKind {
             MobKind::FrostTitan => t::ICE,
             MobKind::Cat => t::WOOL_WHITE + 2,
             MobKind::SkyWarden => t::SEA_LANTERN,
+            MobKind::Lich => t::WOOL_WHITE + 7,
+            MobKind::ArenaChampion => t::GOLD_BLOCK,
         }
     }
     pub fn name(self) -> &'static str {
@@ -281,6 +299,8 @@ impl MobKind {
             MobKind::FrostTitan => "Frost Titan",
             MobKind::Cat => "Cat",
             MobKind::SkyWarden => "Sky Warden",
+            MobKind::Lich => "Ancient Lich",
+            MobKind::ArenaChampion => "Arena Champion",
         }
     }
 }
@@ -501,6 +521,30 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
             bx(-0.24, 3.22, 0.05, 0.16, 0.36, 0.16, t::GOLD_BLOCK, None, 0, 0.0),
             bx(0.0, 3.32, 0.05, 0.16, 0.48, 0.16, t::GOLD_BLOCK, None, 0, 0.0),
             bx(0.24, 3.22, 0.05, 0.16, 0.36, 0.16, t::GOLD_BLOCK, None, 0, 0.0),
+        ],
+        MobKind::Lich => vec![
+            bx(0.0, 0.82, 0.0, 0.62, 1.28, 0.44, t::WOOL_WHITE + 7, None, 1, 0.0),
+            bx(0.0, 1.75, 0.02, 0.56, 0.56, 0.52, t::WOOL_WHITE + 7, Some(t::SKELETON_FACE), 0, 0.0),
+            bx(0.0, 2.08, 0.02, 0.5, 0.16, 0.46, t::GOLD_BLOCK, None, 0, 0.0),
+            bx(-0.16, 2.22, 0.02, 0.12, 0.2, 0.12, t::GOLD_BLOCK, None, 0, 0.0),
+            bx(0.0, 2.26, 0.02, 0.12, 0.26, 0.12, t::GOLD_BLOCK, None, 0, 0.0),
+            bx(0.16, 2.22, 0.02, 0.12, 0.2, 0.12, t::GOLD_BLOCK, None, 0, 0.0),
+            bx(0.0, 1.35, 0.0, 0.72, 0.16, 0.5, t::WOOL_WHITE + 6, None, 0, 0.0),
+            bx(-0.42, 1.22, 0.16, 0.16, 0.9, 0.2, t::WOOL_WHITE + 7, None, 0, 0.0),
+            bx(0.42, 1.22, 0.16, 0.16, 0.9, 0.2, t::WOOL_WHITE + 7, None, 0, 0.0),
+            bx(0.5, 1.1, 0.42, 0.08, 0.08, 1.35, t::STICK, None, 0, 0.0),
+            bx(0.5, 1.1, 0.84, 0.2, 0.2, 0.2, t::AMETHYST_BLOCK, None, 0, 0.0),
+        ],
+        MobKind::ArenaChampion => vec![
+            bx(-0.16, 0.42, 0.0, 0.24, 0.84, 0.26, t::IRON_INGOT, None, 1, 0.84),
+            bx(0.16, 0.42, 0.0, 0.24, 0.84, 0.26, t::IRON_INGOT, None, 2, 0.84),
+            bx(0.0, 1.2, 0.0, 0.58, 0.76, 0.34, t::GOLD_BLOCK, None, 0, 0.0),
+            bx(0.0, 1.05, -0.2, 0.56, 0.9, 0.08, t::WOOL_WHITE + 1, None, 0, 0.0),
+            bx(-0.4, 1.3, 0.1, 0.18, 0.62, 0.22, t::GOLD_BLOCK, None, 0, 0.0),
+            bx(0.4, 1.3, 0.1, 0.18, 0.62, 0.22, t::GOLD_BLOCK, None, 0, 0.0),
+            bx(0.0, 1.82, 0.02, 0.5, 0.5, 0.5, t::IRON_INGOT, Some(t::GOLEM_FACE), 0, 0.0),
+            bx(0.0, 2.16, 0.02, 0.14, 0.3, 0.3, t::WOOL_WHITE + 1, None, 0, 0.0),
+            bx(0.42, 1.25, 0.5, 0.1, 0.18, 1.0, t::IRON_INGOT, None, 0, 0.0),
         ],
         MobKind::Cat => {
             let mut v = vec![
@@ -1182,6 +1226,51 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                             m.attack_cooldown = 1.3;
                             player.damage(9.0);
                             player.vel += dir * 9.0 + Vec3::new(0.0, 5.5, 0.0);
+                            m.hurt_timer = 0.15;
+                        }
+                    }
+                    MobKind::Lich => {
+                        if horiz_dist < 7.0 {
+                            wish = -dir;
+                        } else if horiz_dist > 13.0 {
+                            wish = dir;
+                        }
+                        if m.shoot_timer <= 0.0 && horiz_dist < 22.0 {
+                            let eye = m.pos + Vec3::new(0.0, 1.8, 0.0);
+                            let t_flight = horiz_dist / 18.0;
+                            let body = player_feet + Vec3::new(0.0, PLAYER_HEIGHT * 0.5, 0.0);
+                            let base = (body + Vec3::new(0.0, 0.5 * 9.0 * t_flight * t_flight, 0.0) - eye).normalize_or_zero();
+                            if base != Vec3::ZERO {
+                                m.shoot_timer = 2.4;
+                                let side = Vec3::new(-base.z, 0.0, base.x).normalize_or_zero();
+                                for k in [-1.0f32, 1.0] {
+                                    let vdir = (base + side * (0.14 * k)).normalize_or_zero();
+                                    arrows.push(Arrow { pos: eye + vdir * 0.7, vel: vdir * 18.0, damage: 4.0, life: 6.0, friendly: false });
+                                }
+                                arrow_shots.push(eye + base * 0.7);
+                            }
+                        }
+                        if horiz_dist < 2.4 && to_player.y.abs() < 3.0 && m.attack_cooldown <= 0.0 {
+                            m.attack_cooldown = 1.2;
+                            player.damage(6.0);
+                            player.vel += dir * 5.0 + Vec3::new(0.0, 3.5, 0.0);
+                            m.hurt_timer = 0.15;
+                        }
+                    }
+                    MobKind::ArenaChampion => {
+                        if horiz_dist > 1.6 {
+                            wish = dir;
+                        }
+                        if m.leap_timer <= 0.0 && m.on_ground && (3.0..8.5).contains(&horiz_dist) {
+                            m.leap_timer = 2.6;
+                            m.vel.y = 7.4;
+                            m.vel.x += dir.x * 8.0;
+                            m.vel.z += dir.z * 8.0;
+                        }
+                        if horiz_dist < 2.4 && to_player.y.abs() < 2.6 && m.attack_cooldown <= 0.0 {
+                            m.attack_cooldown = 0.75;
+                            player.damage(7.0);
+                            player.vel += dir * 7.5 + Vec3::new(0.0, 4.5, 0.0);
                             m.hurt_timer = 0.15;
                         }
                     }

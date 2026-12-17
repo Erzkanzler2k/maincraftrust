@@ -105,6 +105,8 @@ pub const WINDMILL_CELL: i32 = 256;
 pub const LIGHTHOUSE_CELL: i32 = 320;
 pub const OASIS_CELL: i32 = 224;
 pub const PIER_CELL: i32 = 192;
+pub const CRYPT_CELL: i32 = 288;
+pub const ARENA_CELL: i32 = 320;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -2909,6 +2911,26 @@ impl World {
                 }
             }
         }
+        // ancient crypts (13x13: padding 8)
+        let (gx0, gx1) = ((x0 - 8).div_euclid(CRYPT_CELL), (x1 + 8).div_euclid(CRYPT_CELL));
+        let (gz0, gz1) = ((z0 - 8).div_euclid(CRYPT_CELL), (z1 + 8).div_euclid(CRYPT_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.crypt_site(gx, gz) {
+                    self.build_crypt(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // trial arenas (17x17: padding 10)
+        let (gx0, gx1) = ((x0 - 10).div_euclid(ARENA_CELL), (x1 + 10).div_euclid(ARENA_CELL));
+        let (gz0, gz1) = ((z0 - 10).div_euclid(ARENA_CELL), (z1 + 10).div_euclid(ARENA_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.arena_site(gx, gz) {
+                    self.build_arena(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
         // natural rock arches (13 along the span, 3 deep: padding 8)
         let (gx0, gx1) = ((x0 - 8).div_euclid(ROCK_ARCH_CELL), (x1 + 8).div_euclid(ROCK_ARCH_CELL));
         let (gz0, gz1) = ((z0 - 8).div_euclid(ROCK_ARCH_CELL), (z1 + 8).div_euclid(ROCK_ARCH_CELL));
@@ -3688,6 +3710,200 @@ impl World {
         for &(dx, dz) in &[(-3i32, 0i32), (3, 0), (0, -3), (-2, 3), (2, -3)] {
             self.stamp(blocks, cx, cz, wx + dx, y0 + 1, wz + dz, BLUE_FLOWER, false);
         }
+    }
+
+    /// Ancient Crypt site: a flat dry temperate cell one in three.
+    pub fn crypt_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(21000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * CRYPT_CELL + 40 + ((hv % 200) as i32);
+        let wz = gz * CRYPT_CELL + 40 + (((hv >> 8) % 200) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -6..=6i32 { for dx in -6..=6i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if !matches!(c.biome, Biome::Plains | Biome::Forest | Biome::DarkForest | Biome::Swamp | Biome::Moor | Biome::BirchGrove) {
+                return None;
+            }
+            if c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 18 || c.ravine > 0.2 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        if self.near_village(wx, wz, 14) || self.near_monument(wx, wz, 10) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_crypt(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        let s = self.seed.wrapping_add(21010);
+        let brick = |x: i32, y: i32, z: i32| -> u8 {
+            match hash3(x, y, z, s) % 100 {
+                0..=22 => MOSSY_COBBLE,
+                23..=40 => COBBLE,
+                _ => STONE_BRICKS,
+            }
+        };
+        for dz in -6..=6i32 { for dx in -6..=6i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, COBBLE, true);
+            }
+            let edge = dx.abs() == 6 || dz.abs() == 6;
+            let floor = if (dx + dz) % 6 == 0 { MOSSY_COBBLE } else { STONE_BRICKS };
+            self.stamp(blocks, cx, cz, gx, y0, gz, floor, true);
+            for y in 1..=8 {
+                self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true);
+            }
+            if edge {
+                let corner = dx.abs() == 6 && dz.abs() == 6;
+                for y in 1..=5 {
+                    let id = if corner { OBSIDIAN } else { brick(gx, y0 + y, gz) };
+                    self.stamp(blocks, cx, cz, gx, y0 + y, gz, id, true);
+                }
+            }
+            // stepped stone-brick roof with a gold-capped spire
+            let r = dx.abs().max(dz.abs());
+            if r <= 6 {
+                self.stamp(blocks, cx, cz, gx, y0 + 6, gz, brick(gx, y0 + 6, gz), true);
+            }
+            if dx.abs() <= 4 && dz.abs() <= 4 {
+                self.stamp(blocks, cx, cz, gx, y0 + 7, gz, if r <= 2 { OBSIDIAN } else { STONE_BRICKS }, true);
+            }
+            if dx.abs() <= 2 && dz.abs() <= 2 {
+                self.stamp(blocks, cx, cz, gx, y0 + 8, gz, STONE_BRICKS, true);
+            }
+        }}
+        // doorway on the +Z side
+        for dx in -1..=1i32 {
+            for y in 1..=3 {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + y, wz + 6, AIR, true);
+            }
+        }
+        // spire finial
+        self.stamp(blocks, cx, cz, wx, y0 + 9, wz, OBSIDIAN, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 10, wz, GOLD_BLOCK, true);
+        // interior pillars
+        for &(px, pz) in &[(-3i32, -3i32), (3, -3), (-3, 3), (3, 3)] {
+            for y in 1..=4 {
+                self.stamp(blocks, cx, cz, wx + px, y0 + y, wz + pz, OBSIDIAN, true);
+            }
+        }
+        // altar, guarantee chest and torches
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz, OBSIDIAN, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 2, wz, GOLD_BLOCK, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 3, wz, OBSIDIAN, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz - 3, CHEST, true);
+        for &(tx, tz) in &[(-4i32, -4i32), (4, -4), (-4, 4), (4, 4)] {
+            self.stamp(blocks, cx, cz, wx + tx, y0 + 1, wz + tz, TORCH, true);
+        }
+    }
+
+    /// Trial Arena site: a flat desert/savanna/badlands cell one in three.
+    pub fn arena_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(22000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * ARENA_CELL + 44 + ((hv % 220) as i32);
+        let wz = gz * ARENA_CELL + 44 + (((hv >> 8) % 220) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -8..=8i32 { for dx in -8..=8i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if !matches!(c.biome, Biome::Desert | Biome::Savanna | Biome::Badlands) { return None; }
+            if c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 18 || c.ravine > 0.2 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 6 { return None; }
+        if self.near_village(wx, wz, 14) || self.near_monument(wx, wz, 10) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_arena(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        let s = self.seed.wrapping_add(22010);
+        for dz in -8..=8i32 { for dx in -8..=8i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, SANDSTONE, true);
+            }
+            let ring = dx.abs().max(dz.abs());
+            let floor = if ring == 8 {
+                if (dx + dz) % 3 == 0 { COBBLE } else { STONE_BRICKS }
+            } else if (dx + dz).rem_euclid(4) == 0 {
+                STONE_BRICKS
+            } else if (dx - dz).rem_euclid(3) == 0 {
+                RED_SAND
+            } else {
+                SANDSTONE
+            };
+            self.stamp(blocks, cx, cz, gx, y0, gz, floor, true);
+            for y in 1..=9 {
+                self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true);
+            }
+            if ring == 8 {
+                let gate = (dx.abs() <= 1 && dz.abs() == 8) || (dz.abs() <= 1 && dx.abs() == 8);
+                for y in 1..=2 {
+                    let id = if gate {
+                        AIR
+                    } else if hash3(gx, y0 + y, gz, s) % 100 < 25 {
+                        SANDSTONE
+                    } else {
+                        STONE_BRICKS
+                    };
+                    self.stamp(blocks, cx, cz, gx, y0 + y, gz, id, true);
+                }
+                if (dx.abs() == 8 && dz.abs() == 8) || (dx.abs() == 8 && dz.abs() == 4) || (dz.abs() == 8 && dx.abs() == 4) {
+                    self.stamp(blocks, cx, cz, gx, y0 + 3, gz, SANDSTONE, true);
+                    self.stamp(blocks, cx, cz, gx, y0 + 4, gz, GOLD_BLOCK, true);
+                }
+            }
+        }}
+        // four tall corner pillars with torches
+        for &(px, pz) in &[(-5i32, -5i32), (5, -5), (-5, 5), (5, 5)] {
+            for y in 1..=6 {
+                self.stamp(blocks, cx, cz, wx + px, y0 + y, wz + pz, if y == 6 { GOLD_BLOCK } else { SANDSTONE }, true);
+            }
+            self.stamp(blocks, cx, cz, wx + px, y0 + 7, wz + pz, TORCH, true);
+        }
+        // prize pedestal with the arena chest
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz - 5, GOLD_BLOCK, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 2, wz - 5, CHEST, true);
+        // central brazier ring
+        for &(px, pz) in &[(-2i32, 0i32), (2, 0), (0, -2), (0, 2)] {
+            self.stamp(blocks, cx, cz, wx + px, y0 + 1, wz + pz, STONE_BRICKS, true);
+            self.stamp(blocks, cx, cz, wx + px, y0 + 2, wz + pz, TORCH, true);
+        }
+    }
+
+    /// True when (wx, wz) lies inside an Ancient Crypt footprint.
+    pub fn crypt_contains(&self, wx: i32, wz: i32) -> bool {
+        let gx = wx.div_euclid(CRYPT_CELL);
+        let gz = wz.div_euclid(CRYPT_CELL);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some((sx, sz, _)) = self.crypt_site(gx + dx, gz + dz) {
+                    if (wx - sx).abs() <= 7 && (wz - sz).abs() <= 7 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// True when (wx, wz) lies inside a Trial Arena footprint.
+    pub fn arena_contains(&self, wx: i32, wz: i32) -> bool {
+        let gx = wx.div_euclid(ARENA_CELL);
+        let gz = wz.div_euclid(ARENA_CELL);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some((sx, sz, _)) = self.arena_site(gx + dx, gz + dz) {
+                    if (wx - sx).abs() <= 9 && (wz - sz).abs() <= 9 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Autumn cabin site: a cabin standing in an autumn forest.
@@ -10009,6 +10225,83 @@ mod tests {
         assert_eq!(loaded.inv.accessories[1].map(|s| s.id), Some(crate::items::ITEM_RING_FORTUNE));
         assert_eq!(loaded.inv.accessories[2].map(|s| s.id), Some(crate::items::ITEM_AMULET_WARD));
         assert_eq!(loaded.inv.accessories[3].map(|s| s.id), Some(crate::items::ITEM_BELT_FEATHER));
+    }
+
+    #[test]
+    fn ancient_crypt_and_trial_arena_generate_with_chests() {
+        // --- Ancient Crypt ---
+        let mut crypt = None;
+        'cs: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13, 7, 21, 88, 314] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.crypt_site(gx, gz) {
+                        assert_eq!(Some(site), w.crypt_site(gx, gz), "crypt site deterministic");
+                        crypt = Some((seed, site));
+                        break 'cs;
+                    }
+                }
+            }
+        }
+        let (seed, (wx, wz, y0)) = crypt.expect("no crypt site found");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((wx >> 4) + dx, (wz >> 4) + dz);
+            }
+        }
+        let (mut bricks, mut obs, mut chests) = (0, 0, 0);
+        for z in (wz - 6)..=(wz + 6) {
+            for x in (wx - 6)..=(wx + 6) {
+                for y in (y0 + 1)..=(y0 + 10) {
+                    match w.get_block(x, y, z) {
+                        STONE_BRICKS => bricks += 1,
+                        OBSIDIAN => obs += 1,
+                        CHEST => chests += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(bricks > 100 && obs >= 5 && chests == 1, "crypt blocks: bricks {bricks} obs {obs} chests {chests}");
+        assert!(w.crypt_contains(wx, wz) && !w.crypt_contains(wx + 40, wz + 40));
+
+        // --- Trial Arena ---
+        let mut arena = None;
+        'arena: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13, 7, 21, 88, 314] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.arena_site(gx, gz) {
+                        assert_eq!(Some(site), w.arena_site(gx, gz), "arena site deterministic");
+                        arena = Some((seed, site));
+                        break 'arena;
+                    }
+                }
+            }
+        }
+        let (seed, (ax, az, ay)) = arena.expect("no arena site found");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((ax >> 4) + dx, (az >> 4) + dz);
+            }
+        }
+        let (mut sand, mut gold, mut chests) = (0, 0, 0);
+        for z in (az - 8)..=(az + 8) {
+            for x in (ax - 8)..=(ax + 8) {
+                for y in (ay + 1)..=(ay + 7) {
+                    match w.get_block(x, y, z) {
+                        SANDSTONE => sand += 1,
+                        GOLD_BLOCK => gold += 1,
+                        CHEST => chests += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(sand > 50 && gold >= 5 && chests == 1, "arena blocks: sand {sand} gold {gold} chests {chests}");
+        assert!(w.arena_contains(ax, az) && !w.arena_contains(ax + 60, az + 60));
     }
 
     #[test]

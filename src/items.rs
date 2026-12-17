@@ -198,6 +198,16 @@ pub const ITEM_AMULET_TIDE: u16 = 421;
 pub const ITEM_BELT_TRAVELER: u16 = 422;
 pub const ITEM_BELT_FEATHER: u16 = 423;
 pub const ITEM_BELT_STAMINA: u16 = 424;
+// bosses & dungeons batch
+pub const ITEM_LICH_CROWN: u16 = 425;
+pub const ITEM_ANCIENT_SIGIL: u16 = 426;
+pub const ITEM_SOULBLADE: u16 = 427;
+pub const ITEM_ARENA_CREST: u16 = 428;
+pub const ITEM_CHAMPION_BLADE: u16 = 429;
+pub const ITEM_LICH_IDOL: u16 = 430;
+pub const ITEM_ARENA_HORN: u16 = 431;
+pub const SOULBLADE_DUR: u16 = 1400;
+pub const CHAMPION_BLADE_DUR: u16 = 1100;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AccessoryKind {
@@ -434,6 +444,8 @@ pub fn enchant_valid(id: u16, kind: u8) -> bool {
                 | ITEM_CRYSTAL_BLADE
                 | ITEM_FROST_CLEAVER
                 | ITEM_VENOM_BLADE
+                | ITEM_SOULBLADE
+                | ITEM_CHAMPION_BLADE
         )
         || mod_weapon;
     let is_dig = matches!(tool, Some((ToolKind::Pickaxe | ToolKind::Axe | ToolKind::Shovel, _)));
@@ -509,6 +521,8 @@ impl ItemStack {
         } else if id == ITEM_FLAX_MACE { FLAX_MACE_DUR
         } else if id == ITEM_FROST_DAGGER { FROST_DAGGER_DUR
         } else if id == ITEM_TITAN_MAUL { TITAN_MAUL_DUR
+        } else if id == ITEM_SOULBLADE { SOULBLADE_DUR
+        } else if id == ITEM_CHAMPION_BLADE { CHAMPION_BLADE_DUR
         } else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
@@ -768,6 +782,13 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_BELT_TRAVELER => ItemProps { name: "TRAVELER'S BELT", tile: t::STRING, max_stack: 1, tool: None, food: None },
         ITEM_BELT_FEATHER => ItemProps { name: "FEATHER BELT", tile: t::WOOL_WHITE, max_stack: 1, tool: None, food: None },
         ITEM_BELT_STAMINA => ItemProps { name: "STAMINA BELT", tile: t::FOOD_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_LICH_CROWN => ItemProps { name: "LICH CROWN", tile: t::GOLD_BLOCK, max_stack: 16, tool: None, food: None },
+        ITEM_ANCIENT_SIGIL => ItemProps { name: "ANCIENT SIGIL", tile: t::AMETHYST_BLOCK, max_stack: 16, tool: None, food: None },
+        ITEM_SOULBLADE => ItemProps { name: "SOULBLADE", tile: t::OBSIDIAN_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_ARENA_CREST => ItemProps { name: "ARENA CREST", tile: t::GOLD_INGOT, max_stack: 16, tool: None, food: None },
+        ITEM_CHAMPION_BLADE => ItemProps { name: "CHAMPION BLADE", tile: t::TOOL_BASE + 15, max_stack: 1, tool: None, food: None },
+        ITEM_LICH_IDOL => ItemProps { name: "LICH IDOL", tile: t::SKELETON_FACE, max_stack: 4, tool: None, food: None },
+        ITEM_ARENA_HORN => ItemProps { name: "ARENA HORN", tile: t::BONE, max_stack: 4, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -884,6 +905,8 @@ fn base_attack_damage(held: Option<ItemStack>) -> f32 {
         Some(ITEM_FLAX_MACE) => 10.0,
         Some(ITEM_FROST_DAGGER) => 7.0,
         Some(ITEM_TITAN_MAUL) => 13.5,
+        Some(ITEM_SOULBLADE) => 12.0,
+        Some(ITEM_CHAMPION_BLADE) => 11.5,
         _ => match held.and_then(|s| tool_info(s.id)) {
             Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
             Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
@@ -921,6 +944,8 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
         Some(ITEM_FLAX_MACE) => 0.95,
         Some(ITEM_FROST_DAGGER) => 0.25,
         Some(ITEM_TITAN_MAUL) => 1.05,
+        Some(ITEM_SOULBLADE) => 0.55,
+        Some(ITEM_CHAMPION_BLADE) => 0.45,
         _ => 0.42,
     }
 }
@@ -947,6 +972,8 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
         Some(ITEM_FLAX_MACE) => 0.3,
         Some(ITEM_FROST_DAGGER) => 0.3,
         Some(ITEM_TITAN_MAUL) => 0.6,
+        Some(ITEM_SOULBLADE) => 0.5,
+        Some(ITEM_CHAMPION_BLADE) => 0.7,
         _ => 0.0,
     }
 }
@@ -954,7 +981,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE | ITEM_GRAPPLING_HOOK | ITEM_SCYTHE | ITEM_WAR_MAUL | ITEM_DIAMOND_DRILL | ITEM_KATANA | ITEM_PIKE | ITEM_FLAX_MACE | ITEM_FROST_DAGGER | ITEM_TITAN_MAUL)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE | ITEM_GRAPPLING_HOOK | ITEM_SCYTHE | ITEM_WAR_MAUL | ITEM_DIAMOND_DRILL | ITEM_KATANA | ITEM_PIKE | ITEM_FLAX_MACE | ITEM_FROST_DAGGER | ITEM_TITAN_MAUL | ITEM_SOULBLADE | ITEM_CHAMPION_BLADE)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -1105,6 +1132,8 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::CrystalWarden => vec![ItemStack::new(ITEM_CRYSTAL_HEART, 2 + rng.int(2) as u8)],
         MobKind::FrostTitan => vec![ItemStack::new(ITEM_TITAN_HEART, 2 + rng.int(2) as u8)],
         MobKind::SkyWarden => vec![ItemStack::new(ITEM_SKY_HEART, 2 + rng.int(2) as u8)],
+        MobKind::Lich => vec![ItemStack::new(ITEM_LICH_CROWN, 1), ItemStack::new(ITEM_ANCIENT_SIGIL, 1 + rng.int(2) as u8)],
+        MobKind::ArenaChampion => vec![ItemStack::new(ITEM_ARENA_CREST, 1 + rng.int(2) as u8)],
         MobKind::Creeper => vec![ItemStack::new(ITEM_GUNPOWDER, 1 + rng.int(2) as u8)],
         MobKind::Bat | MobKind::Wolf | MobKind::Horse | MobKind::Cat => vec![],
     };
@@ -1896,6 +1925,17 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["BS", "S "],
             key: key(vec![('B', Item(ITEM_BREAD)), ('S', Item(ITEM_STRING))]),
         });
+        // boss loot crafting
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_SOULBLADE, 1),
+            pattern: &["C", "A", "S"],
+            key: key(vec![('C', Item(ITEM_LICH_CROWN)), ('A', Item(ITEM_ANCIENT_SIGIL)), ('S', Item(ITEM_STEEL_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_CHAMPION_BLADE, 1),
+            pattern: &["C", "S", "T"],
+            key: key(vec![('C', Item(ITEM_ARENA_CREST)), ('S', Item(ITEM_STEEL_INGOT)), ('T', Item(ITEM_STICK))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
@@ -2327,6 +2367,77 @@ pub fn treasure_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
     chest
 }
 
+/// Ancient Crypt chest: guaranteed Lich Idol to summon the Ancient Lich, plus grave goods.
+pub fn crypt_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, count: u8) {
+        let stack = ItemStack::new(id, count.max(1));
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0xC1A7)) as u64) | 1);
+    let mut chest = ChestState::default();
+    put(&mut rng, &mut chest, ITEM_LICH_IDOL, 1);
+    let bones = 3 + rng.int(4) as u8;
+    put(&mut rng, &mut chest, ITEM_BONE, bones);
+    let gold = 2 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_GOLD_INGOT, gold);
+    let coal = 4 + rng.int(5) as u8;
+    put(&mut rng, &mut chest, ITEM_COAL, coal);
+    let iron = 2 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_IRON_INGOT, iron);
+    if rng.int(2) == 0 {
+        let n = 2 + rng.int(3) as u8;
+        put(&mut rng, &mut chest, ITEM_AMETHYST_SHARD, n);
+    }
+    if rng.int(3) == 0 {
+        let n = 1 + rng.int(2) as u8;
+        put(&mut rng, &mut chest, ITEM_DIAMOND, n);
+    }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count); }
+    chest
+}
+
+/// Trial Arena chest: guaranteed Arena Horn to summon the Arena Champion, plus prize stock.
+pub fn arena_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, count: u8) {
+        let stack = ItemStack::new(id, count.max(1));
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0xA2E7A)) as u64) | 1);
+    let mut chest = ChestState::default();
+    put(&mut rng, &mut chest, ITEM_ARENA_HORN, 1);
+    let gold = 3 + rng.int(4) as u8;
+    put(&mut rng, &mut chest, ITEM_GOLD_INGOT, gold);
+    let steel = 1 + rng.int(2) as u8;
+    put(&mut rng, &mut chest, ITEM_STEEL_INGOT, steel);
+    let steak = 2 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, FOOD_ITEM_BASE + 3, steak);
+    let iron = 3 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_IRON_INGOT, iron);
+    if rng.int(2) == 0 {
+        let n = 1 + rng.int(2) as u8;
+        put(&mut rng, &mut chest, ITEM_DIAMOND, n);
+    }
+    if rng.int(3) == 0 { put(&mut rng, &mut chest, ITEM_RUBY, 1); }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count); }
+    chest
+}
+
 /// Loot for any generated chest that has no stored state yet: underground chests (dungeons,
 /// mineshafts) use the deeper table, surface ones (villages) the village table.
 pub fn generated_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
@@ -2363,6 +2474,30 @@ mod tests {
         assert!(recipes().iter().any(|r| r.result.id == ITEM_FERTILIZER));
         assert!(recipes().iter().any(|r| r.result.id == ITEM_FARMERS_PIE));
         assert_eq!(item_props(ITEM_GARDEN_SALAD).food, Some((9.0, false)));
+    }
+
+    #[test]
+    fn dungeon_loot_recipes_and_boss_drops() {
+        let c = crypt_chest_loot(7, 10, 80, 20);
+        assert!(c.slots.iter().flatten().any(|s| s.id == ITEM_LICH_IDOL), "crypt chest holds Lich Idol");
+        let a = arena_chest_loot(7, 10, 80, 20);
+        assert!(a.slots.iter().flatten().any(|s| s.id == ITEM_ARENA_HORN), "arena chest holds Arena Horn");
+        let mut rng = Rng::new(3);
+        let l = mob_loot(MobKind::Lich, &mut rng);
+        assert!(l.iter().any(|s| s.id == ITEM_LICH_CROWN));
+        assert!(l.iter().any(|s| s.id == ITEM_ANCIENT_SIGIL));
+        let l2 = mob_loot(MobKind::ArenaChampion, &mut rng);
+        assert!(l2.iter().any(|s| s.id == ITEM_ARENA_CREST));
+        assert!(recipes().iter().any(|r| r.result.id == ITEM_SOULBLADE));
+        assert!(recipes().iter().any(|r| r.result.id == ITEM_CHAMPION_BLADE));
+        assert!(attack_damage(Some(ItemStack::new(ITEM_SOULBLADE, 1))) >= 12.0);
+        assert!(attack_damage(Some(ItemStack::new(ITEM_CHAMPION_BLADE, 1))) >= 11.0);
+        assert_eq!(ItemStack::new(ITEM_SOULBLADE, 1).dur, SOULBLADE_DUR);
+        assert_eq!(ItemStack::new(ITEM_CHAMPION_BLADE, 1).dur, CHAMPION_BLADE_DUR);
+        assert!(is_durable_held(ITEM_SOULBLADE) && is_durable_held(ITEM_CHAMPION_BLADE));
+        assert!(enchant_valid(ITEM_SOULBLADE, ENCH_SHARPNESS));
+        assert!(MobKind::from_index(24) == Some(MobKind::Lich));
+        assert!(MobKind::from_index(25) == Some(MobKind::ArenaChampion));
     }
 
     #[test]

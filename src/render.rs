@@ -2771,6 +2771,13 @@ impl Renderer {
     fn generated_chest_loot_at(&self, pos: (i32, i32, i32)) -> items::ChestState {
         use crate::world::Biome::*;
         let seed = self.world.seed;
+        // dungeon-specific loot tables (guaranteed boss-summon item)
+        if self.world.crypt_contains(pos.0, pos.2) {
+            return items::crypt_chest_loot(seed, pos.0, pos.1, pos.2);
+        }
+        if self.world.arena_contains(pos.0, pos.2) {
+            return items::arena_chest_loot(seed, pos.0, pos.1, pos.2);
+        }
         let biome = self.world.column_info(pos.0, pos.2).biome;
         match biome {
             Ocean | Beach | Glacier | CrystalFields if pos.1 >= 48 => items::treasure_chest_loot(seed, pos.0, pos.1, pos.2),
@@ -2932,6 +2939,16 @@ impl Renderer {
             items::ITEM_DRAGON_EGG => self.ach("dragon"),
             items::ITEM_METEOR_SHARD => self.ach("meteor"),
             _ => {}
+        }
+    }
+
+    /// On-hit weapon perks (Soulblade heals the wielder).
+    fn weapon_on_hit(&mut self, held: Option<ItemStack>) {
+        if let Some(h) = held {
+            if h.id == items::ITEM_SOULBLADE && self.player.health > 0.0 {
+                self.player.health = (self.player.health + 1.5).min(self.player.max_health);
+                self.spawn_particles_at(self.player.pos + Vec3::new(0.0, 1.1, 0.0), atlas::t::WOOL_WHITE + 6, 4);
+            }
         }
     }
 
@@ -5019,6 +5036,12 @@ impl Renderer {
                     } else if kind == mobs::MobKind::SkyWarden {
                         self.ach("sky_warden");
                         self.toast = Some(("SKY WARDEN DEFEATED!".into(), 2.8));
+                    } else if kind == mobs::MobKind::Lich {
+                        self.ach("lich");
+                        self.toast = Some(("ANCIENT LICH DEFEATED!".into(), 2.8));
+                    } else if kind == mobs::MobKind::ArenaChampion {
+                        self.ach("champion");
+                        self.toast = Some(("ARENA CHAMPION DEFEATED!".into(), 2.8));
                     }
                 }
                 // hunt contract progress
@@ -7067,6 +7090,18 @@ impl Renderer {
                         "SKY WARDEN AWAKENED!",
                         atlas::t::SEA_LANTERN,
                     )),
+                    items::ITEM_LICH_IDOL => Some((
+                        mobs::MobKind::Lich,
+                        "AN ANCIENT LICH ALREADY ROAMS",
+                        "ANCIENT LICH AWAKENED!",
+                        atlas::t::SKELETON_FACE,
+                    )),
+                    items::ITEM_ARENA_HORN => Some((
+                        mobs::MobKind::ArenaChampion,
+                        "AN ARENA CHAMPION ALREADY ROAMS",
+                        "ARENA CHAMPION AWAKENED!",
+                        atlas::t::GOLD_BLOCK,
+                    )),
                     _ => None,
                 };
                 if let Some((kind, already_msg, wake_msg, tile)) = boss {
@@ -7476,6 +7511,7 @@ impl Renderer {
                 self.world.add_reputation(village, villagers::REP_HIT_LOSS);
                 self.spawn_particles_at(point, atlas::t::WOOL_WHITE + 1, 8);
                 self.audio.play(Sfx::VillagerHurt, Some(point));
+                self.weapon_on_hit(held);
                 if held.map_or(false, |s| items::is_durable_held(s.id)) && !creative {
                     if self.damage_held_tool(1) {
                         self.audio.play(Sfx::ToolBreak, None);
@@ -7503,9 +7539,11 @@ impl Renderer {
                     mob.health -= dmg;
                     mob.hurt_timer = 0.35;
                     mob.flee_timer = 6.0;
-                    mob.vel.x += dirh.x * 5.0;
-                    mob.vel.z += dirh.z * 5.0;
-                    mob.vel.y = 4.5;
+                    let champ = held.map_or(false, |s| s.id == items::ITEM_CHAMPION_BLADE);
+                    let kb = if champ { 7.5 } else { 5.0 };
+                    mob.vel.x += dirh.x * kb;
+                    mob.vel.z += dirh.z * kb;
+                    mob.vel.y = if champ { 5.5 } else { 4.5 };
                     let fire_lvl = held.map_or(0, |s| items::ench_level(&s, items::ENCH_FIRE_ASPECT));
                     if fire_lvl > 0 && mob.health > 0.0 {
                         mob.burning = mob.burning.max(2.0 + fire_lvl as f32);
@@ -7528,6 +7566,7 @@ impl Renderer {
                 }
                 self.spawn_particles_at(point, tile, 9);
                 self.audio.play(Sfx::MobHurt(mob_kind), Some(point));
+                self.weapon_on_hit(held);
                 if held.map_or(false, |s| items::is_durable_held(s.id)) && !creative {
                     if self.damage_held_tool(1) {
                         self.audio.play(Sfx::ToolBreak, None);
@@ -7553,6 +7592,7 @@ impl Renderer {
                 }
                 self.spawn_particles_at(point, atlas::t::WOOL_WHITE + 1, 8);
                 self.audio.play(Sfx::PlayerHurt, Some(point));
+                self.weapon_on_hit(held);
                 if held.map_or(false, |s| items::is_durable_held(s.id)) && !creative {
                     if self.damage_held_tool(1) {
                         self.audio.play(Sfx::ToolBreak, None);
@@ -9314,6 +9354,8 @@ impl Renderer {
             } else if st.id == items::ITEM_FLAX_MACE { items::FLAX_MACE_DUR as f32
             } else if st.id == items::ITEM_FROST_DAGGER { items::FROST_DAGGER_DUR as f32
             } else if st.id == items::ITEM_TITAN_MAUL { items::TITAN_MAUL_DUR as f32
+            } else if st.id == items::ITEM_SOULBLADE { items::SOULBLADE_DUR as f32
+            } else if st.id == items::ITEM_CHAMPION_BLADE { items::CHAMPION_BLADE_DUR as f32
             } else {
                 0.0
             };
@@ -9349,6 +9391,10 @@ impl Renderer {
             s.push_str(&format!(" - DURABILITY {}/{}", st.dur, max));
         } else if st.id == items::ITEM_BOW {
             s.push_str(&format!(" - DURABILITY {}/{}", st.dur, items::BOW_DURABILITY));
+        } else if st.id == items::ITEM_SOULBLADE {
+            s.push_str(&format!(" - DURABILITY {}/{}", st.dur, items::SOULBLADE_DUR));
+        } else if st.id == items::ITEM_CHAMPION_BLADE {
+            s.push_str(&format!(" - DURABILITY {}/{}", st.dur, items::CHAMPION_BLADE_DUR));
         }
         if st.ench != 0 {
             s.push_str(&format!(" - {}", items::enchant_summary(st.ench)));
