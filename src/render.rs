@@ -224,6 +224,7 @@ enum ThrownKind {
     Knife,
     Axe,
     Bomb,
+    Smoke,
 }
 
 /// A thrown knife / axe / bomb in flight.
@@ -5452,10 +5453,87 @@ impl Renderer {
         }
     }
 
+    fn use_recall_pearl(&mut self, creative: bool) {
+        if self.world.dimension != Dimension::Overworld {
+            self.toast = Some(("CANNOT RECALL HERE".into(), 1.4));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        let sx = self.player.spawn.x.floor() as i32;
+        let sz = self.player.spawn.z.floor() as i32;
+        self.world.ensure_chunk(sx >> 4, sz >> 4);
+        let h = self.world.column_info(sx, sz).height;
+        let old = self.player.pos;
+        self.player.pos = Vec3::new(sx as f32 + 0.5, h as f32 + 1.05, sz as f32 + 0.5);
+        self.player.vel = Vec3::ZERO;
+        self.player.fall_distance = 0.0;
+        if !creative {
+            self.consume_held(1);
+        }
+        self.spawn_particles_at(old + Vec3::new(0.0, 1.0, 0.0), atlas::t::END_PORTAL, 16);
+        self.spawn_particles_at(self.player.pos + Vec3::new(0.0, 1.0, 0.0), atlas::t::END_PORTAL, 16);
+        self.audio.play(Sfx::UiOpen, None);
+        self.toast = Some(("RECALLED TO SPAWN".into(), 1.8));
+    }
+
+    fn use_healing_salve(&mut self, creative: bool) {
+        if self.player.health >= self.player.max_health - 0.01 {
+            self.toast = Some(("FULL HEALTH".into(), 1.2));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        self.player.health = (self.player.health + 6.0).min(self.player.max_health);
+        if !creative {
+            self.consume_held(1);
+        }
+        self.spawn_particles_at(self.player.pos + Vec3::new(0.0, 1.0, 0.0), atlas::t::CAVE_MOSS, 14);
+        self.audio.play(Sfx::Eat, None);
+        self.toast = Some(("SALVE APPLIED".into(), 1.4));
+    }
+
+    fn use_cloud_feather(&mut self, creative: bool) {
+        self.player.vel.y = self.player.vel.y.max(12.0);
+        self.player.fall_distance = 0.0;
+        if !creative {
+            self.consume_held(1);
+        }
+        self.spawn_particles_at(self.player.pos + Vec3::new(0.0, 0.2, 0.0), atlas::t::WOOL_WHITE, 14);
+        self.audio.play(Sfx::UiOpen, None);
+        self.toast = Some(("CLOUD BOOST!".into(), 1.4));
+    }
+
+    fn smoke_burst(&mut self, center: Vec3) {
+        for _ in 0..46 {
+            let a = self.mob_rng.f32() * std::f32::consts::TAU;
+            let el = (self.mob_rng.f32() - 0.5) * std::f32::consts::PI;
+            let speed = 0.8 + self.mob_rng.f32() * 2.6;
+            let life = 1.2 + self.mob_rng.f32() * 1.2;
+            let j = 0.55 + self.mob_rng.f32() * 0.25;
+            self.particles.push(Particle {
+                pos: center,
+                vel: Vec3::new(a.cos() * el.cos() * speed, el.sin() * speed + 0.5, a.sin() * el.cos() * speed),
+                life,
+                max_life: life,
+                color: [0.5 * j, 0.5 * j, 0.55 * j, 1.0],
+                gravity: -0.3,
+            });
+        }
+        for m in self.mobs.iter_mut() {
+            if m.health > 0.0 && m.pos.distance(center) < 7.0 {
+                let away = (m.pos - center).normalize_or_zero();
+                m.vel += away * 2.0;
+                m.attack_cooldown = m.attack_cooldown.max(3.0);
+                m.fuse = 0.0;
+            }
+        }
+        self.audio.play(Sfx::CreeperHiss, Some(center));
+    }
+
     fn throw_item(&mut self, id: u16, creative: bool) {
         let (kind, speed) = match id {
             items::ITEM_THROWING_KNIFE => (ThrownKind::Knife, 28.0),
             items::ITEM_THROWING_AXE => (ThrownKind::Axe, 22.0),
+            items::ITEM_SMOKE_BOMB => (ThrownKind::Smoke, 16.0),
             _ => (ThrownKind::Bomb, 16.0),
         };
         let dir = self.player.forward();
@@ -5464,7 +5542,7 @@ impl Renderer {
             pos: eye + dir * 0.6,
             vel: dir * speed + Vec3::new(0.0, 1.2, 0.0),
             kind,
-            life: if kind == ThrownKind::Bomb { 2.2 } else { 3.5 },
+            life: if kind == ThrownKind::Bomb { 2.2 } else if kind == ThrownKind::Smoke { 1.6 } else { 3.5 },
             trail: 0.0,
         });
         if !creative {
@@ -5530,7 +5608,11 @@ impl Renderer {
                 let t = &self.thrown[i];
                 (t.pos, t.vel, t.kind, t.life, t.trail)
             };
-            let gravity = if kind == ThrownKind::Bomb { 13.0 } else { 9.0 };
+            let gravity = match kind {
+                ThrownKind::Bomb => 13.0,
+                ThrownKind::Smoke => 7.0,
+                _ => 9.0,
+            };
             let nvel = Vec3::new(vel.x, vel.y - gravity * dt, vel.z);
             let steps = ((nvel.length() * dt) / 0.3).ceil().max(1.0) as usize;
             let step_dt = dt / steps as f32;
@@ -5560,6 +5642,7 @@ impl Renderer {
                     ThrownKind::Knife => self.throw_hit(h, 6.0, 3.0),
                     ThrownKind::Axe => self.throw_hit(h, 8.0, 5.0),
                     ThrownKind::Bomb => self.bomb_explode(h),
+                    ThrownKind::Smoke => self.smoke_burst(h),
                 }
                 self.thrown.remove(i);
                 continue;
@@ -5568,6 +5651,8 @@ impl Renderer {
             if life <= 0.0 {
                 if kind == ThrownKind::Bomb {
                     self.bomb_explode(p);
+                } else if kind == ThrownKind::Smoke {
+                    self.smoke_burst(p);
                 }
                 self.thrown.remove(i);
                 continue;
@@ -5580,6 +5665,7 @@ impl Renderer {
                     ThrownKind::Knife => [0.9, 0.92, 0.96, 1.0],
                     ThrownKind::Axe => [0.7, 0.75, 0.82, 1.0],
                     ThrownKind::Bomb => [0.35, 0.35, 0.38, 1.0],
+                    ThrownKind::Smoke => [0.5, 0.5, 0.55, 1.0],
                 };
                 self.particles.push(Particle {
                     pos: p,
@@ -6372,8 +6458,25 @@ impl Renderer {
                         self.launch_firework(creative);
                         rclick_used = true;
                     }
-                    items::ITEM_THROWING_KNIFE | items::ITEM_THROWING_AXE | items::ITEM_BOMB => {
+                    items::ITEM_THROWING_KNIFE | items::ITEM_THROWING_AXE | items::ITEM_BOMB | items::ITEM_SMOKE_BOMB => {
                         self.throw_item(st.id, creative);
+                        rclick_used = true;
+                    }
+                    items::ITEM_RECALL_PEARL => {
+                        self.use_recall_pearl(creative);
+                        rclick_used = true;
+                    }
+                    items::ITEM_HEALING_SALVE => {
+                        self.use_healing_salve(creative);
+                        rclick_used = true;
+                    }
+                    items::ITEM_CRAFTING_KIT => {
+                        self.open_inventory(InvUi::Survival { table: true });
+                        self.audio.play(Sfx::OpenStation(CRAFTING_TABLE), None);
+                        rclick_used = true;
+                    }
+                    items::ITEM_CLOUD_FEATHER => {
+                        self.use_cloud_feather(creative);
                         rclick_used = true;
                     }
                     _ => {}
@@ -6467,9 +6570,14 @@ impl Renderer {
                 self.audio.play(Sfx::UiClick, None);
                 rclick_used = true;
             } else if let Some(bob) = self.find_water_target(eye, dir) {
+                let mut wait = 2.0 + self.mob_rng.f32() * 4.0;
+                if self.player.inv.count(items::ITEM_FISH_BAIT) > 0 {
+                    self.player.inv.remove_item(items::ITEM_FISH_BAIT, 1);
+                    wait *= 0.45;
+                }
                 self.fishing = Some(FishingState {
                     bobber: bob,
-                    wait: 2.0 + self.mob_rng.f32() * 4.0,
+                    wait,
                     window: 0.0,
                     biting: false,
                     cast_from: eye,
@@ -6824,6 +6932,9 @@ impl Renderer {
                             if h_item.id == items::ITEM_GOLDEN_BREAD {
                                 self.player.add_effect(items::EFFECT_REGEN, 8.0);
                             }
+                            if h_item.id == items::ITEM_GOLDEN_FISH_STEW {
+                                self.player.add_effect(items::EFFECT_REGEN, 5.0);
+                            }
                             self.audio.play(Sfx::Eat, None);
                             let name = items::item_props(h_item.id).name;
                             if rotten && self.mob_rng.f32() < 0.3 {
@@ -7105,7 +7216,11 @@ impl Renderer {
                 self.scatter_item(c, drop);
             }
             if let Some(h) = held {
-                if let Some((kind, _)) = items::tool_info(h.id) {
+                if h.id == items::ITEM_DIAMOND_DRILL {
+                    if self.damage_held_tool(1) {
+                        self.audio.play(Sfx::ToolBreak, None);
+                    }
+                } else if let Some((kind, _)) = items::tool_info(h.id) {
                     let (want, _) = items::block_mining(id);
                     if kind != ToolKind::Sword && want == Some(kind) {
                         if self.damage_held_tool(1) {
@@ -8591,6 +8706,12 @@ impl Renderer {
             } else if st.id == items::ITEM_GRAPPLING_HOOK { items::GRAPPLING_HOOK_DUR as f32
             } else if st.id == items::ITEM_SCYTHE { items::SCYTHE_DUR as f32
             } else if st.id == items::ITEM_WAR_MAUL { items::WAR_MAUL_DUR as f32
+            } else if st.id == items::ITEM_DIAMOND_DRILL { items::DRILL_DUR as f32
+            } else if st.id == items::ITEM_KATANA { items::KATANA_DUR as f32
+            } else if st.id == items::ITEM_PIKE { items::PIKE_DUR as f32
+            } else if st.id == items::ITEM_FLAX_MACE { items::FLAX_MACE_DUR as f32
+            } else if st.id == items::ITEM_FROST_DAGGER { items::FROST_DAGGER_DUR as f32
+            } else if st.id == items::ITEM_TITAN_MAUL { items::TITAN_MAUL_DUR as f32
             } else {
                 0.0
             };
@@ -10339,6 +10460,10 @@ fn append_thrown_items(items: &[ThrownItem], verts: &mut Vec<Vertex>, indices: &
             ThrownKind::Bomb => {
                 let s = 0.3 + 0.05 * (t.life * 14.0).sin();
                 push_dyn_box(verts, indices, t.pos, [s, s, s], t.life * 4.0, atlas::t::TNT);
+            }
+            ThrownKind::Smoke => {
+                let s = 0.26 + 0.04 * (t.life * 14.0).sin();
+                push_dyn_box(verts, indices, t.pos, [s, s, s], t.life * 4.0, atlas::t::WOOL_WHITE + 7);
             }
         }
     }

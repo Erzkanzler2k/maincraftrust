@@ -330,6 +330,39 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   Shift+клик работают как раньше (действие применяется на отпускании кнопки, если не было
   протягивания).
 
+## Ещё 20 предметов и крафтов (партия 4)
+
+**Материалы и броня**
+- **Titan Alloy** (Titan Heart + Steel Ingot → 2 шт.) — сплав с Фрост Титана.
+- **Titan Armor** (tier 4, id 403–406): шлем/нагрудник/поножи/ботинки — **5/12/9/5** брони,
+  прочность 520–760, рецепты из Titan Alloy по обычным схемам брони (визуал алмазной).
+
+**Оружие**
+- **Katana** (2 Steel Ingot + палка): урон 9.5, замах 0.32 с, дальность +0.4, прочн. 600.
+- **Pike** (3 железа + 2 палки): урон 8.5, замах 0.75 с, дальность **+2.5**, прочн. 450.
+- **Flanged Mace** (3 Steel Ingot + 2 палки): урон 10.0, замах 0.95 с, дальность +0.3, прочн. 800.
+- **Frost Dagger** (сапфир + палка): урон 7.0, замах 0.25 с, дальность +0.3, прочн. 350.
+- **Titan Maul** (3 Titan Alloy + 2 палки): урон **13.5**, замах 1.05 с, дальность +0.6, прочн. 1200.
+
+**Инструменты и утилиты**
+- **Diamond Drill** (3 алмаза + 2 Steel Ingot + палка, прочн. 1200): кирка со скоростью
+  **14** (быстрее алмазной 8), добывает всё, что берёт алмазная кирка.
+- **Recall Pearl** (Ender Pearl + золото → 2 шт., стак 4): ПКМ в Overworld — мгновенный
+  возврат к точке спавна.
+- **Healing Salve** (белый + синий цветок + пещерный мох → 2 шт.): ПКМ лечит +6 HP.
+- **Crafting Kit** (железо + верстак): ПКМ открывает сетку крафта 3×3 где угодно.
+- **Cloud Feather** (Mana Crystal + нить → 2 шт.): ПКМ — прыжок вверх (скорость 12).
+- **Fish Bait** (нить + гнилая плоть → 4 шт.): при забросе удочки расходуется и сокращает
+  ожидание поклёвки на 55%.
+- **Smoke Bomb** (порох + нить + уголь → 2 шт.): дымовая граната — облако дыма, отбрасывает
+  и сбивает атаку мобов в радиусе 7 на 3 с.
+
+**Еда и зелья**
+- **Steak Sandwich** (стейк + хлеб): +11 сытости.
+- **Golden Fish Stew** (Golden Fish + Fish Stew): +14 сытости и регенерация 5 с.
+- **Potion of Regeneration** — варится из пустой бутылки + Golden Fish + одуванчик:
+  регенерация 25 с.
+
 ## Ещё 20+ предметов (партия 3)
 
 **Метательное и взрывное**
@@ -1429,8 +1462,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4)
 ```
 
 ## Чего пока нет

@@ -152,6 +152,30 @@ pub const ITEM_PARACHUTE: u16 = 381;
 pub const GRAPPLING_HOOK_DUR: u16 = 220;
 pub const SCYTHE_DUR: u16 = 500;
 pub const WAR_MAUL_DUR: u16 = 700;
+// batch 4 items
+pub const ITEM_RECALL_PEARL: u16 = 382;
+pub const ITEM_DIAMOND_DRILL: u16 = 383;
+pub const ITEM_HEALING_SALVE: u16 = 384;
+pub const ITEM_STEAK_SANDWICH: u16 = 385;
+pub const ITEM_SMOKE_BOMB: u16 = 386;
+pub const ITEM_TITAN_ALLOY: u16 = 387;
+pub const ITEM_KATANA: u16 = 388;
+pub const ITEM_PIKE: u16 = 389;
+pub const ITEM_FLAX_MACE: u16 = 390;
+pub const ITEM_FROST_DAGGER: u16 = 391;
+pub const ITEM_CRAFTING_KIT: u16 = 392;
+pub const ITEM_GOLDEN_FISH_STEW: u16 = 393;
+pub const ITEM_POTION_REGEN: u16 = 394;
+pub const ITEM_CLOUD_FEATHER: u16 = 395;
+pub const ITEM_FISH_BAIT: u16 = 396;
+pub const ITEM_TITAN_MAUL: u16 = 397;
+pub const TITAN_ARMOR_BASE: u16 = 403;
+pub const DRILL_DUR: u16 = 1200;
+pub const KATANA_DUR: u16 = 600;
+pub const PIKE_DUR: u16 = 450;
+pub const FLAX_MACE_DUR: u16 = 800;
+pub const FROST_DAGGER_DUR: u16 = 350;
+pub const TITAN_MAUL_DUR: u16 = 1200;
 
 // ---- enchantments ----
 pub const ENCH_SHARPNESS: u8 = 0;
@@ -207,7 +231,9 @@ pub fn migrate_legacy_item_id(id: u16) -> u16 {
 pub const BOW_DURABILITY: u16 = 384;
 
 pub fn armor_item(tier: u8, kind: u8) -> u16 {
-    if tier >= 3 {
+    if tier >= 4 {
+        TITAN_ARMOR_BASE + kind.min(3) as u16
+    } else if tier == 3 {
         STEEL_ARMOR_BASE + kind.min(3) as u16
     } else {
         ARMOR_ITEM_BASE + tier.min(2) as u16 * 4 + kind.min(3) as u16
@@ -221,6 +247,8 @@ pub fn armor_info(id: u16) -> Option<(u8, u8)> {
         Some((k % 4, k / 4))
     } else if (STEEL_ARMOR_BASE..STEEL_ARMOR_BASE + 4).contains(&id) {
         Some(((id - STEEL_ARMOR_BASE) as u8, 3))
+    } else if (TITAN_ARMOR_BASE..TITAN_ARMOR_BASE + 4).contains(&id) {
+        Some(((id - TITAN_ARMOR_BASE) as u8, 4))
     } else {
         None
     }
@@ -228,14 +256,14 @@ pub fn armor_info(id: u16) -> Option<(u8, u8)> {
 
 /// Damage-reduction points per piece: wool [1,3,2,1], iron [2,6,5,2], diamond [3,8,6,3].
 pub fn armor_points(tier: u8, kind: u8) -> u8 {
-    let table: [[u8; 4]; 4] = [[1, 3, 2, 1], [2, 6, 5, 2], [3, 8, 6, 3], [4, 10, 8, 4]];
-    table[tier.min(3) as usize][kind.min(3) as usize]
+    let table: [[u8; 4]; 5] = [[1, 3, 2, 1], [2, 6, 5, 2], [3, 8, 6, 3], [4, 10, 8, 4], [5, 12, 9, 5]];
+    table[tier.min(4) as usize][kind.min(3) as usize]
 }
 
 /// Durability per piece: wool [60,80,75,65], iron [165,240,225,195], diamond [363,528,495,429].
 pub fn armor_durability(tier: u8, kind: u8) -> u16 {
-    let table: [[u16; 4]; 4] = [[60, 80, 75, 65], [165, 240, 225, 195], [363, 528, 495, 429], [420, 640, 600, 520]];
-    table[tier.min(3) as usize][kind.min(3) as usize]
+    let table: [[u16; 4]; 5] = [[60, 80, 75, 65], [165, 240, 225, 195], [363, 528, 495, 429], [420, 640, 600, 520], [520, 760, 700, 620]];
+    table[tier.min(4) as usize][kind.min(3) as usize]
 }
 
 /// tool ids: TOOL_ITEM_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
@@ -425,6 +453,12 @@ impl ItemStack {
         } else if id == ITEM_GRAPPLING_HOOK { GRAPPLING_HOOK_DUR
         } else if id == ITEM_SCYTHE { SCYTHE_DUR
         } else if id == ITEM_WAR_MAUL { WAR_MAUL_DUR
+        } else if id == ITEM_DIAMOND_DRILL { DRILL_DUR
+        } else if id == ITEM_KATANA { KATANA_DUR
+        } else if id == ITEM_PIKE { PIKE_DUR
+        } else if id == ITEM_FLAX_MACE { FLAX_MACE_DUR
+        } else if id == ITEM_FROST_DAGGER { FROST_DAGGER_DUR
+        } else if id == ITEM_TITAN_MAUL { TITAN_MAUL_DUR
         } else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
@@ -510,6 +544,10 @@ pub fn item_props(id: u16) -> ItemProps {
             (3, 1) => "STEEL CHESTPLATE",
             (3, 2) => "STEEL LEGGINGS",
             (3, 3) => "STEEL BOOTS",
+            (4, 0) => "TITAN HELMET",
+            (4, 1) => "TITAN CHESTPLATE",
+            (4, 2) => "TITAN LEGGINGS",
+            (4, 3) => "TITAN BOOTS",
             (_, 0) => "DIAMOND HELMET",
             (_, 1) => "DIAMOND CHESTPLATE",
             (_, 2) => "DIAMOND LEGGINGS",
@@ -644,6 +682,22 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_FIREWORK => ItemProps { name: "FIREWORK", tile: t::WOOL_WHITE + 6, max_stack: 16, tool: None, food: None },
         ITEM_WAR_MAUL => ItemProps { name: "WAR MAUL", tile: t::HAMMER, max_stack: 1, tool: None, food: None },
         ITEM_PARACHUTE => ItemProps { name: "PARACHUTE", tile: t::WOOL_WHITE, max_stack: 4, tool: None, food: None },
+        ITEM_RECALL_PEARL => ItemProps { name: "RECALL PEARL", tile: t::QUARTZ, max_stack: 4, tool: None, food: None },
+        ITEM_DIAMOND_DRILL => ItemProps { name: "DIAMOND DRILL", tile: t::TOOL_BASE + 12, max_stack: 1, tool: None, food: None },
+        ITEM_HEALING_SALVE => ItemProps { name: "HEALING SALVE", tile: t::CAVE_MOSS, max_stack: 8, tool: None, food: None },
+        ITEM_STEAK_SANDWICH => ItemProps { name: "STEAK SANDWICH", tile: t::FOOD_BASE + 3, max_stack: 64, tool: None, food: Some((11.0, false)) },
+        ITEM_SMOKE_BOMB => ItemProps { name: "SMOKE BOMB", tile: t::WOOL_WHITE + 7, max_stack: 16, tool: None, food: None },
+        ITEM_TITAN_ALLOY => ItemProps { name: "TITAN ALLOY", tile: t::IRON_INGOT, max_stack: 64, tool: None, food: None },
+        ITEM_KATANA => ItemProps { name: "KATANA", tile: t::TOOL_BASE + 15, max_stack: 1, tool: None, food: None },
+        ITEM_PIKE => ItemProps { name: "PIKE", tile: t::SPEAR, max_stack: 1, tool: None, food: None },
+        ITEM_FLAX_MACE => ItemProps { name: "FLANGED MACE", tile: t::OBSIDIAN_TOOL_BASE + 1, max_stack: 1, tool: None, food: None },
+        ITEM_FROST_DAGGER => ItemProps { name: "FROST DAGGER", tile: t::OBSIDIAN_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
+        ITEM_CRAFTING_KIT => ItemProps { name: "CRAFTING KIT", tile: t::CRAFT_TOP, max_stack: 1, tool: None, food: None },
+        ITEM_GOLDEN_FISH_STEW => ItemProps { name: "GOLDEN FISH STEW", tile: t::FOOD_BASE + 4, max_stack: 16, tool: None, food: Some((14.0, false)) },
+        ITEM_POTION_REGEN => ItemProps { name: "POTION OF REGENERATION", tile: t::FOOD_BASE + 2, max_stack: 1, tool: None, food: None },
+        ITEM_CLOUD_FEATHER => ItemProps { name: "CLOUD FEATHER", tile: t::WOOL_WHITE, max_stack: 8, tool: None, food: None },
+        ITEM_FISH_BAIT => ItemProps { name: "FISH BAIT", tile: t::STRING, max_stack: 32, tool: None, food: None },
+        ITEM_TITAN_MAUL => ItemProps { name: "TITAN MAUL", tile: t::HAMMER, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -700,23 +754,25 @@ pub fn break_time(block: u8, held: Option<ItemStack>) -> Option<f32> {
     }
     let base = hardness * 0.8;
     let (kind, min_tier) = block_mining(block);
-    let tool = held.and_then(|s| tool_info(s.id));
+    let drill = held.map_or(false, |s| s.id == ITEM_DIAMOND_DRILL);
+    let tool = if drill { Some((ToolKind::Pickaxe, 3u8)) } else { held.and_then(|s| tool_info(s.id)) };
+    let speed_of = |t: u8| if drill { 14.0 } else { TIER_SPEED[t as usize] };
     let eff = 1.0 + 0.3 * held.map_or(0, |s| ench_level(&s, ENCH_EFFICIENCY)) as f32;
     match kind {
         Some(ToolKind::Pickaxe) => match min_tier {
             Some(req) => match tool {
-                Some((ToolKind::Pickaxe, t)) if tier_rank(t) >= tier_rank(req) => Some(base / (TIER_SPEED[t as usize] * eff)),
+                Some((ToolKind::Pickaxe, t)) if tier_rank(t) >= tier_rank(req) => Some(base / (speed_of(t) * eff)),
                 _ => None,
             },
             None => match tool {
-                Some((ToolKind::Pickaxe, t)) => Some(base / (TIER_SPEED[t as usize] * eff)),
+                Some((ToolKind::Pickaxe, t)) => Some(base / (speed_of(t) * eff)),
                 _ => Some(base * 1.25),
             },
         },
         Some(k) => {
             if let Some((tk, t)) = tool {
                 if tk == k {
-                    return Some(base / (TIER_SPEED[t as usize] * eff));
+                    return Some(base / (speed_of(t) * eff));
                 }
             }
             Some(base)
@@ -753,6 +809,11 @@ fn base_attack_damage(held: Option<ItemStack>) -> f32 {
         Some(ITEM_AETHER_BLADE) => 12.0,
         Some(ITEM_SCYTHE) => 7.5,
         Some(ITEM_WAR_MAUL) => 10.5,
+        Some(ITEM_KATANA) => 9.5,
+        Some(ITEM_PIKE) => 8.5,
+        Some(ITEM_FLAX_MACE) => 10.0,
+        Some(ITEM_FROST_DAGGER) => 7.0,
+        Some(ITEM_TITAN_MAUL) => 13.5,
         _ => match held.and_then(|s| tool_info(s.id)) {
             Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
             Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
@@ -785,6 +846,11 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
         Some(ITEM_AETHER_BLADE) => 0.35,
         Some(ITEM_SCYTHE) => 0.7,
         Some(ITEM_WAR_MAUL) => 1.0,
+        Some(ITEM_KATANA) => 0.32,
+        Some(ITEM_PIKE) => 0.75,
+        Some(ITEM_FLAX_MACE) => 0.95,
+        Some(ITEM_FROST_DAGGER) => 0.25,
+        Some(ITEM_TITAN_MAUL) => 1.05,
         _ => 0.42,
     }
 }
@@ -806,6 +872,11 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
         Some(ITEM_AETHER_BLADE) => 0.5,
         Some(ITEM_SCYTHE) => 0.8,
         Some(ITEM_WAR_MAUL) => 0.6,
+        Some(ITEM_KATANA) => 0.4,
+        Some(ITEM_PIKE) => 2.5,
+        Some(ITEM_FLAX_MACE) => 0.3,
+        Some(ITEM_FROST_DAGGER) => 0.3,
+        Some(ITEM_TITAN_MAUL) => 0.6,
         _ => 0.0,
     }
 }
@@ -813,7 +884,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE | ITEM_GRAPPLING_HOOK | ITEM_SCYTHE | ITEM_WAR_MAUL)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE | ITEM_GRAPPLING_HOOK | ITEM_SCYTHE | ITEM_WAR_MAUL | ITEM_DIAMOND_DRILL | ITEM_KATANA | ITEM_PIKE | ITEM_FLAX_MACE | ITEM_FROST_DAGGER | ITEM_TITAN_MAUL)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -850,12 +921,13 @@ pub fn wear_held(stack: &mut ItemStack) -> bool {
 /// Brew one potion at a Brewing Stand from ingredients carried in the inventory.
 /// Returns the potion item id (consuming the empty bottle + ingredients) or None.
 pub fn brew_potion(inv: &mut Inventory) -> Option<u16> {
-    const RECIPES_POTION: [(u16, [u16; 3]); 5] = [
+    const RECIPES_POTION: [(u16, [u16; 3]); 6] = [
         (ITEM_POTION_HEALING, [ITEM_EMPTY_BOTTLE, GLOW_MUSHROOM as u16, ITEM_REDSTONE_DUST]),
         (ITEM_POTION_SPEED, [ITEM_EMPTY_BOTTLE, DANDELION as u16, ITEM_REDSTONE_DUST]),
         (ITEM_POTION_STRENGTH, [ITEM_EMPTY_BOTTLE, MUSHROOM_CAP_RED as u16, ITEM_REDSTONE_DUST]),
         (ITEM_POTION_NIGHT_VISION, [ITEM_EMPTY_BOTTLE, GLOW_MUSHROOM as u16, ITEM_GOLD_INGOT]),
         (ITEM_POTION_FIRE_RES, [ITEM_EMPTY_BOTTLE, CAVE_MUSHROOM as u16, ITEM_GOLD_INGOT]),
+        (ITEM_POTION_REGEN, [ITEM_EMPTY_BOTTLE, ITEM_GOLDEN_FISH, DANDELION as u16]),
     ];
     for (out, ing) in RECIPES_POTION {
         if ing.iter().all(|&id| inv.count(id) >= 1) {
@@ -876,6 +948,7 @@ pub fn potion_effect(id: u16) -> Option<(usize, f32)> {
         ITEM_POTION_STRENGTH => Some((EFFECT_STRENGTH, 30.0)),
         ITEM_POTION_NIGHT_VISION => Some((EFFECT_NIGHT_VISION, 60.0)),
         ITEM_POTION_FIRE_RES => Some((EFFECT_FIRE_RES, 45.0)),
+        ITEM_POTION_REGEN => Some((EFFECT_REGEN, 25.0)),
         _ => None,
     }
 }
@@ -1560,6 +1633,82 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["SSS", " W "],
             key: key(vec![('S', Item(ITEM_STRING)), ('W', Item(WOOL_WHITE as u16))]),
         });
+        v.push(Recipe { result: ItemStack::new(ITEM_RECALL_PEARL, 2), pattern: &["PG"], key: key(vec![('P', Item(ITEM_ENDER_PEARL)), ('G', Item(ITEM_GOLD_INGOT))]) });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_DIAMOND_DRILL, 1),
+            pattern: &["DDD", "ISI", " S "],
+            key: key(vec![('D', Item(ITEM_DIAMOND)), ('I', Item(ITEM_STEEL_INGOT)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_HEALING_SALVE, 2),
+            pattern: &["WB", "M "],
+            key: key(vec![('W', Item(WHITE_FLOWER as u16)), ('B', Item(BLUE_FLOWER as u16)), ('M', Item(CAVE_MOSS as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_STEAK_SANDWICH, 1),
+            pattern: &["MB"],
+            key: key(vec![('M', Item(FOOD_ITEM_BASE + 3)), ('B', Item(ITEM_BREAD))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_SMOKE_BOMB, 2),
+            pattern: &["GS", "C "],
+            key: key(vec![('G', Item(ITEM_GUNPOWDER)), ('S', Item(ITEM_STRING)), ('C', Item(ITEM_COAL))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_TITAN_ALLOY, 2),
+            pattern: &["TH"],
+            key: key(vec![('T', Item(ITEM_TITAN_HEART)), ('H', Item(ITEM_STEEL_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_KATANA, 1),
+            pattern: &["S", "S", "T"],
+            key: key(vec![('S', Item(ITEM_STEEL_INGOT)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_PIKE, 1),
+            pattern: &["III", " S ", " S "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FLAX_MACE, 1),
+            pattern: &["SSS", " T ", " T "],
+            key: key(vec![('S', Item(ITEM_STEEL_INGOT)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FROST_DAGGER, 1),
+            pattern: &["P", "T"],
+            key: key(vec![('P', Item(ITEM_SAPPHIRE)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_CRAFTING_KIT, 1),
+            pattern: &["I", "C"],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('C', Item(CRAFTING_TABLE as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_GOLDEN_FISH_STEW, 1),
+            pattern: &["GF"],
+            key: key(vec![('G', Item(ITEM_GOLDEN_FISH)), ('F', Item(ITEM_FISH_STEW))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_CLOUD_FEATHER, 2),
+            pattern: &["M", "S"],
+            key: key(vec![('M', Item(ITEM_MANA_CRYSTAL)), ('S', Item(ITEM_STRING))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FISH_BAIT, 4),
+            pattern: &["SR"],
+            key: key(vec![('S', Item(ITEM_STRING)), ('R', Item(FOOD_ITEM_BASE + 6))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_TITAN_MAUL, 1),
+            pattern: &["AAA", " T ", " T "],
+            key: key(vec![('A', Item(ITEM_TITAN_ALLOY)), ('T', Item(ITEM_STICK))]),
+        });
+        let alloy = vec![('A', Item(ITEM_TITAN_ALLOY))];
+        v.push(Recipe { result: ItemStack::new(armor_item(4, 0), 1), pattern: &["AAA", "A A"], key: key(alloy.clone()) });
+        v.push(Recipe { result: ItemStack::new(armor_item(4, 1), 1), pattern: &["A A", "AAA", "AAA"], key: key(alloy.clone()) });
+        v.push(Recipe { result: ItemStack::new(armor_item(4, 2), 1), pattern: &["AAA", "A A", "A A"], key: key(alloy.clone()) });
+        v.push(Recipe { result: ItemStack::new(armor_item(4, 3), 1), pattern: &["A A", "A A"], key: key(alloy) });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
