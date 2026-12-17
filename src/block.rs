@@ -201,6 +201,16 @@ pub const STRAWBERRY_2: u8 = 157;
 pub const CABBAGE_0: u8 = 158;
 pub const CABBAGE_1: u8 = 159;
 pub const CABBAGE_2: u8 = 160;
+// furniture & decor
+pub const CHAIR: u8 = 161;
+pub const STOOL: u8 = 162;
+pub const WARDROBE: u8 = 163;
+pub const TABLE_LAMP: u8 = 164;
+pub const FLOOR_LAMP: u8 = 165;
+pub const CARPET_RED: u8 = 166;
+pub const CARPET_BLUE: u8 = 167;
+pub const CARPET_GREEN: u8 = 168;
+pub const PAINTING: u8 = 169;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -227,7 +237,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 161;
+pub const BLOCK_COUNT: usize = 170;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -429,10 +439,19 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     plant("Cabbage Sprouts", t::FERN, AIR),          // 158
     plant("Cabbage Leaves", t::TALL_GRASS, AIR),     // 159
     plant("Ripe Cabbage", t::LEAVES, AIR),           // 160
+    BlockDef { drop: CHAIR, ..cube("Chair", t::PLANKS, t::PLANKS, t::PLANKS, true, 0.6) }, // 161
+    BlockDef { drop: STOOL, ..cube("Stool", t::PLANKS, t::PLANKS, t::PLANKS, true, 0.5) }, // 162
+    BlockDef { drop: WARDROBE, ..cube("Wardrobe", t::PLANKS, t::PLANKS, t::PLANKS, true, 1.0) }, // 163
+    BlockDef { drop: TABLE_LAMP, ..cube("Table Lamp", t::LANTERN, t::IRON_INGOT, t::IRON_INGOT, true, 0.5) }, // 164
+    BlockDef { drop: FLOOR_LAMP, ..cube("Floor Lamp", t::LANTERN, t::IRON_INGOT, t::IRON_INGOT, true, 0.6) }, // 165
+    BlockDef { drop: CARPET_RED, ..cube("Red Carpet", t::WOOL_WHITE + 1, t::WOOL_WHITE + 1, t::WOOL_WHITE + 1, true, 0.3) }, // 166
+    BlockDef { drop: CARPET_BLUE, ..cube("Blue Carpet", t::WOOL_WHITE + 5, t::WOOL_WHITE + 5, t::WOOL_WHITE + 5, true, 0.3) }, // 167
+    BlockDef { drop: CARPET_GREEN, ..cube("Green Carpet", t::WOOL_WHITE + 4, t::WOOL_WHITE + 4, t::WOOL_WHITE + 4, true, 0.3) }, // 168
+    BlockDef { drop: PAINTING, ..cube("Painting", t::GOLD_BLOCK, t::GOLD_BLOCK, t::AUTUMN_LEAVES, true, 0.4) }, // 169
 ];
 
-/// First id reserved for dynamic data-driven mod blocks (max 5: 161..165).
-pub const MOD_BLOCK_BASE: u8 = 161;
+/// First id reserved for dynamic data-driven mod blocks (max 5: 170..174).
+pub const MOD_BLOCK_BASE: u8 = 170;
 pub const MOD_BLOCK_COUNT: u8 = 5;
 
 /// True for any crop plant block (sprout/growing/ripe).

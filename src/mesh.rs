@@ -40,6 +40,7 @@ pub fn light_emission(id: u8) -> u8 {
         REDSTONE_LAMP_ON => 15,
         GLOWSTONE => 15,
         SEA_LANTERN => 15,
+        TABLE_LAMP | FLOOR_LAMP => 12,
         FIRE => 15,
         NETHER_PORTAL => 11,
         REDSTONE_TORCH => 9,
@@ -349,7 +350,12 @@ fn mesh_from_padded_with_light(cx: i32, cz: i32, local: &[u8], sky_l: &[u8], blk
                 if id == AIR {
                     continue;
                 }
-                if matches!(id, OAK_SLAB | OAK_STAIRS | OAK_FENCE | OAK_TRAPDOOR | GLASS_PANE | TABLE | RAILS) {
+                if matches!(
+                    id,
+                    OAK_SLAB | OAK_STAIRS | OAK_FENCE | OAK_TRAPDOOR | GLASS_PANE | TABLE | RAILS
+                        | CHAIR | STOOL | WARDROBE | TABLE_LAMP | FLOOR_LAMP
+                        | CARPET_RED | CARPET_BLUE | CARPET_GREEN | PAINTING
+                ) {
                     let sky = lsamp(sky_l, px, y, pz);
                     let blk = lsamp(blk_l, px, y, pz);
                     let (tv, ti) = if id == GLASS_PANE {
@@ -599,6 +605,43 @@ fn emit_shape(
                 emit_box(out_v, out_i, id, wx, y, wz, [ox, 0.0, oz], [ox + 0.12, 0.72, oz + 0.12], sky, blk);
             }
         }
+        CHAIR => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.2, 0.4, 0.2], [0.8, 0.48, 0.8], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.2, 0.48, 0.72], [0.8, 0.98, 0.82], sky, blk);
+            for (ox, oz) in [(0.2f32, 0.2f32), (0.72, 0.2), (0.2, 0.72), (0.72, 0.72)] {
+                emit_box(out_v, out_i, id, wx, y, wz, [ox, 0.0, oz], [ox + 0.08, 0.4, oz + 0.08], sky, blk);
+            }
+        }
+        STOOL => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.22, 0.42, 0.22], [0.78, 0.5, 0.78], sky, blk);
+            for (ox, oz) in [(0.25f32, 0.25f32), (0.68, 0.25), (0.25, 0.68), (0.68, 0.68)] {
+                emit_box(out_v, out_i, id, wx, y, wz, [ox, 0.0, oz], [ox + 0.07, 0.42, oz + 0.07], sky, blk);
+            }
+        }
+        WARDROBE => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.1, 0.0, 0.28], [0.9, 0.94, 0.72], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.05, 0.94, 0.22], [0.95, 1.0, 0.78], sky, blk);
+            // two small door knobs on the front
+            emit_box(out_v, out_i, id, wx, y, wz, [0.44, 0.48, 0.72], [0.47, 0.54, 0.76], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.53, 0.48, 0.72], [0.56, 0.54, 0.76], sky, blk);
+        }
+        TABLE_LAMP => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.32, 0.0, 0.32], [0.68, 0.08, 0.68], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.45, 0.08, 0.45], [0.55, 0.55, 0.55], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.2, 0.55, 0.2], [0.8, 0.86, 0.8], sky, blk);
+        }
+        FLOOR_LAMP => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.32, 0.0, 0.32], [0.68, 0.06, 0.68], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.46, 0.06, 0.46], [0.54, 0.86, 0.54], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.26, 0.72, 0.26], [0.74, 1.0, 0.74], sky, blk);
+        }
+        CARPET_RED | CARPET_BLUE | CARPET_GREEN => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 0.06, 1.0], sky, blk);
+        }
+        PAINTING => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.06, 0.1, 0.44], [0.94, 0.9, 0.56], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.12, 0.0, 0.46], [0.88, 0.1, 0.54], sky, blk);
+        }
         _ => emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], sky, blk),
     }
 }
@@ -839,6 +882,21 @@ mod tests {
         assert!(lava_after > 0, "lava indices must exist after the shadow split");
     }
 
+
+    #[test]
+    fn furniture_shapes_and_lamp_light() {
+        assert_eq!(light_emission(TABLE_LAMP), 12);
+        assert_eq!(light_emission(FLOOR_LAMP), 12);
+        for id in [CHAIR, STOOL, WARDROBE, TABLE_LAMP, FLOOR_LAMP, CARPET_RED, CARPET_BLUE, CARPET_GREEN, PAINTING] {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            emit_shape(&mut v, &mut i, id, 0, 0, 0, 1.0, 0.0);
+            assert!(!v.is_empty() && !i.is_empty(), "furniture {id} emitted no geometry");
+            assert!(v.iter().all(|vtx| vtx.pos[1] >= -0.001 && vtx.pos[1] <= 1.001));
+        }
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        emit_shape(&mut v, &mut i, CARPET_RED, 0, 0, 0, 1.0, 0.0);
+        assert!(v.iter().all(|vtx| vtx.pos[1] <= 0.061), "carpet should be thin");
+    }
 
     #[test]
     fn redstone_emitters_light_map() {

@@ -2103,6 +2103,44 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["SS", "SS"],
             key: key(vec![('S', Item(ITEM_STRING))]),
         });
+        // furniture & decor recipes
+        v.push(Recipe {
+            result: ItemStack::new(CHAIR as u16, 1),
+            pattern: &["P ", "PP", "SS"],
+            key: key(vec![('P', Item(OAK_PLANKS as u16)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(STOOL as u16, 1),
+            pattern: &["PP", "SS"],
+            key: key(vec![('P', Item(OAK_PLANKS as u16)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(WARDROBE as u16, 1),
+            pattern: &["PPP", "P P", "PPP"],
+            key: key(vec![('P', Item(OAK_PLANKS as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(TABLE_LAMP as u16, 1),
+            pattern: &[" L ", " I "],
+            key: key(vec![('L', Item(ITEM_LANTERN)), ('I', Item(ITEM_IRON_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(FLOOR_LAMP as u16, 1),
+            pattern: &[" L ", " S ", " I "],
+            key: key(vec![('L', Item(ITEM_LANTERN)), ('S', Item(ITEM_STICK)), ('I', Item(ITEM_IRON_INGOT))]),
+        });
+        for (block, wool) in [(CARPET_RED, WOOL_WHITE + 1), (CARPET_BLUE, WOOL_WHITE + 5), (CARPET_GREEN, WOOL_WHITE + 4)] {
+            v.push(Recipe {
+                result: ItemStack::new(block as u16, 3),
+                pattern: &["WW"],
+                key: key(vec![('W', Item(wool as u16))]),
+            });
+        }
+        v.push(Recipe {
+            result: ItemStack::new(PAINTING as u16, 1),
+            pattern: &["WW", "SS"],
+            key: key(vec![('W', Item(WOOL_WHITE as u16)), ('S', Item(ITEM_STICK))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
@@ -2726,6 +2764,19 @@ pub fn creative_blocks() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn furniture_and_decor_recipes() {
+        for block in [CHAIR, STOOL, WARDROBE, TABLE_LAMP, FLOOR_LAMP, CARPET_RED, CARPET_BLUE, CARPET_GREEN, PAINTING] {
+            assert!(recipes().iter().any(|r| r.result.id == block as u16), "furniture recipe missing for block {block}");
+            assert_ne!(item_props(block as u16).name, "UNKNOWN");
+        }
+        let carpets: Vec<u16> = [CARPET_RED, CARPET_BLUE, CARPET_GREEN].iter().map(|&b| b as u16).collect();
+        for c in carpets {
+            let r = recipes().iter().find(|r| r.result.id == c).unwrap();
+            assert_eq!(r.result.count, 3);
+        }
+    }
 
     #[test]
     fn sea_items_recipes_and_ruins_loot() {
