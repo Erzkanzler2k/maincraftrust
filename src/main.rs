@@ -11,6 +11,7 @@ mod mods;
 mod packfs;
 mod noise;
 mod player;
+mod quests;
 mod render;
 mod shaders;
 mod shaderpacks;

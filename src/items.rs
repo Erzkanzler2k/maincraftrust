@@ -1390,6 +1390,11 @@ pub fn recipes() -> &'static [Recipe] {
             key: key(vec![('S', Item(ITEM_METEOR_SHARD)), ('T', Item(ITEM_STICK))]),
         });
         v.push(Recipe {
+            result: ItemStack::new(QUEST_BOARD as u16, 1),
+            pattern: &["PPP", " S ", " S "],
+            key: key(vec![('P', Item(OAK_PLANKS as u16)), ('S', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
             result: ItemStack::new(ITEM_AMETHYST_SHARD, 4),
             pattern: &["A"],
             key: key(vec![('A', Item(AMETHYST_BLOCK as u16))]),

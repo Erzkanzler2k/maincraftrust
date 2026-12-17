@@ -409,6 +409,9 @@ pub struct World {
     pub end_dragon_defeated: bool,
     /// unlocked achievement indices (see crate::achievements::LIST)
     pub achievements: HashSet<u32>,
+    /// active village contract and number of completed contracts
+    pub active_quest: Option<crate::quests::ActiveQuest>,
+    pub quests_completed: u32,
 }
 
 impl World {
@@ -455,6 +458,8 @@ impl World {
             village_birth_cd: HashMap::new(),
             end_dragon_defeated: false,
             achievements: HashSet::new(),
+            active_quest: None,
+            quests_completed: 0,
         }
     }
 
@@ -4488,6 +4493,14 @@ impl World {
                 self.stamp(blocks, cx, cz, wx + dx, gy + 4, wz + dz, OAK_PLANKS, true);
             }
         }
+        // quest board beside the well
+        let (qbx, qbz) = (wx + 3, wz + 1);
+        let qbh = self.column_info(qbx, qbz).height.max(gy);
+        for y in (self.column_info(qbx, qbz).height + 1)..=qbh {
+            self.stamp(blocks, cx, cz, qbx, y, qbz, COBBLE, true);
+        }
+        self.stamp(blocks, cx, cz, qbx, qbh + 1, qbz, QUEST_BOARD, true);
+        self.stamp(blocks, cx, cz, qbx, qbh + 2, qbz, AIR, true);
         // cross roads, two blocks wide, following the ground
         for z in -17..=17i32 {
             if z.abs() > 2 {
@@ -7090,6 +7103,22 @@ impl World {
                 out.extend_from_slice(&e.to_le_bytes());
             }
         }
+        // village contract state (tag 0xED; omitted when no contract exists and none completed)
+        if self.quests_completed > 0 || self.active_quest.is_some() {
+            out.push(0xED);
+            out.extend_from_slice(&self.quests_completed.to_le_bytes());
+            if let Some(q) = &self.active_quest {
+                out.push(1);
+                out.push(q.kind as u8);
+                out.extend_from_slice(&q.target.to_le_bytes());
+                out.extend_from_slice(&q.need.to_le_bytes());
+                out.extend_from_slice(&q.progress.to_le_bytes());
+                out.extend_from_slice(&q.reward_item.to_le_bytes());
+                out.push(q.reward_count);
+            } else {
+                out.push(0);
+            }
+        }
         out
     }
 
@@ -7477,9 +7506,10 @@ impl World {
             }
         }
         // optional trailing enchantments section (tag 0xEC); older saves simply end earlier
-        if r.pos < data.len() {
-            if let Some(tag) = r.take(1) {
-                if tag[0] == 0xEC {
+        if r.pos < data.len() && data[r.pos] == 0xEC {
+            r.pos += 1;
+            {
+                {
                     let pn = u16::from_le_bytes(r.take(2)?.try_into().ok()?) as usize;
                     for _ in 0..pn.min(64) {
                         let idx = r.take(1)?[0] as usize;
@@ -7538,6 +7568,32 @@ impl World {
                         }
                     }
                 }
+            }
+        }
+        // optional trailing village contract section (tag 0xED)
+        if r.pos < data.len() && data[r.pos] == 0xED {
+            r.pos += 1;
+            let done = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+            world.quests_completed = done.min(1_000_000);
+            let has = r.take(1)?[0] != 0;
+            if has {
+                let kind = match r.take(1)?[0] {
+                    1 => crate::quests::QuestKind::Hunt,
+                    _ => crate::quests::QuestKind::Collect,
+                };
+                let target = u16::from_le_bytes(r.take(2)?.try_into().ok()?);
+                let need = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let progress = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let reward_item = u16::from_le_bytes(r.take(2)?.try_into().ok()?);
+                let reward_count = r.take(1)?[0];
+                world.active_quest = Some(crate::quests::ActiveQuest {
+                    kind,
+                    target,
+                    need: need.max(1),
+                    progress,
+                    reward_item,
+                    reward_count: reward_count.max(1),
+                });
             }
         }
         if !is_mcr11 {

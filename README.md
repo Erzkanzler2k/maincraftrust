@@ -281,12 +281,13 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
 
 ## Достижения
 
-- **25 достижений** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
+- **26 достижений** (клавиша `L` — экран прогресса `[X]/[ ]`, счётчик выполненных):
   первое бревно, верстак, камень, печь, первый инструмент, медный инструмент, железный слиток,
   алмаз, обсидиановый инструмент, убийство враждебного моба, вход в Незер, вход в Энд,
   победа над драконом, торговля с жителем, варка зелья, выпитое зелье, еда, поджог TNT,
   аметист, открытие рюкзака, торговля с караваном, добыча метеоритного осколка,
-  победа над Crystal Warden и над Frost Titan, зачарование предмета на наковальне.
+  победа над Crystal Warden и над Frost Titan, зачарование предмета на наковальне,
+  выполнение контракта на доске заданий.
 - При выполнении — тост `ACHIEVEMENT: <название>` и звук; список сохраняется в сейве
   (в хвосте MCR11 после рюкзака; старые сохранения читаются с пустым списком).
 
@@ -327,6 +328,23 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   целевые слоты подсвечиваются зелёной рамкой во время протягивания. Обычный клик и
   Shift+клик работают как раньше (действие применяется на отпускании кнопки, если не было
   протягивания).
+
+## Квесты и контракты (доска заданий)
+
+- **Quest Board** — новый блок (id 138, вид книжной полки/досок); рецепт: 3 доски + 2 палки
+  (`PPP` / ` S ` / ` S `). Автоматически стоит рядом с колодцем в каждой деревне.
+- ПКМ по доске открывает экран **QUEST BOARD** с тремя контрактами на текущий день
+  (детерминированы от сида мира, дня, позиции доски и числа выполненных контрактов):
+  - **Supply** — принести N предметов: доски (16–32), булыжник (16–32), пшеница (12–24),
+    железные слитки (4–10), уголь (8–16) или медные слитки (6–14). Прогресс считается по
+    инвентарю; при сдаче предметы списываются.
+  - **Hunt** — убить N мобов: зомби/скелет/паук (4–8), крипер (3–5), скорпион (4–7),
+    рейдер (3–5). Прогресс идёт по убийствам (тост `CONTRACT PROGRESS x/y`), награда ×2.
+- Активный контракт один: в экране доски видны прогресс, награда и кнопки
+  **CLAIM REWARD** (когда выполнено) и **ABANDON**. Награды — железо, золото, алмаз,
+  аметистовые осколки или хлеб.
+- Активный контракт и счётчик выполненных сохраняются в сейве (секция `0xED`; старые
+  сейвы читаются с пустым состоянием). Новое достижение «Contractor» (всего 26).
 
 ## Мультиплеер по LAN
 
@@ -439,7 +457,7 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   - **Fire Aspect** (оружие): поджигает цель на 2 + уровень секунд.
 - Зачарованные предметы помечены фиолетовой меткой в слоте, а в подсказке/тултипе
   показывается список зачарований.
-- Слоты модовых блоков сдвинуты на 138–147 (до 10 блоков).
+- Слоты модовых блоков сдвинуты на 139–147 (до 9 блоков).
 
 ## Ещё 20+ предметов и крафтов (партия 2)
 
@@ -1301,8 +1319,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts)
 ```
 
 ## Чего пока нет

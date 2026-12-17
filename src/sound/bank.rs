@@ -108,7 +108,7 @@ fn family_of(id: u8) -> Family {
         GRAVEL => Family::Gravel,
         SNOW => Family::Snow,
         OAK_LOG | BIRCH_LOG | CHERRY_LOG | JUNGLE_LOG | AUTUMN_LOG | OAK_PLANKS | CRAFTING_TABLE | FURNACE
-        | CHEST => Family::Wood,
+        | CHEST | QUEST_BOARD => Family::Wood,
         BOOKSHELF => Family::Bookshelf,
         OAK_LEAVES | BIRCH_LEAVES | CHERRY_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES | AUTUMN_LEAVES => Family::Leaves,
         TALL_GRASS | POPPY | DANDELION | CACTUS | DEAD_BUSH | DRY_GRASS | FERN | STALAGMITE

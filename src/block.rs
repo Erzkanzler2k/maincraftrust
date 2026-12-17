@@ -177,6 +177,7 @@ pub const END_PORTAL_FRAME: u8 = 134;
 pub const END_PORTAL: u8 = 135;
 pub const RAILS: u8 = 136;
 pub const ANVIL: u8 = 137;
+pub const QUEST_BOARD: u8 = 138;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -203,7 +204,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 138;
+pub const BLOCK_COUNT: usize = 139;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -382,11 +383,12 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { name: "End Portal", kind: BlockKind::Plant, top: t::END_PORTAL, bottom: t::END_PORTAL, side: t::END_PORTAL, solid: false, opaque: false, hardness: -1.0, drop: AIR, replaceable: true }, // 135
     BlockDef { name: "Rails", kind: BlockKind::Cube, top: t::RAILS, bottom: t::RAILS, side: t::RAILS, solid: false, opaque: false, hardness: 0.4, drop: RAILS, replaceable: false }, // 136
     BlockDef { drop: ANVIL, ..cube("Anvil", t::OBSIDIAN, t::OBSIDIAN, t::STONE_BRICKS, true, 3.5) }, // 137
+    BlockDef { drop: QUEST_BOARD, ..cube("Quest Board", t::PLANKS, t::PLANKS, t::BOOKSHELF, true, 1.2) }, // 138
 ];
 
-/// First id reserved for dynamic data-driven mod blocks (max 10: 138..147).
-pub const MOD_BLOCK_BASE: u8 = 138;
-pub const MOD_BLOCK_COUNT: u8 = 10;
+/// First id reserved for dynamic data-driven mod blocks (max 9: 139..147).
+pub const MOD_BLOCK_BASE: u8 = 139;
+pub const MOD_BLOCK_COUNT: u8 = 9;
 
 #[inline]
 pub fn def(id: u8) -> &'static BlockDef {

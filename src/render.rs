@@ -136,6 +136,8 @@ enum InvUi {
     Caravan,
     /// anvil: enchant an item with amethyst shards
     Anvil,
+    /// village quest board contracts
+    Quests,
 }
 
 /// Clickable regions inside the open inventory / furnace UI.
@@ -151,6 +153,9 @@ enum UiSlot {
     CreativeDown,
     AnvilSlot,
     AnvilEnchant(u8),
+    QuestOffer(u8),
+    QuestClaim,
+    QuestAbandon,
     TradeOffer(usize),
     CaravanOffer(usize),
     ArmorSlot(usize),
@@ -330,6 +335,8 @@ pub struct Renderer {
     shader_packs: Vec<crate::shaderpacks::ShaderPack>,
     shader_pack_idx: usize,
     shader_params: crate::shaderpacks::PostParams,
+    /// quest board currently open (offers are deterministic from its position)
+    open_quest_pos: (i32, i32, i32),
     /// LAN multiplayer state
     net: Option<NetSession>,
     remote_players: Vec<crate::net::NetPlayer>,
@@ -1282,6 +1289,7 @@ impl Renderer {
             shader_packs,
             shader_pack_idx,
             shader_params,
+            open_quest_pos: (0, 0, 0),
             net: None,
             remote_players: Vec::new(),
             chat_open: false,
@@ -2602,6 +2610,21 @@ impl Renderer {
             UiSlot::AnvilEnchant(k) => {
                 if !right {
                     self.apply_anvil_enchant(k);
+                }
+            }
+            UiSlot::QuestOffer(i) => {
+                if !right {
+                    self.accept_quest_offer(i);
+                }
+            }
+            UiSlot::QuestClaim => {
+                if !right {
+                    self.claim_quest();
+                }
+            }
+            UiSlot::QuestAbandon => {
+                if !right {
+                    self.abandon_quest();
                 }
             }
             UiSlot::InvSlot(i) => {
@@ -4513,6 +4536,21 @@ impl Renderer {
                         self.toast = Some(("FROST TITAN DEFEATED!".into(), 2.8));
                     }
                 }
+                // hunt contract progress
+                let mut quest_msg: Option<String> = None;
+                if let Some(q) = self.world.active_quest.as_mut() {
+                    if q.kind == crate::quests::QuestKind::Hunt && q.target == kind.index() as u16 && q.progress < q.need {
+                        q.progress += 1;
+                        quest_msg = Some(if q.progress >= q.need {
+                            "CONTRACT READY TO CLAIM".into()
+                        } else {
+                            format!("CONTRACT PROGRESS {}/{}", q.progress, q.need)
+                        });
+                    }
+                }
+                if let Some(m) = quest_msg {
+                    self.toast = Some((m, 1.8));
+                }
                 if kind == mobs::MobKind::Creeper {
                     // the creeper died in its own blast: a burst of dust instead of loot
                     self.spawn_particles_at(pos + Vec3::new(0.0, 0.7, 0.0), atlas::t::STONE, 30);
@@ -5674,6 +5712,11 @@ impl Renderer {
                         self.audio.play(Sfx::CraftFail, Some(c));
                         self.toast = Some(("NEED A 3x3 RING OF 8 FRAMES".into(), 1.8));
                     }
+                    rclick_used = true;
+                } else if h.id == QUEST_BOARD {
+                    self.open_quest_pos = (h.block.x, h.block.y, h.block.z);
+                    self.open_inventory(InvUi::Quests);
+                    self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
                     rclick_used = true;
                 } else if h.id == ANVIL {
                     self.open_inventory(InvUi::Anvil);
@@ -8071,6 +8114,115 @@ impl Renderer {
         }
     }
 
+    fn accept_quest_offer(&mut self, idx: u8) {
+        if self.world.active_quest.is_some() {
+            return;
+        }
+        let day = (self.world.time / DAY_LENGTH) as i64;
+        let offers = crate::quests::offers(self.world.seed, day, self.open_quest_pos, self.world.quests_completed);
+        let Some(q) = offers.get(idx as usize) else { return };
+        self.world.active_quest = Some(crate::quests::ActiveQuest {
+            kind: q.kind,
+            target: q.target,
+            need: q.need,
+            progress: 0,
+            reward_item: q.reward_item,
+            reward_count: q.reward_count,
+        });
+        self.toast = Some(("CONTRACT ACCEPTED".into(), 1.8));
+        self.audio.play(Sfx::UiClick, None);
+    }
+
+    fn claim_quest(&mut self) {
+        let Some(q) = self.world.active_quest.clone() else { return };
+        if !q.ready(&self.player.inv) {
+            self.toast = Some(("CONTRACT NOT COMPLETE".into(), 1.5));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        if q.kind == crate::quests::QuestKind::Collect {
+            self.player.inv.remove_item(q.target, q.need);
+        }
+        let reward = ItemStack::new(q.reward_item, q.reward_count);
+        self.give_or_drop(reward);
+        self.world.active_quest = None;
+        self.world.quests_completed = self.world.quests_completed.saturating_add(1);
+        self.ach("quest");
+        self.audio.play(Sfx::Craft, None);
+        let label = format!("CONTRACT COMPLETE: +{} {}", q.reward_count, items::item_props(q.reward_item).name);
+        self.toast = Some((label, 2.8));
+    }
+
+    fn abandon_quest(&mut self) {
+        if self.world.active_quest.take().is_some() {
+            self.toast = Some(("CONTRACT ABANDONED".into(), 1.6));
+            self.audio.play(Sfx::UiClick, None);
+        }
+    }
+
+    fn build_quests_ui(&mut self, w: f32, h: f32, u: f32) {
+        let pad = 16.0 * u;
+        let pw = 620.0 * u;
+        let row_h = 76.0 * u;
+        let row_gap = 8.0 * u;
+        let active = self.world.active_quest.clone();
+        let active_h = row_h + 20.0 * u + 10.0 * u + 30.0 * u;
+        let body_h = if active.is_some() { active_h } else { 3.0 * row_h + 2.0 * row_gap + 22.0 * u };
+        let ph = pad + 34.0 * u + body_h + pad;
+        let px0 = (w - pw) * 0.5;
+        let py0 = (h - ph) * 0.5;
+        self.mc_panel(px0, py0, pw, ph, u);
+        self.hud.text(px0 + pad, py0 + 10.0 * u, "QUEST BOARD", 1.7 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        let done_txt = format!("COMPLETED: {}", self.world.quests_completed);
+        let dw = Hud::text_width(&done_txt, 1.0 * u) - 1.0 * u;
+        self.hud.text(px0 + pw - pad - dw, py0 + 14.0 * u, &done_txt, 1.0 * u, rgba(0.30, 0.30, 0.34, 0.95));
+        let mut y = py0 + pad + 34.0 * u;
+        let rw = pw - pad * 2.0;
+        if let Some(q) = active {
+            let prog = q.progress_for(&self.player.inv);
+            let ready = prog >= q.need;
+            self.hud.rect(px0 + pad, y, rw, row_h + 20.0 * u, rgba(0.0, 0.0, 0.0, 0.16));
+            self.hud.frame(px0 + pad, y, rw, row_h + 20.0 * u, 1.0 * u, rgba(0.0, 0.0, 0.0, 0.3));
+            self.hud.text(px0 + pad + 10.0 * u, y + 8.0 * u, &q.title(), 1.3 * u, rgba(0.10, 0.10, 0.12, 1.0));
+            self.hud.text(px0 + pad + 10.0 * u, y + 29.0 * u, &q.desc(), 1.0 * u, rgba(0.22, 0.22, 0.26, 0.95));
+            self.hud.text(
+                px0 + pad + 10.0 * u,
+                y + 48.0 * u,
+                &format!("PROGRESS {}/{}   REWARD: {}", prog, q.need, q.reward_label()),
+                1.0 * u,
+                if ready { rgba(0.14, 0.42, 0.12, 0.95) } else { rgba(0.48, 0.30, 0.10, 0.95) },
+            );
+            y += row_h + 20.0 * u + 10.0 * u;
+            let bw = (rw - 12.0 * u) * 0.5;
+            let bh = 30.0 * u;
+            self.pause_mini(px0 + pad, y, bw, bh, if ready { "CLAIM REWARD" } else { "NOT READY" }, UiSlot::QuestClaim, u);
+            self.pause_mini(px0 + pad + bw + 12.0 * u, y, bw, bh, "ABANDON", UiSlot::QuestAbandon, u);
+        } else {
+            let day = (self.world.time / DAY_LENGTH) as i64;
+            let offers = crate::quests::offers(self.world.seed, day, self.open_quest_pos, self.world.quests_completed);
+            let (mx, my) = self.cursor_pos;
+            for (i, q) in offers.iter().enumerate() {
+                let hovered = mx >= px0 + pad && mx <= px0 + pad + rw && my >= y && my <= y + row_h;
+                self.hud.rect(px0 + pad, y, rw, row_h, if hovered { rgba(0.30, 0.50, 0.24, 0.30) } else { rgba(0.0, 0.0, 0.0, 0.16) });
+                self.hud.frame(
+                    px0 + pad,
+                    y,
+                    rw,
+                    row_h,
+                    1.0 * u,
+                    if hovered { rgba(0.2, 0.4, 0.15, 0.9) } else { rgba(0.0, 0.0, 0.0, 0.35) },
+                );
+                self.hud.text(px0 + pad + 10.0 * u, y + 8.0 * u, &q.title(), 1.3 * u, rgba(0.10, 0.10, 0.12, 1.0));
+                self.hud.text(px0 + pad + 10.0 * u, y + 29.0 * u, &q.desc(), 1.0 * u, rgba(0.22, 0.22, 0.26, 0.95));
+                self.hud.text(px0 + pad + 10.0 * u, y + 48.0 * u, &format!("REWARD: {}", q.reward_label()), 1.0 * u, rgba(0.14, 0.42, 0.12, 0.95));
+                self.ui_slots.push((px0 + pad, y, rw, row_h, UiSlot::QuestOffer(i as u8)));
+                y += row_h + row_gap;
+            }
+            self.hud.text_centered(w * 0.5, y + 4.0 * u, "CLICK A CONTRACT TO ACCEPT IT", 1.05 * u, rgba(0.30, 0.30, 0.34, 0.9));
+        }
+        self.hud.text_centered(w * 0.5, py0 + ph + 14.0 * u, "E / ESC: CLOSE", 1.1 * u, rgba(1.0, 1.0, 1.0, 0.9));
+    }
+
     fn apply_anvil_enchant(&mut self, kind: u8) {
         let Some(mut st) = self.anvil_item else { return };
         if kind as usize >= items::ENCHANT_COUNT || !items::enchant_valid(st.id, kind) {
@@ -8624,6 +8776,7 @@ impl Renderer {
                 InvUi::Backpack => self.build_backpack_ui(w, h, u),
                 InvUi::Caravan => self.build_caravan_ui(w, h, u),
                 InvUi::Anvil => self.build_anvil_ui(w, h, u),
+                InvUi::Quests => self.build_quests_ui(w, h, u),
                 InvUi::None => {}
             }
             // highlighted slots while dragging a stack across the inventory
