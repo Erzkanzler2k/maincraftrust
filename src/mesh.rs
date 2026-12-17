@@ -355,7 +355,7 @@ fn mesh_from_padded_with_light(cx: i32, cz: i32, local: &[u8], sky_l: &[u8], blk
                     OAK_SLAB | OAK_STAIRS | OAK_FENCE | OAK_TRAPDOOR | GLASS_PANE | TABLE | RAILS
                         | CHAIR | STOOL | WARDROBE | TABLE_LAMP | FLOOR_LAMP
                         | CARPET_RED | CARPET_BLUE | CARPET_GREEN | PAINTING
-                        | HOPPER | CONVEYOR | SPRINKLER | HARVESTER
+                        | HOPPER | CONVEYOR | SPRINKLER | HARVESTER | TRIAL_ALTAR
                 ) {
                     let sky = lsamp(sky_l, px, y, pz);
                     let blk = lsamp(blk_l, px, y, pz);
@@ -663,6 +663,11 @@ fn emit_shape(
             emit_box(out_v, out_i, id, wx, y, wz, [0.08, 0.8, 0.45], [0.92, 0.9, 0.55], sky, blk);
             emit_box(out_v, out_i, id, wx, y, wz, [0.45, 0.84, 0.08], [0.55, 0.94, 0.92], sky, blk);
         }
+        TRIAL_ALTAR => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.15, 0.0, 0.15], [0.85, 0.72, 0.85], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.04, 0.72, 0.04], [0.96, 0.9, 0.96], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.3, 0.9, 0.3], [0.7, 0.98, 0.7], sky, blk);
+        }
         _ => emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], sky, blk),
     }
 }
@@ -917,7 +922,7 @@ mod tests {
         let (mut v, mut i) = (Vec::new(), Vec::new());
         emit_shape(&mut v, &mut i, CARPET_RED, 0, 0, 0, 1.0, 0.0);
         assert!(v.iter().all(|vtx| vtx.pos[1] <= 0.061), "carpet should be thin");
-        for id in [HOPPER, CONVEYOR, SPRINKLER, HARVESTER] {
+        for id in [HOPPER, CONVEYOR, SPRINKLER, HARVESTER, TRIAL_ALTAR] {
             let (mut v, mut i) = (Vec::new(), Vec::new());
             emit_shape(&mut v, &mut i, id, 0, 0, 0, 1.0, 0.0);
             assert!(!v.is_empty() && !i.is_empty(), "automation block {id} emitted no geometry");

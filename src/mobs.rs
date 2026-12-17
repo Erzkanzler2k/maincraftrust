@@ -652,6 +652,8 @@ pub struct Mob {
     pub sitting: bool,
     /// currently ridden by the player (AI skipped; movement driven by renderer)
     pub ridden: bool,
+    /// spawned by a trial altar wave (not saved)
+    pub trial: bool,
 }
 
 impl Mob {
@@ -680,6 +682,7 @@ impl Mob {
             tamed: false,
             sitting: false,
             ridden: false,
+            trial: false,
         }
     }
 

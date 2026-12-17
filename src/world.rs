@@ -110,6 +110,7 @@ pub const ARENA_CELL: i32 = 320;
 pub const FORGE_CELL: i32 = 256;
 pub const CAMP_CELL: i32 = 224;
 pub const RUINS_CELL: i32 = 160;
+pub const COLOSSEUM_CELL: i32 = 384;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -2959,6 +2960,16 @@ impl World {
                 }
             }
         }
+        // colosseums with trial altars (15x15: padding 9)
+        let (gx0, gx1) = ((x0 - 9).div_euclid(COLOSSEUM_CELL), (x1 + 9).div_euclid(COLOSSEUM_CELL));
+        let (gz0, gz1) = ((z0 - 9).div_euclid(COLOSSEUM_CELL), (z1 + 9).div_euclid(COLOSSEUM_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.colosseum_site(gx, gz) {
+                    self.build_colosseum(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
         // sunken ruins on the ocean floor (9x9: padding 7)
         let (gx0, gx1) = ((x0 - 7).div_euclid(RUINS_CELL), (x1 + 7).div_euclid(RUINS_CELL));
         let (gz0, gz1) = ((z0 - 7).div_euclid(RUINS_CELL), (z1 + 7).div_euclid(RUINS_CELL));
@@ -4151,6 +4162,77 @@ impl World {
             }
         }
         false
+    }
+
+    /// Colosseum site: a flat dry cell one in three with a Trial Altar at the centre.
+    pub fn colosseum_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(26000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * COLOSSEUM_CELL + 48 + ((hv % 260) as i32);
+        let wz = gz * COLOSSEUM_CELL + 48 + (((hv >> 8) % 260) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -7..=7i32 { for dx in -7..=7i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if !matches!(c.biome, Biome::Plains | Biome::Savanna | Biome::Desert | Biome::Badlands) { return None; }
+            if c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 16 || c.ravine > 0.2 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 6 { return None; }
+        if self.near_village(wx, wz, 18) || self.near_monument(wx, wz, 10) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_colosseum(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        let s = self.seed.wrapping_add(26010);
+        for dz in -7..=7i32 { for dx in -7..=7i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, SANDSTONE, true);
+            }
+            let ring = dx.abs().max(dz.abs());
+            let floor = if ring == 7 {
+                if hash3(gx, y0, gz, s) % 4 == 0 { COBBLE } else { STONE_BRICKS }
+            } else if (dx + dz).rem_euclid(4) == 0 {
+                STONE_BRICKS
+            } else if (dx - dz).rem_euclid(3) == 0 {
+                RED_SAND
+            } else {
+                SANDSTONE
+            };
+            self.stamp(blocks, cx, cz, gx, y0, gz, floor, true);
+            for y in 1..=7 {
+                self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true);
+            }
+            if ring == 7 {
+                let gate = (dx.abs() <= 1 && dz.abs() == 7) || (dz.abs() <= 1 && dx.abs() == 7);
+                for y in 1..=3 {
+                    let id = if gate {
+                        AIR
+                    } else if y == 3 || hash3(gx, y0 + y, gz, s) % 100 < 20 {
+                        STONE_BRICKS
+                    } else {
+                        COBBLE
+                    };
+                    self.stamp(blocks, cx, cz, gx, y0 + y, gz, id, true);
+                }
+                if (dx.abs() == 7 && dz.abs() == 7) || (dx.abs() == 7 && dz.abs() == 4) || (dz.abs() == 7 && dx.abs() == 4) {
+                    self.stamp(blocks, cx, cz, gx, y0 + 4, gz, STONE_BRICKS, true);
+                    self.stamp(blocks, cx, cz, gx, y0 + 5, gz, GOLD_BLOCK, true);
+                }
+            }
+        }}
+        for &(px, pz) in &[(-7i32, -7i32), (7, -7), (-7, 7), (7, 7)] {
+            self.stamp(blocks, cx, cz, wx + px, y0 + 6, wz + pz, GOLD_BLOCK, true);
+            self.stamp(blocks, cx, cz, wx + px, y0 + 7, wz + pz, TORCH, true);
+        }
+        // trial altar on a small pedestal at the centre
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz, TRIAL_ALTAR, true);
+        self.stamp(blocks, cx, cz, wx - 2, y0 + 1, wz, TORCH, true);
+        self.stamp(blocks, cx, cz, wx + 2, y0 + 1, wz, TORCH, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz - 2, TORCH, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz + 2, TORCH, true);
     }
 
     /// Sunken ruins site: a small ocean-floor ruin one in three cells.
@@ -10840,6 +10922,45 @@ mod tests {
         assert!(g.get(&DRY_GRASS).copied().unwrap_or(0) > 50, "golden steppe needs dry grass, got {:?}", g.get(&DRY_GRASS));
         assert!(g.get(&DANDELION).copied().unwrap_or(0) > 10, "golden steppe needs dandelions");
         assert!(g.get(&SAVANNA_GRASS).copied().unwrap_or(0) > 20 || g.get(&GRASS).copied().unwrap_or(0) > 200);
+    }
+
+    #[test]
+    fn colosseum_generates_with_trial_altar() {
+        let mut found = None;
+        'scan: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13, 7, 21, 88, 314] {
+            let w = World::new(seed);
+            for gz in -3..=3 {
+                for gx in -3..=3 {
+                    if let Some(site) = w.colosseum_site(gx, gz) {
+                        assert_eq!(Some(site), w.colosseum_site(gx, gz), "colosseum site deterministic");
+                        found = Some((seed, site));
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        let (seed, (wx, wz, y0)) = found.expect("no colosseum site found");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((wx >> 4) + dx, (wz >> 4) + dz);
+            }
+        }
+        let (mut bricks, mut altars, mut gold) = (0, 0, 0);
+        for z in (wz - 7)..=(wz + 7) {
+            for x in (wx - 7)..=(wx + 7) {
+                for y in (y0 + 1)..=(y0 + 7) {
+                    match w.get_block(x, y, z) {
+                        STONE_BRICKS => bricks += 1,
+                        TRIAL_ALTAR => altars += 1,
+                        GOLD_BLOCK => gold += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(bricks >= 40 && altars == 1 && gold >= 4, "colosseum: bricks {bricks} altars {altars} gold {gold}");
+        assert_eq!(w.get_block(wx, y0 + 1, wz), TRIAL_ALTAR);
     }
 
     #[test]

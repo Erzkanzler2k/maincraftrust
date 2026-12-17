@@ -232,6 +232,8 @@ enum ThrownKind {
     Axe,
     Bomb,
     Smoke,
+    Trident,
+    Boomerang,
 }
 
 /// A thrown knife / axe / bomb in flight.
@@ -450,6 +452,11 @@ pub struct Renderer {
     hail_timer: f32,
     ice_tick: f32,
     gift_cd: f32,
+    /// combat trial state (trial altar waves)
+    trial_wave: u8,
+    trial_timer: f32,
+    trial_center: Option<Vec3>,
+    trial_cd: f32,
     beach_chest_cd: f32,
     festival_cd: f32,
     festival_left: f32,
@@ -1325,6 +1332,10 @@ impl Renderer {
             hail_timer: 0.0,
             ice_tick: 0.0,
             gift_cd: 200.0,
+            trial_wave: 0,
+            trial_timer: 0.0,
+            trial_center: None,
+            trial_cd: 0.0,
             beach_chest_cd: 120.0,
             festival_cd: 160.0,
             festival_left: 0.0,
@@ -1828,6 +1839,10 @@ impl Renderer {
         self.hail_timer = 0.0;
         self.ice_tick = 0.0;
         self.gift_cd = 200.0;
+        self.trial_wave = 0;
+        self.trial_timer = 0.0;
+        self.trial_center = None;
+        self.trial_cd = 0.0;
         self.beach_chest_cd = 120.0;
         self.festival_cd = 160.0;
         self.festival_left = 0.0;
@@ -5304,6 +5319,7 @@ impl Renderer {
                     }
                 }
             }
+            self.update_trial(dt);
             self.tick_automation(dt);
             let tnt_blasts = self.world.tick_tnt(dt);
             for bp in tnt_blasts {
@@ -5611,6 +5627,113 @@ impl Renderer {
     }
 
     /// Caravan and meteor-shower random world events (Overworld only).
+    fn start_trial(&mut self, center: Vec3) {
+        if self.trial_wave > 0 {
+            self.toast = Some(("TRIAL IN PROGRESS".into(), 1.6));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        if self.trial_cd > 0.0 {
+            self.toast = Some(("ALTAR RECHARGING".into(), 1.6));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        self.trial_wave = 1;
+        self.trial_timer = 3.0;
+        self.trial_center = Some(center);
+        self.spawn_trial_wave(1, center);
+        self.toast = Some(("TRIAL WAVE 1/3".into(), 2.2));
+        self.audio.play(Sfx::Craft, Some(center));
+        self.spawn_particles_at(center, atlas::t::AMETHYST_BLOCK, 16);
+    }
+
+    fn spawn_trial_wave(&mut self, wave: u8, center: Vec3) {
+        use mobs::MobKind::*;
+        let list: Vec<mobs::MobKind> = match wave {
+            1 => vec![Zombie, Zombie, Zombie, Skeleton, Skeleton],
+            2 => vec![Raider, Raider, Scorpion, Scorpion, CrystalCrawler],
+            _ => vec![ArenaChampion, Raider, Raider],
+        };
+        let n = list.len();
+        for (i, kind) in list.into_iter().enumerate() {
+            let ang = i as f32 / n as f32 * std::f32::consts::TAU + self.mob_rng.f32() * 0.5;
+            let r = 4.0 + self.mob_rng.f32() * 3.0;
+            let x = (center.x + ang.cos() * r).floor() as i32;
+            let z = (center.z + ang.sin() * r).floor() as i32;
+            let y = self
+                .world
+                .highest_solid(x, z)
+                .map(|h| h as f32 + 1.02)
+                .unwrap_or(center.y);
+            let mut m = mobs::Mob::new(kind, Vec3::new(x as f32 + 0.5, y, z as f32 + 0.5));
+            m.trial = true;
+            m.yaw = self.player.yaw + std::f32::consts::PI;
+            self.mobs.push(m);
+        }
+    }
+
+    fn update_trial(&mut self, dt: f32) {
+        if self.trial_cd > 0.0 {
+            self.trial_cd = (self.trial_cd - dt).max(0.0);
+        }
+        if self.trial_wave == 0 {
+            return;
+        }
+        if let Some(c) = self.trial_center {
+            let dx = self.player.pos.x - c.x;
+            let dz = self.player.pos.z - c.z;
+            if dx * dx + dz * dz > 90.0 * 90.0 {
+                for m in self.mobs.iter_mut() {
+                    if m.trial {
+                        m.health = 0.0;
+                    }
+                }
+                self.trial_wave = 0;
+                self.trial_center = None;
+                self.trial_cd = 20.0;
+                self.toast = Some(("TRIAL ABANDONED".into(), 2.0));
+                return;
+            }
+        }
+        let alive = self.mobs.iter().filter(|m| m.trial && m.health > 0.0).count();
+        if alive == 0 {
+            self.trial_timer -= dt;
+            if self.trial_timer <= 0.0 {
+                if self.trial_wave < 3 {
+                    self.trial_wave += 1;
+                    self.trial_timer = 3.0;
+                    let c = self.trial_center.unwrap_or(self.player.pos);
+                    self.spawn_trial_wave(self.trial_wave, c);
+                    self.toast = Some((format!("TRIAL WAVE {}/3", self.trial_wave), 2.2));
+                    self.audio.play(Sfx::Thunder, Some(c));
+                } else {
+                    let c = self.trial_center.unwrap_or(self.player.pos);
+                    self.trial_wave = 0;
+                    self.trial_center = None;
+                    self.trial_cd = 90.0;
+                    let drops = [
+                        ItemStack::new(items::ITEM_DIAMOND, 2),
+                        ItemStack::new(items::ITEM_GOLD_INGOT, 3),
+                        ItemStack::new(items::ITEM_RUNE_STORM, 1),
+                        ItemStack::new(items::ITEM_GOLDEN_BREAD, 1),
+                    ];
+                    for st in drops {
+                        self.scatter_item(c, st);
+                    }
+                    if self.mob_rng.f32() < 0.75 {
+                        self.scatter_item(c, ItemStack::new(items::ITEM_DRAGON_SCALE, 1));
+                    }
+                    self.ach("trial");
+                    self.toast = Some(("TRIAL COMPLETE! REWARDS DROPPED".into(), 2.8));
+                    self.audio.play(Sfx::Craft, Some(c));
+                    self.spawn_particles_at(c, atlas::t::GOLD_BLOCK, 24);
+                }
+            }
+        } else {
+            self.trial_timer = 3.0;
+        }
+    }
+
     /// Engineering automation: conveyors push entities every 0.2 s; hoppers relay one item
     /// from the container above (or nearby drops) into the container below; sprinklers speed
     /// up crop growth and harvesters collect ripe crops in a 7x7 area every 1.2 s.
@@ -6761,23 +6884,45 @@ impl Renderer {
     }
 
     fn throw_item(&mut self, id: u16, creative: bool) {
-        let (kind, speed) = match id {
-            items::ITEM_THROWING_KNIFE => (ThrownKind::Knife, 28.0),
-            items::ITEM_THROWING_AXE => (ThrownKind::Axe, 22.0),
-            items::ITEM_SMOKE_BOMB => (ThrownKind::Smoke, 16.0),
-            _ => (ThrownKind::Bomb, 16.0),
+        let (kind, speed, life) = match id {
+            items::ITEM_THROWING_KNIFE => (ThrownKind::Knife, 28.0, 3.5),
+            items::ITEM_THROWING_AXE => (ThrownKind::Axe, 22.0, 3.5),
+            items::ITEM_SMOKE_BOMB => (ThrownKind::Smoke, 16.0, 1.6),
+            items::ITEM_TRIDENT => (ThrownKind::Trident, 30.0, 2.2),
+            items::ITEM_BOOMERANG => (ThrownKind::Boomerang, 18.0, 1.8),
+            _ => (ThrownKind::Bomb, 16.0, 2.2),
         };
+        let reusable = matches!(kind, ThrownKind::Trident | ThrownKind::Boomerang);
         let dir = self.player.forward();
         let eye = self.player.eye();
         self.thrown.push(ThrownItem {
             pos: eye + dir * 0.6,
-            vel: dir * speed + Vec3::new(0.0, 1.2, 0.0),
+            vel: dir * speed + Vec3::new(0.0, if reusable { 0.6 } else { 1.2 }, 0.0),
             kind,
-            life: if kind == ThrownKind::Bomb { 2.2 } else if kind == ThrownKind::Smoke { 1.6 } else { 3.5 },
+            life,
             trail: 0.0,
         });
         if !creative {
-            self.consume_held(1);
+            if reusable {
+                // returning weapons stay in the hand and wear down instead
+                let i = self.player.selected.min(8);
+                let mut broke = false;
+                if let Some(st) = self.player.inv.slots[i].as_mut() {
+                    if items::wears_down(st) {
+                        st.dur = st.dur.saturating_sub(1);
+                    }
+                    if st.dur == 0 {
+                        broke = true;
+                    }
+                }
+                if broke {
+                    self.player.inv.slots[i] = None;
+                    self.toast = Some(("WEAPON BROKE".into(), 1.5));
+                    self.audio.play(Sfx::ToolBreak, None);
+                }
+            } else {
+                self.consume_held(1);
+            }
         }
         self.audio.play(Sfx::BowShoot, None);
         self.place_cooldown = 0.3;
@@ -6842,9 +6987,20 @@ impl Renderer {
             let gravity = match kind {
                 ThrownKind::Bomb => 13.0,
                 ThrownKind::Smoke => 7.0,
+                ThrownKind::Trident => 8.0,
+                ThrownKind::Boomerang => 4.0,
                 _ => 9.0,
             };
-            let nvel = Vec3::new(vel.x, vel.y - gravity * dt, vel.z);
+            let mut nvel = Vec3::new(vel.x, vel.y - gravity * dt, vel.z);
+            if kind == ThrownKind::Boomerang && life < 0.9 {
+                // boomerang curves back toward the thrower in the second half of its flight
+                let eye_home = self.player.pos + Vec3::new(0.0, 1.0, 0.0);
+                let to = (eye_home - pos).normalize_or_zero();
+                nvel += to * 36.0 * dt;
+                if nvel.length() > 24.0 {
+                    nvel = nvel.normalize() * 24.0;
+                }
+            }
             let steps = ((nvel.length() * dt) / 0.3).ceil().max(1.0) as usize;
             let step_dt = dt / steps as f32;
             let mut p = pos;
@@ -6857,14 +7013,30 @@ impl Renderer {
                     break 'step;
                 }
                 p = np;
-                for m in self.mobs.iter() {
-                    if m.health <= 0.0 || m.tamed {
-                        continue;
+                if kind == ThrownKind::Boomerang {
+                    // boomerang pierces: damage each mob at most once per hurt flash
+                    for m in self.mobs.iter_mut() {
+                        if m.health <= 0.0 || m.tamed || m.hurt_timer > 0.0 {
+                            continue;
+                        }
+                        let c = m.pos + Vec3::new(0.0, m.kind.height() * 0.5, 0.0);
+                        if p.distance(c) < 0.75 + m.kind.half_width() {
+                            m.health -= 6.0;
+                            m.hurt_timer = 0.35;
+                            let away = (c - p).normalize_or_zero();
+                            m.vel += away * 3.0 + Vec3::new(0.0, 1.5, 0.0);
+                        }
                     }
-                    let c = m.pos + Vec3::new(0.0, m.kind.height() * 0.5, 0.0);
-                    if p.distance(c) < 0.65 + m.kind.half_width() {
-                        dead = Some(p);
-                        break 'step;
+                } else {
+                    for m in self.mobs.iter() {
+                        if m.health <= 0.0 || m.tamed {
+                            continue;
+                        }
+                        let c = m.pos + Vec3::new(0.0, m.kind.height() * 0.5, 0.0);
+                        if p.distance(c) < 0.65 + m.kind.half_width() {
+                            dead = Some(p);
+                            break 'step;
+                        }
                     }
                 }
             }
@@ -6874,6 +7046,12 @@ impl Renderer {
                     ThrownKind::Axe => self.throw_hit(h, 8.0, 5.0),
                     ThrownKind::Bomb => self.bomb_explode(h),
                     ThrownKind::Smoke => self.smoke_burst(h),
+                    ThrownKind::Trident => {
+                        self.throw_hit(h, 9.0, 4.0);
+                        self.audio.play(Sfx::Thunder, Some(h));
+                        self.spawn_particles_at(h, atlas::t::PRISMARINE, 6);
+                    }
+                    ThrownKind::Boomerang => {}
                 }
                 self.thrown.remove(i);
                 continue;
@@ -6897,6 +7075,8 @@ impl Renderer {
                     ThrownKind::Axe => [0.7, 0.75, 0.82, 1.0],
                     ThrownKind::Bomb => [0.35, 0.35, 0.38, 1.0],
                     ThrownKind::Smoke => [0.5, 0.5, 0.55, 1.0],
+                    ThrownKind::Trident => [0.55, 0.85, 0.95, 1.0],
+                    ThrownKind::Boomerang => [0.85, 0.72, 0.48, 1.0],
                 };
                 self.particles.push(Particle {
                     pos: p,
@@ -7711,6 +7891,10 @@ impl Renderer {
                         self.throw_item(st.id, creative);
                         rclick_used = true;
                     }
+                    items::ITEM_TRIDENT | items::ITEM_BOOMERANG => {
+                        self.throw_item(st.id, creative);
+                        rclick_used = true;
+                    }
                     items::ITEM_RECALL_PEARL => {
                         self.use_recall_pearl(creative);
                         rclick_used = true;
@@ -8291,6 +8475,10 @@ impl Renderer {
                     self.open_inventory(InvUi::Quests);
                     self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
                     rclick_used = true;
+                } else if h.id == TRIAL_ALTAR {
+                    let center = Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 1.0, h.block.z as f32 + 0.5);
+                    self.start_trial(center);
+                    rclick_used = true;
                 } else if h.id == ANVIL {
                     self.open_inventory(InvUi::Anvil);
                     self.audio.play(Sfx::OpenStation(h.id), Some(Vec3::new(h.block.x as f32 + 0.5, h.block.y as f32 + 0.5, h.block.z as f32 + 0.5)));
@@ -8464,6 +8652,19 @@ impl Renderer {
                                 mob.pos = Vec3::new(nx as f32 + 0.5, top as f32 + 1.02, nz as f32 + 0.5);
                                 mob.vel = Vec3::ZERO;
                             }
+                        }
+                    }
+                }
+                if held.map_or(false, |s| s.id == items::ITEM_DRAGONBONE_GREATSWORD) {
+                    // greatsword cleave: splash half damage to nearby enemies
+                    let tp = self.mobs[idx].pos;
+                    for (j, other) in self.mobs.iter_mut().enumerate() {
+                        if j == idx || other.health <= 0.0 || other.tamed {
+                            continue;
+                        }
+                        if other.pos.distance(tp) < 2.6 {
+                            other.health -= dmg * 0.5;
+                            other.hurt_timer = 0.3;
                         }
                     }
                 }
@@ -10389,6 +10590,9 @@ impl Renderer {
             } else if st.id == items::ITEM_SOULBLADE { items::SOULBLADE_DUR as f32
             } else if st.id == items::ITEM_CHAMPION_BLADE { items::CHAMPION_BLADE_DUR as f32
             } else if st.id == items::ITEM_FISHING_NET { items::FISHING_NET_DUR as f32
+            } else if st.id == items::ITEM_TRIDENT { items::TRIDENT_DUR as f32
+            } else if st.id == items::ITEM_BOOMERANG { items::BOOMERANG_DUR as f32
+            } else if st.id == items::ITEM_DRAGONBONE_GREATSWORD { items::DRAGONBONE_GREATSWORD_DUR as f32
             } else {
                 0.0
             };
@@ -10428,6 +10632,12 @@ impl Renderer {
             s.push_str(&format!(" - DURABILITY {}/{}", st.dur, items::SOULBLADE_DUR));
         } else if st.id == items::ITEM_CHAMPION_BLADE {
             s.push_str(&format!(" - DURABILITY {}/{}", st.dur, items::CHAMPION_BLADE_DUR));
+        } else if st.id == items::ITEM_TRIDENT {
+            s.push_str(&format!(" - DURABILITY {}/{}", st.dur, items::TRIDENT_DUR));
+        } else if st.id == items::ITEM_BOOMERANG {
+            s.push_str(&format!(" - DURABILITY {}/{}", st.dur, items::BOOMERANG_DUR));
+        } else if st.id == items::ITEM_DRAGONBONE_GREATSWORD {
+            s.push_str(&format!(" - DURABILITY {}/{}", st.dur, items::DRAGONBONE_GREATSWORD_DUR));
         }
         if st.ench != 0 {
             s.push_str(&format!(" - {}", items::enchant_summary(st.ench)));
@@ -12333,6 +12543,16 @@ fn append_thrown_items(items: &[ThrownItem], verts: &mut Vec<Vertex>, indices: &
             ThrownKind::Smoke => {
                 let s = 0.26 + 0.04 * (t.life * 14.0).sin();
                 push_dyn_box(verts, indices, t.pos, [s, s, s], t.life * 4.0, atlas::t::WOOL_WHITE + 7);
+            }
+            ThrownKind::Trident => {
+                let yaw = t.vel.x.atan2(t.vel.z);
+                push_dyn_box(verts, indices, t.pos, [0.07, 0.07, 0.95], yaw, atlas::t::STICK);
+                push_dyn_box(verts, indices, yaw_offset(t.pos, yaw, 0.0, 0.0, 0.5), [0.18, 0.1, 0.3], yaw, atlas::t::PRISMARINE);
+            }
+            ThrownKind::Boomerang => {
+                let spin = if t.life < 0.9 { t.life * 18.0 } else { (1.8 - t.life) * 18.0 };
+                push_dyn_box(verts, indices, t.pos, [0.5, 0.08, 0.1], spin, atlas::t::PLANKS);
+                push_dyn_box(verts, indices, yaw_offset(t.pos, spin, 0.0, 0.0, 0.12), [0.1, 0.08, 0.42], spin, atlas::t::PLANKS);
             }
         }
     }

@@ -216,6 +216,7 @@ pub const HOPPER: u8 = 170;
 pub const CONVEYOR: u8 = 171;
 pub const SPRINKLER: u8 = 172;
 pub const HARVESTER: u8 = 173;
+pub const TRIAL_ALTAR: u8 = 174;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -242,7 +243,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 174;
+pub const BLOCK_COUNT: usize = 175;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -457,10 +458,11 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: CONVEYOR, ..cube("Conveyor Belt", t::RAILS, t::IRON_INGOT, t::PLANKS, true, 0.8) }, // 171
     BlockDef { drop: SPRINKLER, ..cube("Sprinkler", t::BUCKET, t::IRON_INGOT, t::IRON_INGOT, true, 0.8) }, // 172
     BlockDef { drop: HARVESTER, ..cube("Harvester", t::IRON_INGOT, t::IRON_INGOT, t::PLANKS, true, 1.0) }, // 173
+    BlockDef { drop: TRIAL_ALTAR, ..cube("Trial Altar", t::OBSIDIAN, t::OBSIDIAN, t::STONE_BRICKS, true, 2.5) }, // 174
 ];
 
-/// First id reserved for dynamic data-driven mod blocks (max 5: 174..178).
-pub const MOD_BLOCK_BASE: u8 = 174;
+/// First id reserved for dynamic data-driven mod blocks (max 5: 175..179).
+pub const MOD_BLOCK_BASE: u8 = 175;
 pub const MOD_BLOCK_COUNT: u8 = 5;
 
 /// True for any crop plant block (sprout/growing/ripe).

@@ -238,6 +238,15 @@ pub const ITEM_AMULET_PEARL: u16 = 449;
 pub const ITEM_TREASURE_MAP: u16 = 450;
 pub const ITEM_FISHING_NET: u16 = 451;
 pub const FISHING_NET_DUR: u16 = 24;
+// combat & equipment batch
+pub const DRAGON_ARMOR_BASE: u16 = 452;
+pub const ITEM_DRAGON_SCALE: u16 = 456;
+pub const ITEM_TRIDENT: u16 = 457;
+pub const ITEM_BOOMERANG: u16 = 458;
+pub const ITEM_DRAGONBONE_GREATSWORD: u16 = 459;
+pub const TRIDENT_DUR: u16 = 900;
+pub const BOOMERANG_DUR: u16 = 400;
+pub const DRAGONBONE_GREATSWORD_DUR: u16 = 1500;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AccessoryKind {
@@ -323,7 +332,9 @@ pub fn migrate_legacy_item_id(id: u16) -> u16 {
 pub const BOW_DURABILITY: u16 = 384;
 
 pub fn armor_item(tier: u8, kind: u8) -> u16 {
-    if tier >= 4 {
+    if tier >= 5 {
+        DRAGON_ARMOR_BASE + kind.min(3) as u16
+    } else if tier == 4 {
         TITAN_ARMOR_BASE + kind.min(3) as u16
     } else if tier == 3 {
         STEEL_ARMOR_BASE + kind.min(3) as u16
@@ -341,6 +352,8 @@ pub fn armor_info(id: u16) -> Option<(u8, u8)> {
         Some(((id - STEEL_ARMOR_BASE) as u8, 3))
     } else if (TITAN_ARMOR_BASE..TITAN_ARMOR_BASE + 4).contains(&id) {
         Some(((id - TITAN_ARMOR_BASE) as u8, 4))
+    } else if (DRAGON_ARMOR_BASE..DRAGON_ARMOR_BASE + 4).contains(&id) {
+        Some(((id - DRAGON_ARMOR_BASE) as u8, 5))
     } else {
         None
     }
@@ -348,14 +361,14 @@ pub fn armor_info(id: u16) -> Option<(u8, u8)> {
 
 /// Damage-reduction points per piece: wool [1,3,2,1], iron [2,6,5,2], diamond [3,8,6,3].
 pub fn armor_points(tier: u8, kind: u8) -> u8 {
-    let table: [[u8; 4]; 5] = [[1, 3, 2, 1], [2, 6, 5, 2], [3, 8, 6, 3], [4, 10, 8, 4], [5, 12, 9, 5]];
-    table[tier.min(4) as usize][kind.min(3) as usize]
+    let table: [[u8; 4]; 6] = [[1, 3, 2, 1], [2, 6, 5, 2], [3, 8, 6, 3], [4, 10, 8, 4], [5, 12, 9, 5], [6, 14, 11, 6]];
+    table[tier.min(5) as usize][kind.min(3) as usize]
 }
 
 /// Durability per piece: wool [60,80,75,65], iron [165,240,225,195], diamond [363,528,495,429].
 pub fn armor_durability(tier: u8, kind: u8) -> u16 {
-    let table: [[u16; 4]; 5] = [[60, 80, 75, 65], [165, 240, 225, 195], [363, 528, 495, 429], [420, 640, 600, 520], [520, 760, 700, 620]];
-    table[tier.min(4) as usize][kind.min(3) as usize]
+    let table: [[u16; 4]; 6] = [[60, 80, 75, 65], [165, 240, 225, 195], [363, 528, 495, 429], [420, 640, 600, 520], [520, 760, 700, 620], [600, 850, 780, 660]];
+    table[tier.min(5) as usize][kind.min(3) as usize]
 }
 
 /// tool ids: TOOL_ITEM_BASE + tier * 4 + kind (0 pickaxe, 1 axe, 2 shovel, 3 sword)
@@ -478,6 +491,9 @@ pub fn enchant_valid(id: u16, kind: u8) -> bool {
                 | ITEM_VENOM_BLADE
                 | ITEM_SOULBLADE
                 | ITEM_CHAMPION_BLADE
+                | ITEM_TRIDENT
+                | ITEM_BOOMERANG
+                | ITEM_DRAGONBONE_GREATSWORD
         )
         || mod_weapon;
     let is_dig = matches!(tool, Some((ToolKind::Pickaxe | ToolKind::Axe | ToolKind::Shovel, _)));
@@ -558,6 +574,9 @@ impl ItemStack {
         } else if id == ITEM_SOULBLADE { SOULBLADE_DUR
         } else if id == ITEM_CHAMPION_BLADE { CHAMPION_BLADE_DUR
         } else if id == ITEM_FISHING_NET { FISHING_NET_DUR }
+        else if id == ITEM_TRIDENT { TRIDENT_DUR }
+        else if id == ITEM_BOOMERANG { BOOMERANG_DUR }
+        else if id == ITEM_DRAGONBONE_GREATSWORD { DRAGONBONE_GREATSWORD_DUR }
         else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
@@ -647,6 +666,10 @@ pub fn item_props(id: u16) -> ItemProps {
             (4, 1) => "TITAN CHESTPLATE",
             (4, 2) => "TITAN LEGGINGS",
             (4, 3) => "TITAN BOOTS",
+            (5, 0) => "DRAGON HELMET",
+            (5, 1) => "DRAGON CHESTPLATE",
+            (5, 2) => "DRAGON LEGGINGS",
+            (5, 3) => "DRAGON BOOTS",
             (_, 0) => "DIAMOND HELMET",
             (_, 1) => "DIAMOND CHESTPLATE",
             (_, 2) => "DIAMOND LEGGINGS",
@@ -844,6 +867,10 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_AMULET_PEARL => ItemProps { name: "PEARL AMULET", tile: t::SEA_LANTERN, max_stack: 1, tool: None, food: None },
         ITEM_TREASURE_MAP => ItemProps { name: "TREASURE MAP", tile: t::COMPASS, max_stack: 1, tool: None, food: None },
         ITEM_FISHING_NET => ItemProps { name: "FISHING NET", tile: t::STRING, max_stack: 1, tool: None, food: None },
+        ITEM_DRAGON_SCALE => ItemProps { name: "DRAGON SCALE", tile: t::OBSIDIAN, max_stack: 16, tool: None, food: None },
+        ITEM_TRIDENT => ItemProps { name: "STORM TRIDENT", tile: t::SPEAR, max_stack: 1, tool: None, food: None },
+        ITEM_BOOMERANG => ItemProps { name: "BOOMERANG", tile: t::STICK, max_stack: 1, tool: None, food: None },
+        ITEM_DRAGONBONE_GREATSWORD => ItemProps { name: "DRAGONBONE GREATSWORD", tile: t::OBSIDIAN_TOOL_BASE + 3, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -962,6 +989,9 @@ fn base_attack_damage(held: Option<ItemStack>) -> f32 {
         Some(ITEM_TITAN_MAUL) => 13.5,
         Some(ITEM_SOULBLADE) => 12.0,
         Some(ITEM_CHAMPION_BLADE) => 11.5,
+        Some(ITEM_TRIDENT) => 10.0,
+        Some(ITEM_BOOMERANG) => 7.0,
+        Some(ITEM_DRAGONBONE_GREATSWORD) => 13.5,
         _ => match held.and_then(|s| tool_info(s.id)) {
             Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
             Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
@@ -1001,6 +1031,9 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
         Some(ITEM_TITAN_MAUL) => 1.05,
         Some(ITEM_SOULBLADE) => 0.55,
         Some(ITEM_CHAMPION_BLADE) => 0.45,
+        Some(ITEM_TRIDENT) => 0.65,
+        Some(ITEM_BOOMERANG) => 0.4,
+        Some(ITEM_DRAGONBONE_GREATSWORD) => 0.75,
         _ => 0.42,
     };
     let swift = held.map_or(0, |s| ench_level(&s, ENCH_SWIFT)) as f32;
@@ -1031,6 +1064,9 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
         Some(ITEM_TITAN_MAUL) => 0.6,
         Some(ITEM_SOULBLADE) => 0.5,
         Some(ITEM_CHAMPION_BLADE) => 0.7,
+        Some(ITEM_TRIDENT) => 2.0,
+        Some(ITEM_BOOMERANG) => 0.3,
+        Some(ITEM_DRAGONBONE_GREATSWORD) => 0.8,
         _ => 0.0,
     }
 }
@@ -1038,7 +1074,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE | ITEM_GRAPPLING_HOOK | ITEM_SCYTHE | ITEM_WAR_MAUL | ITEM_DIAMOND_DRILL | ITEM_KATANA | ITEM_PIKE | ITEM_FLAX_MACE | ITEM_FROST_DAGGER | ITEM_TITAN_MAUL | ITEM_SOULBLADE | ITEM_CHAMPION_BLADE | ITEM_FISHING_NET)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE | ITEM_GRAPPLING_HOOK | ITEM_SCYTHE | ITEM_WAR_MAUL | ITEM_DIAMOND_DRILL | ITEM_KATANA | ITEM_PIKE | ITEM_FLAX_MACE | ITEM_FROST_DAGGER | ITEM_TITAN_MAUL | ITEM_SOULBLADE | ITEM_CHAMPION_BLADE | ITEM_FISHING_NET | ITEM_TRIDENT | ITEM_BOOMERANG | ITEM_DRAGONBONE_GREATSWORD)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -1214,7 +1250,7 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::WitherSkeleton => vec![ItemStack::new(ITEM_BONE, n), ItemStack::new(ITEM_COAL, 1)],
         MobKind::IronGolem => vec![ItemStack::new(ITEM_IRON_INGOT, 1 + rng.int(2) as u8)],
         MobKind::Enderman => vec![ItemStack::new(ITEM_ENDER_PEARL, 1 + rng.int(2) as u8)],
-        MobKind::EnderDragon => vec![ItemStack::new(ITEM_DRAGON_EGG, 1)],
+        MobKind::EnderDragon => vec![ItemStack::new(ITEM_DRAGON_EGG, 1), ItemStack::new(ITEM_DRAGON_SCALE, 4 + rng.int(3) as u8)],
         MobKind::Raider => vec![ItemStack::new(ITEM_RAID_TOKEN, 1 + rng.int(2) as u8)],
         MobKind::AncientGolem => vec![ItemStack::new(ITEM_GOLEM_HEART, 3)],
         MobKind::Scorpion => vec![ItemStack::new(ITEM_VENOM_GLAND, n)],
@@ -2103,6 +2139,11 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["SS", "SS"],
             key: key(vec![('S', Item(ITEM_STRING))]),
         });
+        v.push(Recipe {
+            result: ItemStack::new(TRIAL_ALTAR as u16, 1),
+            pattern: &[" O ", "OGO", " O "],
+            key: key(vec![('O', Item(OBSIDIAN as u16)), ('G', Item(ITEM_GOLD_INGOT))]),
+        });
         // furniture & decor recipes
         v.push(Recipe {
             result: ItemStack::new(CHAIR as u16, 1),
@@ -2161,6 +2202,27 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(HARVESTER as u16, 1),
             pattern: &[" I ", "IRI", " S "],
             key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('R', Item(ITEM_REDSTONE_DUST)), ('S', Item(ITEM_STICK))]),
+        });
+        // dragon armor (tier 5) and combat equipment
+        let dscale = vec![('D', Item(ITEM_DRAGON_SCALE))];
+        v.push(Recipe { result: ItemStack::new(armor_item(5, 0), 1), pattern: &["DDD", "D D"], key: key(dscale.clone()) });
+        v.push(Recipe { result: ItemStack::new(armor_item(5, 1), 1), pattern: &["D D", "DDD", "DDD"], key: key(dscale.clone()) });
+        v.push(Recipe { result: ItemStack::new(armor_item(5, 2), 1), pattern: &["DDD", "D D", "D D"], key: key(dscale.clone()) });
+        v.push(Recipe { result: ItemStack::new(armor_item(5, 3), 1), pattern: &["D D", "D D"], key: key(dscale) });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_TRIDENT, 1),
+            pattern: &["PPP", " S ", " S "],
+            key: key(vec![('P', Item(PRISMARINE as u16)), ('S', Item(ITEM_STEEL_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BOOMERANG, 1),
+            pattern: &["PP", "PI"],
+            key: key(vec![('P', Item(OAK_PLANKS as u16)), ('I', Item(ITEM_IRON_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_DRAGONBONE_GREATSWORD, 1),
+            pattern: &["D", "D", "T"],
+            key: key(vec![('D', Item(ITEM_DRAGON_SCALE)), ('T', Item(ITEM_STICK))]),
         });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
@@ -2819,6 +2881,40 @@ pub fn creative_blocks() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragon_armor_trial_altar_and_combat_gear() {
+        // tier 5 dragon armor
+        for kind in 0..4u8 {
+            let id = armor_item(5, kind);
+            assert_eq!(armor_info(id), Some((kind, 5)));
+            assert!(recipes().iter().any(|r| r.result.id == id), "dragon armor recipe missing");
+        }
+        assert_eq!(armor_points(5, 0), 6);
+        assert_eq!(armor_points(5, 1), 14);
+        assert_eq!(armor_points(5, 2), 11);
+        assert_eq!(armor_points(5, 3), 6);
+        assert_eq!(armor_durability(5, 1), 850);
+        assert_eq!(item_props(armor_item(5, 0)).name, "DRAGON HELMET");
+        assert_eq!(item_props(armor_item(5, 1)).name, "DRAGON CHESTPLATE");
+        // new weapons & altar
+        for id in [ITEM_TRIDENT, ITEM_BOOMERANG, ITEM_DRAGONBONE_GREATSWORD, TRIAL_ALTAR as u16] {
+            assert!(recipes().iter().any(|r| r.result.id == id), "recipe missing for {id}");
+            assert_ne!(item_props(id).name, "UNKNOWN");
+        }
+        assert!(attack_damage(Some(ItemStack::new(ITEM_TRIDENT, 1))) >= 10.0);
+        assert!(attack_damage(Some(ItemStack::new(ITEM_DRAGONBONE_GREATSWORD, 1))) >= 13.0);
+        assert_eq!(ItemStack::new(ITEM_TRIDENT, 1).dur, TRIDENT_DUR);
+        assert_eq!(ItemStack::new(ITEM_BOOMERANG, 1).dur, BOOMERANG_DUR);
+        assert_eq!(ItemStack::new(ITEM_DRAGONBONE_GREATSWORD, 1).dur, DRAGONBONE_GREATSWORD_DUR);
+        assert!(is_durable_held(ITEM_TRIDENT) && is_durable_held(ITEM_BOOMERANG));
+        assert!(enchant_valid(ITEM_DRAGONBONE_GREATSWORD, ENCH_SHARPNESS));
+        // ender dragon drops scales alongside the egg
+        let mut rng = Rng::new(4);
+        let loot = mob_loot(MobKind::EnderDragon, &mut rng);
+        assert!(loot.iter().any(|s| s.id == ITEM_DRAGON_EGG));
+        assert!(loot.iter().any(|s| s.id == ITEM_DRAGON_SCALE));
+    }
 
     #[test]
     fn engineering_block_recipes() {

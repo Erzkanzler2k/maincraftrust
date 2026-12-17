@@ -1019,6 +1019,30 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Бой и экипировка
+
+- **Dragon Armor (tier 5)** из **Dragon Scale** (Эндер-дракон теперь роняет 4–6 чешуек
+  вместе с яйцом): шлем/нагрудник/поножи/ботинки — **6/14/11/6** брони, прочность
+  600/850/780/660; рецепты по стандартным схемам брони.
+- **Новое оружие с уникальными механиками**:
+  - **Storm Trident** (3 призмарина + 2 стальных слитка; урон 10, КД 0.65, дальность +2.0,
+    прочн. 900): ПКМ — метание (30 б/с, урон 9, отброс 4, гром и искры при попадании);
+    оружие остаётся в руке и тратит 1 прочность за бросок.
+  - **Boomerang** (2 доски + железный слиток; урон 7, КД 0.4, дальность +0.3, прочн. 400):
+    ПКМ — бросок (18 б/с); бумеранг пробивает мобов (6 урона каждому при касании) и во
+    второй половине полёта возвращается к игроку; тратит 1 прочность за бросок.
+  - **Dragonbone Greatsword** (2 Dragon Scale + палка; урон 13.5, КД 0.75, дальность +0.8,
+    прочн. 1500): **рассекающий удар** — 50% урона по всем врагам в радиусе 2.6 блока от цели.
+  Всё оружие поддерживает зачарования, изнашивается и показывает прочность.
+- **Trial Altar** (4 обсидиана + золотой слиток) и структура **Colosseum** (15×15,
+  равнины/саванна/пустыня/бедленды: стены с воротами, золотые навершия, факелы и алтарь
+  в центре; блок 174, слоты модов сдвинуты на 175–179):
+  - ПКМ по алтарю запускает **испытание из 3 волн**: 1) 3 зомби + 2 скелета; 2) 2 рейдера
+    + 2 скорпиона + кристальный краулер; 3) **Arena Champion** + 2 рейдера; между волнами
+    3 с; уход дальше 90 блоков прерывает испытание.
+  - Награда по завершении: 2 алмаза, 3 золота, Storm Rune, Golden Bread и с шансом 75%
+    Dragon Scale; достижение **Champion of Trials** (всего 43); повтор через 90 с.
+
 ## Погода и сезоны 2
 
 - **Новая погода**:
@@ -1798,8 +1822,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment)
 ```
 
 ## Чего пока нет
