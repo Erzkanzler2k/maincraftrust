@@ -220,6 +220,15 @@ impl Player {
         b
     }
 
+    /// Extra melee damage from socketed rune stones (fire/frost +2, storm +3).
+    pub fn rune_damage_bonus(&self) -> f32 {
+        let mut b = 0.0;
+        if self.inv.has_rune(crate::items::ITEM_RUNE_FIRE) { b += 2.0; }
+        if self.inv.has_rune(crate::items::ITEM_RUNE_FROST) { b += 2.0; }
+        if self.inv.has_rune(crate::items::ITEM_RUNE_STORM) { b += 3.0; }
+        b
+    }
+
     pub fn night_vision(&self) -> bool {
         self.has_effect(crate::items::EFFECT_NIGHT_VISION)
     }
@@ -340,6 +349,11 @@ impl Player {
         }
         if self.in_water && !self.flying && self.inv.has_accessory(crate::items::ITEM_AMULET_TIDE) {
             speed *= 1.25;
+        }
+        // Swiftness enchantment on the held weapon/tool: +3% speed per level
+        let swift = self.held().map_or(0, |s| crate::items::ench_level(&s, crate::items::ENCH_SWIFT));
+        if swift > 0 {
+            speed *= 1.0 + 0.03 * swift as f32;
         }
         if self.flying && input.sprint {
             speed *= 2.0;
@@ -950,6 +964,12 @@ mod tests {
         let da = (p_a.pos.x - 8.5).hypot(p_a.pos.z - 8.5);
         let db = (p_b.pos.x - 8.5).hypot(p_b.pos.z - 8.5);
         assert!(db > da * 1.08, "haste ring speed {} vs {}", db, da);
+        // rune stones add melee damage bonuses
+        p.inv.runes[0] = Some(ItemStack::new(ITEM_RUNE_FIRE, 1));
+        assert!((p.rune_damage_bonus() - 2.0).abs() < 0.01);
+        p.inv.runes[1] = Some(ItemStack::new(ITEM_RUNE_FROST, 1));
+        p.inv.runes[2] = Some(ItemStack::new(ITEM_RUNE_STORM, 1));
+        assert!((p.rune_damage_bonus() - 7.0).abs() < 0.01);
         // feather belt halves fall damage
         let mut wf = ledge_world();
         let (py, _) = (wf.1, wf.0.ensure_chunk(0, 0));

@@ -161,6 +161,8 @@ enum UiSlot {
     CaravanOffer(usize),
     ArmorSlot(usize),
     AccessorySlot(usize),
+    RuneSlot(usize),
+    AnvilReforge,
     SkinColor(u8, u8),
     SkinDone,
     WorldLoad(usize),
@@ -2964,13 +2966,24 @@ impl Renderer {
         }
     }
 
-    /// On-hit weapon perks (Soulblade heals the wielder).
+    /// On-hit weapon perks: Soulblade (+1.5 HP), Vampirism (+0.5/level) and Blood Rune (+1 HP).
     fn weapon_on_hit(&mut self, held: Option<ItemStack>) {
+        let mut heal = 0.0f32;
         if let Some(h) = held {
-            if h.id == items::ITEM_SOULBLADE && self.player.health > 0.0 {
-                self.player.health = (self.player.health + 1.5).min(self.player.max_health);
-                self.spawn_particles_at(self.player.pos + Vec3::new(0.0, 1.1, 0.0), atlas::t::WOOL_WHITE + 6, 4);
+            if h.id == items::ITEM_SOULBLADE {
+                heal += 1.5;
             }
+            let vamp = items::ench_level(&h, items::ENCH_LIFESTEAL) as f32;
+            if vamp > 0.0 {
+                heal += 0.5 * vamp;
+            }
+        }
+        if self.player.inv.has_rune(items::ITEM_RUNE_BLOOD) {
+            heal += 1.0;
+        }
+        if heal > 0.0 && self.player.health > 0.0 && self.player.mode != GameMode::Creative {
+            self.player.health = (self.player.health + heal).min(self.player.max_health);
+            self.spawn_particles_at(self.player.pos + Vec3::new(0.0, 1.1, 0.0), atlas::t::WOOL_WHITE + 6, 4);
         }
     }
 
@@ -3049,6 +3062,7 @@ impl Renderer {
         let mut stacks: Vec<ItemStack> = self.player.inv.slots.iter_mut().filter_map(|s| s.take()).collect();
         stacks.extend(self.player.inv.armor.iter_mut().filter_map(|s| s.take()));
         stacks.extend(self.player.inv.accessories.iter_mut().filter_map(|s| s.take()));
+        stacks.extend(self.player.inv.runes.iter_mut().filter_map(|s| s.take()));
         for st in stacks {
             self.scatter_item(center, st);
         }
@@ -3137,6 +3151,8 @@ impl Renderer {
             UiSlot::CaravanOffer(i) => self.click_caravan_offer(i),
             UiSlot::ArmorSlot(k) => self.click_armor_slot(k, right),
             UiSlot::AccessorySlot(k) => self.click_accessory_slot(k, right),
+            UiSlot::RuneSlot(k) => self.click_rune_slot(k, right),
+            UiSlot::AnvilReforge => self.apply_anvil_reforge(),
             UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
             _ => {}
         }
@@ -7667,7 +7683,7 @@ impl Renderer {
                 self.attack_cooldown = items::attack_cooldown(held);
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
-                let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.mob_rng.f32() * 0.5;
+                let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.player.rune_damage_bonus() + self.mob_rng.f32() * 0.5;
                 let village;
                 {
                     let v = &mut self.villagers[idx];
@@ -7695,7 +7711,10 @@ impl Renderer {
                 self.attack_cooldown = items::attack_cooldown(held);
                 let point = eye + dir * t;
                 let dirh = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
-                let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.mob_rng.f32() * 0.5;
+                let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.player.rune_damage_bonus() + self.mob_rng.f32() * 0.5;
+                let rune_fire = self.player.inv.has_rune(items::ITEM_RUNE_FIRE);
+                let rune_frost = self.player.inv.has_rune(items::ITEM_RUNE_FROST);
+                let rune_storm = self.player.inv.has_rune(items::ITEM_RUNE_STORM) && self.mob_rng.f32() < 0.25;
                 if self.net_is_client() {
                     if let Some(NetSession::Client { client, .. }) = self.net.as_mut() {
                         client.send(&crate::net::ClientMsg::HitMob { idx: idx as u32, dmg });
@@ -7717,6 +7736,19 @@ impl Renderer {
                     if fire_lvl > 0 && mob.health > 0.0 {
                         mob.burning = mob.burning.max(2.0 + fire_lvl as f32);
                     }
+                    if mob.health > 0.0 {
+                        if rune_fire {
+                            mob.burning = mob.burning.max(3.0);
+                        }
+                        if rune_frost {
+                            mob.vel.x *= 0.35;
+                            mob.vel.z *= 0.35;
+                            mob.attack_cooldown = mob.attack_cooldown.max(1.2);
+                        }
+                        if rune_storm {
+                            mob.health -= 4.0;
+                        }
+                    }
                     tile = mob.kind.body_color_tile();
                     mob_kind = mob.kind;
                     if mob_kind == mobs::MobKind::Enderman && mob.health > 0.0 {
@@ -7734,6 +7766,16 @@ impl Renderer {
                     }
                 }
                 self.spawn_particles_at(point, tile, 9);
+                if rune_fire {
+                    self.spawn_particles_at(point, atlas::t::LAVA, 4);
+                }
+                if rune_frost {
+                    self.spawn_particles_at(point, atlas::t::ICE, 4);
+                }
+                if rune_storm {
+                    self.spawn_particles_at(point, atlas::t::AMETHYST_BLOCK, 8);
+                    self.audio.play(Sfx::Thunder, Some(point));
+                }
                 self.audio.play(Sfx::MobHurt(mob_kind), Some(point));
                 self.weapon_on_hit(held);
                 if held.map_or(false, |s| items::is_durable_held(s.id)) && !creative {
@@ -7749,7 +7791,7 @@ impl Renderer {
             if let Some((idx, t)) = player_hit {
                 self.attack_cooldown = items::attack_cooldown(held);
                 let point = eye + dir * t;
-                let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.mob_rng.f32() * 0.5;
+                let dmg = items::attack_damage(held) + self.player.strength_bonus() + self.player.rune_damage_bonus() + self.mob_rng.f32() * 0.5;
                 let target = self.remote_players[idx].id;
                 let from = crate::net::local_name();
                 if self.net_is_host() {
@@ -9683,7 +9725,7 @@ impl Renderer {
         let grid_h = grid_w;
         let pad = 14.0 * u;
         let inv_w = 9.0 * step - gap;
-        let armor_w = 2.0 * step + 6.0 * u;
+        let armor_w = 3.0 * step + 6.0 * u;
         let pw = inv_w + armor_w + 2.0 * pad;
         let arrow_w = 22.0 * u;
         let out_slot = 44.0 * u;
@@ -9694,7 +9736,8 @@ impl Renderer {
         let preview_h = 112.0 * u;
         let armor_col_h = 4.0 * step - gap;
         let acc_y_gap = 8.0 * u;
-        let left_col_h = armor_col_h + acc_y_gap + 2.0 * step - gap;
+        let rune_y_gap = 8.0 * u;
+        let left_col_h = armor_col_h + acc_y_gap + 2.0 * step - gap + rune_y_gap + slot;
         let top_h = if table { (grid_h + 4.0 * u).max(preview_h) } else { preview_h }.max(left_col_h);
         let inv_y_rel = title_h + top_h + 12.0 * u;
         let inv_h = 3.0 * step - gap;
@@ -9744,6 +9787,13 @@ impl Renderer {
             let ay = acc_y0 + (k / 2) as f32 * step;
             let st = self.player.inv.accessories[k];
             self.ui_slot(ax, ay, slot, slot, u, UiSlot::AccessorySlot(k), st, true);
+        }
+        // rune slots: row of three under the accessories
+        let rune_y0 = acc_y0 + 2.0 * step - gap + rune_y_gap;
+        for k in 0..3 {
+            let ax = armor_x + k as f32 * step;
+            let st = self.player.inv.runes[k];
+            self.ui_slot(ax, rune_y0, slot, slot, u, UiSlot::RuneSlot(k), st, true);
         }
         let grid_x = cluster_x;
         let grid_y = top_y + (top_h - grid_h) * 0.5;
@@ -10214,6 +10264,37 @@ impl Renderer {
         }
     }
 
+    fn click_rune_slot(&mut self, k: usize, _right: bool) {
+        if k >= 3 {
+            return;
+        }
+        let slot = self.player.inv.runes[k];
+        match (self.held_stack, slot) {
+            (None, Some(s)) => {
+                self.held_stack = Some(s);
+                self.player.inv.runes[k] = None;
+            }
+            (None, None) => {}
+            (Some(h), None) => {
+                if items::is_rune(h.id) {
+                    self.player.inv.runes[k] = Some(ItemStack { id: h.id, count: 1, dur: h.dur, ench: h.ench });
+                    let rest = h.count.saturating_sub(1);
+                    self.held_stack = if rest == 0 { None } else { Some(ItemStack { count: rest, ..h }) };
+                    self.ach("runesmith");
+                    self.audio.play(Sfx::UiClick, None);
+                }
+            }
+            (Some(h), Some(s)) => {
+                if items::is_rune(h.id) {
+                    self.player.inv.runes[k] = Some(ItemStack { id: h.id, count: 1, dur: h.dur, ench: h.ench });
+                    self.held_stack = Some(s);
+                    self.ach("runesmith");
+                    self.audio.play(Sfx::UiClick, None);
+                }
+            }
+        }
+    }
+
     fn click_armor_slot(&mut self, k: usize, _right: bool) {
         if k >= 4 {
             return;
@@ -10425,6 +10506,45 @@ impl Renderer {
         self.toast = Some((format!("{} {}", items::ENCHANT_NAMES[kind as usize], items::roman(next)), 1.6));
     }
 
+    fn apply_anvil_reforge(&mut self) {
+        let Some(mut st) = self.anvil_item else {
+            return;
+        };
+        let valid: Vec<u8> = (0..items::ENCHANT_COUNT as u8).filter(|&k| items::enchant_valid(st.id, k)).collect();
+        if valid.is_empty() {
+            self.toast = Some(("CANNOT REFORGE THIS".into(), 1.4));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        let cost = 6u32;
+        if self.player.mode != GameMode::Creative && self.player.inv.count(items::ITEM_AMETHYST_SHARD) < cost {
+            self.toast = Some((format!("NEED {} AMETHYST SHARDS", cost), 1.5));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        if self.player.mode != GameMode::Creative {
+            self.player.inv.remove_item(items::ITEM_AMETHYST_SHARD, cost);
+        }
+        let cur_total: u32 = (0..items::ENCHANT_COUNT as u8).map(|k| items::ench_level(&st, k) as u32).sum();
+        let max_total = valid.len() as u32 * items::ENCHANT_MAX as u32;
+        let mut total = (cur_total + 1).min(max_total);
+        st.ench = 0;
+        let mut guard = 0;
+        while total > 0 && guard < 400 {
+            guard += 1;
+            let k = valid[(self.mob_rng.f32() * valid.len() as f32) as usize % valid.len()];
+            if items::ench_level(&st, k) < items::ENCHANT_MAX {
+                let lvl = items::ench_level(&st, k) + 1;
+                items::set_ench_level(&mut st, k, lvl);
+                total -= 1;
+            }
+        }
+        self.anvil_item = Some(st);
+        self.ach("runesmith");
+        self.audio.play(Sfx::Craft, None);
+        self.toast = Some((format!("REFORGED: {}", items::enchant_summary(st.ench)), 2.2));
+    }
+
     fn build_anvil_ui(&mut self, w: f32, h: f32, u: f32) {
         let pad = 16.0 * u;
         let pw = 520.0 * u;
@@ -10432,7 +10552,7 @@ impl Renderer {
         let row_gap = 4.0 * u;
         let title_h = 30.0 * u;
         let item_h = 62.0 * u;
-        let ph = pad + title_h + item_h + items::ENCHANT_COUNT as f32 * (row_h + row_gap) + 28.0 * u + pad;
+        let ph = pad + title_h + item_h + items::ENCHANT_COUNT as f32 * (row_h + row_gap) + row_h + 12.0 * u + 28.0 * u + pad;
         let px0 = (w - pw) * 0.5;
         let py0 = (h - ph) * 0.5;
         self.mc_panel(px0, py0, pw, ph, u);
@@ -10501,8 +10621,22 @@ impl Renderer {
             }
             y += row_h + row_gap;
         }
-        let hint = "LMB: ENCHANT / TAKE ITEM   -   RMB: PLACE ONE   -   E / ESC: CLOSE";
-        self.hud.text_centered(w * 0.5, y + 10.0 * u, hint, 1.1 * u, rgba(1.0, 1.0, 1.0, 0.9));
+        // reforging row: rerolls enchantments, keeping total level + 1
+        let rf_hover = mx >= px0 + pad && mx <= px0 + pad + rw && my >= y && my <= y + row_h;
+        let shards2 = self.player.inv.count(items::ITEM_AMETHYST_SHARD);
+        let can_reforge = some.is_some() && shards2 >= 6;
+        self.hud.rect(px0 + pad, y, rw, row_h, if rf_hover && can_reforge { rgba(0.30, 0.50, 0.24, 0.32) } else if some.is_some() { rgba(0.0, 0.0, 0.0, 0.16) } else { rgba(0.25, 0.25, 0.25, 0.14) });
+        self.hud.frame(px0 + pad, y, rw, row_h, 1.0 * u, if rf_hover && can_reforge { rgba(0.2, 0.4, 0.15, 0.9) } else { rgba(0.0, 0.0, 0.0, 0.3) });
+        let rf_col = if some.is_some() { rgba(0.12, 0.12, 0.16, 1.0) } else { rgba(0.42, 0.42, 0.46, 0.8) };
+        self.hud.text(px0 + pad + 10.0 * u, y + 7.0 * u, "REFORGE", 1.15 * u, rf_col);
+        self.hud.text(px0 + pad + 190.0 * u, y + 7.0 * u, "REROLL ENCHANTS (+1 TOTAL)", 1.0 * u, rgba(0.34, 0.18, 0.48, 0.95));
+        self.hud.text(px0 + pad + 400.0 * u, y + 7.0 * u, "6 SHARDS", 1.0 * u, if can_reforge { rgba(0.14, 0.42, 0.12, 0.95) } else { rgba(0.58, 0.16, 0.12, 0.9) });
+        if some.is_some() {
+            self.ui_slots.push((px0 + pad, y, rw, row_h, UiSlot::AnvilReforge));
+        }
+        y += row_h + row_gap;
+        let hint = "LMB: ENCHANT / REFORGE / TAKE ITEM   -   RMB: PLACE ONE   -   E / ESC: CLOSE";
+        self.hud.text_centered(w * 0.5, y + 6.0 * u, hint, 1.1 * u, rgba(1.0, 1.0, 1.0, 0.9));
     }
 
     fn click_caravan_offer(&mut self, idx: usize) {

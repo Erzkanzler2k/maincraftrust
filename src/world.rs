@@ -7835,6 +7835,13 @@ impl World {
                 crate::items::write_stack(&mut out, *s);
             }
         }
+        // socketed runes (tag 0xF0; omitted when none are equipped)
+        if player.inv.runes.iter().any(|s| s.is_some()) {
+            out.push(0xF0);
+            for s in player.inv.runes.iter() {
+                crate::items::write_stack(&mut out, *s);
+            }
+        }
         out
     }
 
@@ -8229,7 +8236,7 @@ impl World {
                     let pn = u16::from_le_bytes(r.take(2)?.try_into().ok()?) as usize;
                     for _ in 0..pn.min(64) {
                         let idx = r.take(1)?[0] as usize;
-                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0x3FFF;
+                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0xFFFF;
                         if idx < 36 {
                             if let Some(st) = player.inv.slots[idx].as_mut() {
                                 st.ench = e;
@@ -8243,7 +8250,7 @@ impl World {
                     let bn = u16::from_le_bytes(r.take(2)?.try_into().ok()?) as usize;
                     for _ in 0..bn.min(16) {
                         let idx = r.take(1)?[0] as usize;
-                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0x3FFF;
+                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0xFFFF;
                         if idx < 9 {
                             if let Some(st) = player.backpack[idx].as_mut() {
                                 st.ench = e;
@@ -8256,7 +8263,7 @@ impl World {
                         let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
                         let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
                         let idx = r.take(1)?[0] as usize;
-                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0x3FFF;
+                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0xFFFF;
                         if let Some(c) = world.chests.get_mut(&(x, y, z)) {
                             if idx < 27 {
                                 if let Some(st) = c.slots[idx].as_mut() {
@@ -8271,7 +8278,7 @@ impl World {
                         let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
                         let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
                         let idx = r.take(1)?[0] as usize;
-                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0x3FFF;
+                        let e = u16::from_le_bytes(r.take(2)?.try_into().ok()?) & 0xFFFF;
                         if let Some(f) = world.furnaces.get_mut(&(x, y, z)) {
                             let slot = match idx {
                                 0 => &mut f.input,
@@ -8337,6 +8344,21 @@ impl World {
             }
             if ok {
                 player.inv.accessories = acc;
+            }
+        }
+        // optional trailing rune section (tag 0xF0): 3 socketed rune slots
+        if r.pos < data.len() && data[r.pos] == 0xF0 {
+            r.pos += 1;
+            let mut runes: [Option<crate::items::ItemStack>; 3] = [None; 3];
+            let mut ok = true;
+            for slot in runes.iter_mut() {
+                match crate::items::read_stack(&mut r) {
+                    Some(st) => *slot = st,
+                    None => { ok = false; break; }
+                }
+            }
+            if ok {
+                player.inv.runes = runes;
             }
         }
         if !is_mcr11 {
@@ -10454,6 +10476,30 @@ mod tests {
         assert_eq!(loaded.inv.accessories[1].map(|s| s.id), Some(crate::items::ITEM_RING_FORTUNE));
         assert_eq!(loaded.inv.accessories[2].map(|s| s.id), Some(crate::items::ITEM_AMULET_WARD));
         assert_eq!(loaded.inv.accessories[3].map(|s| s.id), Some(crate::items::ITEM_BELT_FEATHER));
+    }
+
+    #[test]
+    fn runes_and_new_enchants_save_roundtrip() {
+        let w = World::new(6);
+        let mut p = crate::player::Player::new(w.spawn);
+        p.inv.runes[0] = Some(crate::items::ItemStack::new(crate::items::ITEM_RUNE_FIRE, 1));
+        p.inv.runes[1] = Some(crate::items::ItemStack::new(crate::items::ITEM_RUNE_FROST, 1));
+        p.inv.runes[2] = Some(crate::items::ItemStack::new(crate::items::ITEM_RUNE_STORM, 1));
+        let mut sword = crate::items::ItemStack::new(crate::items::ITEM_SOULBLADE, 1);
+        crate::items::set_ench_level(&mut sword, crate::items::ENCH_LIFESTEAL, 2);
+        crate::items::set_ench_level(&mut sword, crate::items::ENCH_SWIFT, 3);
+        p.inv.slots[0] = Some(sword);
+        let ps = crate::player::PlayerSave::from_player(&p);
+        let data = w.encode_save(&ps, &[]);
+        let path = std::env::temp_dir().join(format!("mcr_rune_save_{}.bin", std::process::id()));
+        std::fs::write(&path, &data).unwrap();
+        let (_, loaded, _, _) = World::load_full(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.inv.runes[0].map(|s| s.id), Some(crate::items::ITEM_RUNE_FIRE));
+        assert_eq!(loaded.inv.runes[2].map(|s| s.id), Some(crate::items::ITEM_RUNE_STORM));
+        let st = loaded.inv.slots[0].unwrap();
+        assert_eq!(crate::items::ench_level(&st, crate::items::ENCH_LIFESTEAL), 2);
+        assert_eq!(crate::items::ench_level(&st, crate::items::ENCH_SWIFT), 3);
     }
 
     #[test]

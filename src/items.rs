@@ -208,6 +208,17 @@ pub const ITEM_LICH_IDOL: u16 = 430;
 pub const ITEM_ARENA_HORN: u16 = 431;
 pub const SOULBLADE_DUR: u16 = 1400;
 pub const CHAMPION_BLADE_DUR: u16 = 1100;
+// runes & reforging
+pub const ITEM_BLANK_RUNE: u16 = 432;
+pub const ITEM_RUNE_FIRE: u16 = 433;
+pub const ITEM_RUNE_FROST: u16 = 434;
+pub const ITEM_RUNE_STORM: u16 = 435;
+pub const ITEM_RUNE_BLOOD: u16 = 436;
+
+/// True for the four socketable rune stones.
+pub fn is_rune(id: u16) -> bool {
+    matches!(id, ITEM_RUNE_FIRE | ITEM_RUNE_FROST | ITEM_RUNE_STORM | ITEM_RUNE_BLOOD)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AccessoryKind {
@@ -244,9 +255,11 @@ pub const ENCH_EFFICIENCY: u8 = 2;
 pub const ENCH_UNBREAKING: u8 = 3;
 pub const ENCH_LOOTING: u8 = 4;
 pub const ENCH_FIRE_ASPECT: u8 = 5;
-pub const ENCHANT_COUNT: usize = 6;
+pub const ENCH_LIFESTEAL: u8 = 6;
+pub const ENCH_SWIFT: u8 = 7;
+pub const ENCHANT_COUNT: usize = 8;
 pub const ENCHANT_MAX: u8 = 3;
-pub const ENCHANT_NAMES: [&str; 6] = ["SHARPNESS", "PROTECTION", "EFFICIENCY", "UNBREAKING", "LOOTING", "FIRE ASPECT"];
+pub const ENCHANT_NAMES: [&str; 8] = ["SHARPNESS", "PROTECTION", "EFFICIENCY", "UNBREAKING", "LOOTING", "FIRE ASPECT", "VAMPIRISM", "SWIFTNESS"];
 pub const STEEL_SWORD_DUR: u16 = 500;
 pub const GEM_SWORD_DUR: u16 = 750;
 pub const HALBERD_DUR: u16 = 450;
@@ -460,6 +473,8 @@ pub fn enchant_valid(id: u16, kind: u8) -> bool {
         ENCH_EFFICIENCY => is_dig,
         ENCH_PROTECTION => is_armor,
         ENCH_UNBREAKING => is_durable,
+        ENCH_LIFESTEAL => is_melee,
+        ENCH_SWIFT => is_melee || is_dig,
         _ => false,
     }
 }
@@ -789,6 +804,11 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_CHAMPION_BLADE => ItemProps { name: "CHAMPION BLADE", tile: t::TOOL_BASE + 15, max_stack: 1, tool: None, food: None },
         ITEM_LICH_IDOL => ItemProps { name: "LICH IDOL", tile: t::SKELETON_FACE, max_stack: 4, tool: None, food: None },
         ITEM_ARENA_HORN => ItemProps { name: "ARENA HORN", tile: t::BONE, max_stack: 4, tool: None, food: None },
+        ITEM_BLANK_RUNE => ItemProps { name: "BLANK RUNESTONE", tile: t::QUARTZ, max_stack: 16, tool: None, food: None },
+        ITEM_RUNE_FIRE => ItemProps { name: "FIRE RUNE", tile: t::LAVA, max_stack: 1, tool: None, food: None },
+        ITEM_RUNE_FROST => ItemProps { name: "FROST RUNE", tile: t::ICE, max_stack: 1, tool: None, food: None },
+        ITEM_RUNE_STORM => ItemProps { name: "STORM RUNE", tile: t::AMETHYST_BLOCK, max_stack: 1, tool: None, food: None },
+        ITEM_RUNE_BLOOD => ItemProps { name: "BLOOD RUNE", tile: t::REDSTONE_DUST, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -920,7 +940,7 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
     if let Some(c) = held.and_then(|s| crate::mods::mod_item_cooldown(s.id)) {
         if c > 0.0 { return c; }
     }
-    match held.map(|s| s.id) {
+    let base = match held.map(|s| s.id) {
         Some(ITEM_HAMMER) => 0.78,
         Some(ITEM_SPEAR) => 0.55,
         Some(ITEM_DAGGER) => 0.32,
@@ -947,7 +967,9 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
         Some(ITEM_SOULBLADE) => 0.55,
         Some(ITEM_CHAMPION_BLADE) => 0.45,
         _ => 0.42,
-    }
+    };
+    let swift = held.map_or(0, |s| ench_level(&s, ENCH_SWIFT)) as f32;
+    base * (1.0 - 0.08 * swift)
 }
 
 /// Extra melee reach in blocks granted by the held weapon (spear pokes further).
@@ -1156,16 +1178,23 @@ pub struct Inventory {
     pub armor: [Option<ItemStack>; 4],
     /// accessory slots: 0/1 rings, 2 amulet, 3 belt
     pub accessories: [Option<ItemStack>; 4],
+    /// rune slots: 0..3 rune stones that empower melee attacks
+    pub runes: [Option<ItemStack>; 3],
 }
 
 impl Inventory {
     pub fn new() -> Self {
-        Self { slots: [None; INV_SIZE], armor: [None; 4], accessories: [None; 4] }
+        Self { slots: [None; INV_SIZE], armor: [None; 4], accessories: [None; 4], runes: [None; 3] }
     }
 
     /// True when an accessory with this item id is currently equipped.
     pub fn has_accessory(&self, id: u16) -> bool {
         self.accessories.iter().flatten().any(|s| s.id == id)
+    }
+
+    /// True when a rune with this item id is socketed.
+    pub fn has_rune(&self, id: u16) -> bool {
+        self.runes.iter().flatten().any(|s| s.id == id)
     }
 
     pub fn count(&self, id: u16) -> u32 {
@@ -1272,6 +1301,7 @@ impl Inventory {
         self.slots.iter().all(|s| s.is_none())
             && self.armor.iter().all(|s| s.is_none())
             && self.accessories.iter().all(|s| s.is_none())
+            && self.runes.iter().all(|s| s.is_none())
     }
 
     /// Index of the first working shield carried in the inventory.
@@ -1936,6 +1966,32 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["C", "S", "T"],
             key: key(vec![('C', Item(ITEM_ARENA_CREST)), ('S', Item(ITEM_STEEL_INGOT)), ('T', Item(ITEM_STICK))]),
         });
+        // rune stones
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BLANK_RUNE, 2),
+            pattern: &["SQ"],
+            key: key(vec![('S', Item(STONE_BRICKS as u16)), ('Q', Item(ITEM_QUARTZ))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_RUNE_FIRE, 1),
+            pattern: &["BR"],
+            key: key(vec![('B', Item(ITEM_BLANK_RUNE)), ('R', Item(ITEM_RUBY))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_RUNE_FROST, 1),
+            pattern: &["BS"],
+            key: key(vec![('B', Item(ITEM_BLANK_RUNE)), ('S', Item(ITEM_SAPPHIRE))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_RUNE_STORM, 1),
+            pattern: &["BA"],
+            key: key(vec![('B', Item(ITEM_BLANK_RUNE)), ('A', Item(ITEM_AMETHYST_SHARD))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_RUNE_BLOOD, 1),
+            pattern: &["BD"],
+            key: key(vec![('B', Item(ITEM_BLANK_RUNE)), ('D', Item(ITEM_REDSTONE_DUST))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
@@ -2580,6 +2636,36 @@ mod tests {
         assert!(enchant_valid(ITEM_SOULBLADE, ENCH_SHARPNESS));
         assert!(MobKind::from_index(24) == Some(MobKind::Lich));
         assert!(MobKind::from_index(25) == Some(MobKind::ArenaChampion));
+    }
+
+    #[test]
+    fn runes_and_new_enchants_work() {
+        assert_eq!(ENCHANT_COUNT, 8);
+        assert_eq!(ENCHANT_NAMES[6], "VAMPIRISM");
+        assert_eq!(ENCHANT_NAMES[7], "SWIFTNESS");
+        let sword = ItemStack::new(ITEM_STEEL_SWORD, 1);
+        assert!(enchant_valid(ITEM_STEEL_SWORD, ENCH_LIFESTEAL));
+        assert!(enchant_valid(ITEM_STEEL_SWORD, ENCH_SWIFT));
+        assert!(enchant_valid(armor_item(1, 0), ENCH_PROTECTION));
+        // Swiftness lowers the swing cooldown
+        let base_cd = attack_cooldown(Some(sword));
+        let mut swift = sword;
+        set_ench_level(&mut swift, ENCH_SWIFT, 3);
+        assert!(attack_cooldown(Some(swift)) < base_cd * 0.8, "swift should reduce cooldown");
+        // Vampirism survives the enchant summary
+        set_ench_level(&mut swift, ENCH_LIFESTEAL, 2);
+        assert!(enchant_summary(swift.ench).contains("VAMPIRISM II"));
+        // rune items & recipes
+        for id in [ITEM_RUNE_FIRE, ITEM_RUNE_FROST, ITEM_RUNE_STORM, ITEM_RUNE_BLOOD] {
+            assert!(is_rune(id));
+            assert!(recipes().iter().any(|r| r.result.id == id), "rune recipe missing for {id}");
+        }
+        assert!(recipes().iter().any(|r| r.result.id == ITEM_BLANK_RUNE));
+        assert!(!is_rune(ITEM_BLANK_RUNE));
+        let mut inv = Inventory::new();
+        assert!(!inv.has_rune(ITEM_RUNE_FIRE));
+        inv.runes[0] = Some(ItemStack::new(ITEM_RUNE_FIRE, 1));
+        assert!(inv.has_rune(ITEM_RUNE_FIRE));
     }
 
     #[test]
