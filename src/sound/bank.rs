@@ -893,6 +893,17 @@ fn mob_voice(kind: MobKind, text: &str, rng: &mut Rng) -> (Vec<f32>, f32) {
             synth::lowpass(&mut v, 1700.0, SR);
             (v, dur)
         }
+        MobKind::Parrot => {
+            let (f0, f1, dur, decay) = match text {
+                "ambient" => (1250.0, 1650.0, 0.14, 0.06),
+                "hurt" => (1500.0, 1900.0, 0.1, 0.04),
+                _ => (1350.0, 800.0, 0.2, 0.08),
+            };
+            let mut v = sweep(f0, f1, dur, Wave::Sine, 0.006, decay, 0.55, 8.0, 0.02);
+            let nz = noise(dur * 0.7, 3400.0, 1800.0, 0.004, decay * 0.6, 0.2, rng);
+            for (i, n) in nz.iter().enumerate() { if i < v.len() { v[i] += n; } }
+            (v, dur)
+        }
         MobKind::Cat => {
             let (f0, f1, dur, decay) = match text {
                 "ambient" => (620.0, 480.0, 0.42, 0.18),

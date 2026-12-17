@@ -37,6 +37,7 @@ pub enum MobKind {
     SkyWarden,
     Lich,
     ArenaChampion,
+    Parrot,
 }
 
 impl MobKind {
@@ -68,6 +69,7 @@ impl MobKind {
             MobKind::SkyWarden => 23,
             MobKind::Lich => 24,
             MobKind::ArenaChampion => 25,
+            MobKind::Parrot => 26,
         }
     }
     pub fn from_index(i: u8) -> Option<MobKind> {
@@ -98,6 +100,7 @@ impl MobKind {
             23 => Some(MobKind::SkyWarden),
             24 => Some(MobKind::Lich),
             25 => Some(MobKind::ArenaChampion),
+            26 => Some(MobKind::Parrot),
             _ => None,
         }
     }
@@ -151,6 +154,7 @@ impl MobKind {
             MobKind::SkyWarden => 300.0,
             MobKind::Lich => 260.0,
             MobKind::ArenaChampion => 240.0,
+            MobKind::Parrot => 6.0,
         }
     }
     pub fn half_width(self) -> f32 {
@@ -181,6 +185,7 @@ impl MobKind {
             MobKind::SkyWarden => 0.8,
             MobKind::Lich => 0.42,
             MobKind::ArenaChampion => 0.45,
+            MobKind::Parrot => 0.22,
         }
     }
     pub fn height(self) -> f32 {
@@ -211,6 +216,7 @@ impl MobKind {
             MobKind::SkyWarden => 3.3,
             MobKind::Lich => 2.4,
             MobKind::ArenaChampion => 2.2,
+            MobKind::Parrot => 0.62,
         }
     }
     pub fn speed(self) -> f32 {
@@ -241,6 +247,7 @@ impl MobKind {
             MobKind::SkyWarden => 1.6,
             MobKind::Lich => 2.3,
             MobKind::ArenaChampion => 3.3,
+            MobKind::Parrot => 2.8,
         }
     }
     pub fn body_color_tile(self) -> u8 {
@@ -271,6 +278,7 @@ impl MobKind {
             MobKind::SkyWarden => t::SEA_LANTERN,
             MobKind::Lich => t::WOOL_WHITE + 7,
             MobKind::ArenaChampion => t::GOLD_BLOCK,
+            MobKind::Parrot => t::WOOL_WHITE + 1,
         }
     }
     pub fn name(self) -> &'static str {
@@ -301,6 +309,7 @@ impl MobKind {
             MobKind::SkyWarden => "Sky Warden",
             MobKind::Lich => "Ancient Lich",
             MobKind::ArenaChampion => "Arena Champion",
+            MobKind::Parrot => "Parrot",
         }
     }
 }
@@ -545,6 +554,17 @@ fn boxes_for(kind: MobKind) -> Vec<BoxDef> {
             bx(0.0, 1.82, 0.02, 0.5, 0.5, 0.5, t::IRON_INGOT, Some(t::GOLEM_FACE), 0, 0.0),
             bx(0.0, 2.16, 0.02, 0.14, 0.3, 0.3, t::WOOL_WHITE + 1, None, 0, 0.0),
             bx(0.42, 1.25, 0.5, 0.1, 0.18, 1.0, t::IRON_INGOT, None, 0, 0.0),
+        ],
+        MobKind::Parrot => vec![
+            bx(0.0, 0.34, 0.0, 0.3, 0.32, 0.44, t::WOOL_WHITE + 1, None, 0, 0.0),
+            bx(0.0, 0.42, 0.06, 0.24, 0.28, 0.3, t::WOOL_WHITE + 3, None, 0, 0.0),
+            bx(0.0, 0.58, 0.26, 0.26, 0.26, 0.26, t::WOOL_WHITE + 4, Some(t::GOLD_INGOT), 0, 0.0),
+            bx(0.0, 0.56, 0.42, 0.1, 0.12, 0.14, t::BONE, None, 0, 0.0),
+            bx(-0.2, 0.36, 0.02, 0.08, 0.26, 0.34, t::WOOL_WHITE + 5, None, 1, 0.2),
+            bx(0.2, 0.36, 0.02, 0.08, 0.26, 0.34, t::WOOL_WHITE + 5, None, 2, 0.2),
+            bx(0.0, 0.26, -0.3, 0.1, 0.1, 0.34, t::WOOL_WHITE + 5, None, 0, 0.0),
+            bx(-0.08, 0.17, 0.0, 0.07, 0.16, 0.07, t::GOLD_BLOCK, None, 0, 0.0),
+            bx(0.08, 0.17, 0.0, 0.07, 0.16, 0.07, t::GOLD_BLOCK, None, 0, 0.0),
         ],
         MobKind::Cat => {
             let mut v = vec![
@@ -1433,6 +1453,22 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                 }
                 wish = m.wander_dir;
             }
+        } else if m.kind == MobKind::Parrot && m.tamed {
+            // tamed parrot: flutters after the player; sitting parrots stay put
+            if !m.sitting && horiz_dist > 2.6 {
+                wish = Vec3::new(to_player.x, 0.0, to_player.z).normalize_or_zero();
+                if to_player.y > 1.5 && m.on_ground {
+                    m.vel.y = 5.5;
+                }
+            } else {
+                m.wander_timer -= dt;
+                if m.wander_timer <= 0.0 {
+                    m.wander_timer = 2.0 + rng.f32() * 3.0;
+                    let a = rng.f32() * std::f32::consts::TAU;
+                    m.wander_dir = if rng.f32() < 0.5 { Vec3::ZERO } else { Vec3::new(a.cos(), 0.0, a.sin()) * 0.5 };
+                }
+                wish = m.wander_dir;
+            }
         } else if m.kind == MobKind::IronGolem {
             // village guardian: attack hostiles around its home, otherwise patrol near home
             let mut target: Option<(usize, Vec3)> = None;
@@ -1548,7 +1584,7 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
                 }
             }
         }
-        if m.tamed && (m.kind == MobKind::Wolf || m.kind == MobKind::Cat) && !m.ridden && m.pos.distance(player_feet) > 12.0 {
+        if m.tamed && matches!(m.kind, MobKind::Wolf | MobKind::Cat | MobKind::Parrot) && !m.ridden && m.pos.distance(player_feet) > 12.0 {
             let a = rng.f32() * std::f32::consts::TAU;
             let d = 1.5 + rng.f32() * 2.0;
             let tx = (player_feet.x + a.cos() * d).floor() as i32;
@@ -1722,7 +1758,9 @@ pub fn try_spawn(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: &mut
             use crate::world::Biome;
             let biome = world.column_info(x, z).biome;
             let roll = rng.f32();
-            if roll < 0.14 && matches!(biome, Biome::Forest | Biome::Taiga | Biome::Snowy | Biome::DarkForest | Biome::BirchGrove) {
+            if roll < 0.10 && matches!(biome, Biome::Jungle | Biome::BambooJungle | Biome::GoldenSteppe) {
+                MobKind::Parrot
+            } else if roll < 0.14 && matches!(biome, Biome::Forest | Biome::Taiga | Biome::Snowy | Biome::DarkForest | Biome::BirchGrove) {
                 MobKind::Wolf
             } else if roll < 0.30 && matches!(biome, Biome::Plains | Biome::Savanna | Biome::Moor) {
                 MobKind::Horse

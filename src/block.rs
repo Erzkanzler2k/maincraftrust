@@ -195,6 +195,12 @@ pub const POTATO_2: u8 = 151;
 pub const TOMATO_0: u8 = 152;
 pub const TOMATO_1: u8 = 153;
 pub const TOMATO_2: u8 = 154;
+pub const STRAWBERRY_0: u8 = 155;
+pub const STRAWBERRY_1: u8 = 156;
+pub const STRAWBERRY_2: u8 = 157;
+pub const CABBAGE_0: u8 = 158;
+pub const CABBAGE_1: u8 = 159;
+pub const CABBAGE_2: u8 = 160;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -221,7 +227,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 155;
+pub const BLOCK_COUNT: usize = 161;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -417,16 +423,22 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     plant("Tomato Sprouts", t::FERN, AIR),           // 152
     plant("Tomato Vines", t::TALL_GRASS, AIR),       // 153
     plant("Ripe Tomatoes", t::POPPY, AIR),           // 154
+    plant("Strawberry Sprouts", t::TALL_GRASS, AIR), // 155
+    plant("Strawberry Plants", t::FERN, AIR),        // 156
+    plant("Ripe Strawberries", t::POPPY, AIR),       // 157
+    plant("Cabbage Sprouts", t::FERN, AIR),          // 158
+    plant("Cabbage Leaves", t::TALL_GRASS, AIR),     // 159
+    plant("Ripe Cabbage", t::LEAVES, AIR),           // 160
 ];
 
-/// First id reserved for dynamic data-driven mod blocks (max 5: 155..159).
-pub const MOD_BLOCK_BASE: u8 = 155;
+/// First id reserved for dynamic data-driven mod blocks (max 5: 161..165).
+pub const MOD_BLOCK_BASE: u8 = 161;
 pub const MOD_BLOCK_COUNT: u8 = 5;
 
 /// True for any crop plant block (sprout/growing/ripe).
 #[inline]
 pub fn is_crop(id: u8) -> bool {
-    (WHEAT_0..=TOMATO_2).contains(&id)
+    (WHEAT_0..=CABBAGE_2).contains(&id)
 }
 
 /// Growth stage 0 (sprout), 1 (growing) or 2 (ripe). 255 for non-crops.

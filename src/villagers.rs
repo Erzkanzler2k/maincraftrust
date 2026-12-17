@@ -10,6 +10,7 @@ use crate::block::*;
 use crate::items::{
     self, Inventory, ItemStack, FOOD_ITEM_BASE, ITEM_BONE, ITEM_COAL, ITEM_DIAMOND, ITEM_GOLD_INGOT,
     ITEM_IRON_INGOT, ITEM_REDSTONE_DUST, ITEM_STRING, ITEM_STICK, ITEM_QUARTZ, TOOL_ITEM_BASE,
+    ITEM_STRAWBERRY, ITEM_RUNE_FIRE, ITEM_BLANK_RUNE, ITEM_PET_WHISTLE, ITEM_RUNE_BLOOD,
 };
 use crate::mesh::{tile_uv, Vertex, CORNERS, FACE_SHADE, FLAT_UV, SIDE_UV};
 use crate::mobs::{move_mob, Mob, MobKind};
@@ -76,7 +77,26 @@ pub const REP_CAP: i32 = 50;
 pub const REP_TRADE_GAIN: i32 = 2;
 pub const REP_HIT_LOSS: i32 = -10;
 pub const REP_DISCOUNT: i32 = 20;
+/// Second discount tier: prices drop by 2 (never below 1).
+pub const REP_HONORED: i32 = 35;
 pub const REP_REFUSE: i32 = -20;
+
+/// Player-facing reputation tier label shown in the trade window.
+pub fn reputation_tier(rep: i32) -> &'static str {
+    if rep <= REP_REFUSE {
+        "HOSTILE"
+    } else if rep < 0 {
+        "SUSPICIOUS"
+    } else if rep < 10 {
+        "NEUTRAL"
+    } else if rep < REP_DISCOUNT {
+        "FRIENDLY"
+    } else if rep < REP_HONORED {
+        "TRUSTED"
+    } else {
+        "HONORED"
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TradeError {
@@ -119,44 +139,49 @@ const fn off(give_id: u16, give_count: u8, receive_id: u16, receive_count: u8) -
     TradeOffer { give_id, give_count, receive_id, receive_count }
 }
 
-const FARMER_POOL: [TradeOffer; 5] = [
+const FARMER_POOL: [TradeOffer; 6] = [
     off(OAK_PLANKS as u16, 12, FOOD_ITEM_BASE + 1, 3),
     off(COBBLE as u16, 8, FOOD_ITEM_BASE + 3, 2),
     off(ITEM_STICK, 16, FOOD_ITEM_BASE + 5, 4),
     off(OAK_LOG as u16, 8, FOOD_ITEM_BASE + 1, 4),
     off(ITEM_QUARTZ, 2, FOOD_ITEM_BASE + 1, 4),
+    off(ITEM_STRAWBERRY, 6, ITEM_GOLD_INGOT, 1),
 ];
 
-const SMITH_POOL: [TradeOffer; 5] = [
+const SMITH_POOL: [TradeOffer; 6] = [
     off(ITEM_COAL, 6, ITEM_IRON_INGOT, 1),
     off(ITEM_IRON_INGOT, 4, TOOL_ITEM_BASE + 2 * 4 + 0, 1), // iron pickaxe
     off(ITEM_IRON_INGOT, 3, TOOL_ITEM_BASE + 2 * 4 + 3, 1), // iron sword
     off(ITEM_GOLD_INGOT, 4, ITEM_DIAMOND, 1),
     off(ITEM_REDSTONE_DUST, 12, ITEM_DIAMOND, 1),
+    off(ITEM_DIAMOND, 2, ITEM_RUNE_FIRE, 1), // master smith sells a fire rune
 ];
 
-const TRADER_POOL: [TradeOffer; 5] = [
+const TRADER_POOL: [TradeOffer; 6] = [
     off(ITEM_STRING, 8, ITEM_IRON_INGOT, 1),
     off(ITEM_BONE, 6, ITEM_GOLD_INGOT, 1),
     off(COBBLE as u16, 24, GLASS as u16, 4),
     off(ITEM_GOLD_INGOT, 1, GLASS as u16, 8),
     off(GLOWSTONE as u16, 2, ITEM_GOLD_INGOT, 2),
+    off(ITEM_GOLD_INGOT, 2, ITEM_BLANK_RUNE, 2),
 ];
 
-const SHEPHERD_POOL: [TradeOffer; 5] = [
+const SHEPHERD_POOL: [TradeOffer; 6] = [
     off(ITEM_STRING, 6, WOOL_WHITE as u16, 2),
     off(WOOL_WHITE as u16, 4, FOOD_ITEM_BASE + 5, 2),
     off(OAK_PLANKS as u16, 8, WOOL_WHITE as u16, 3),
     off(WOOL_WHITE as u16, 6, ITEM_STICK, 4),
     off(ITEM_REDSTONE_DUST, 6, (WOOL_WHITE + 1) as u16, 4), // red wool
+    off(WOOL_WHITE as u16, 3, ITEM_PET_WHISTLE, 1),
 ];
 
-const ALCHEMIST_POOL: [TradeOffer; 5] = [
+const ALCHEMIST_POOL: [TradeOffer; 6] = [
     off(ITEM_QUARTZ, 2, ITEM_REDSTONE_DUST, 4),
     off(GLASS as u16, 8, GLOWSTONE as u16, 2),
     off(ITEM_GOLD_INGOT, 2, ITEM_QUARTZ, 6),
     off(OBSIDIAN as u16, 2, ITEM_QUARTZ, 4),
     off(ITEM_REDSTONE_DUST, 8, GLASS as u16, 4),
+    off(ITEM_REDSTONE_DUST, 8, ITEM_RUNE_BLOOD, 1),
 ];
 
 pub fn pool(p: Profession) -> &'static [TradeOffer] {
@@ -190,7 +215,9 @@ impl OfferState {
     /// Price after demand growth and the reputation discount (never below 1).
     pub fn effective_offer(&self, reputation: i32) -> TradeOffer {
         let mut give = self.offer.give_count as i32 + self.demand as i32;
-        if reputation >= REP_DISCOUNT {
+        if reputation >= REP_HONORED {
+            give -= 2;
+        } else if reputation >= REP_DISCOUNT {
             give -= 1;
         }
         let max_give = self.offer.give_count as i32 + MAX_DEMAND as i32;
@@ -216,7 +243,7 @@ impl OfferState {
     }
 }
 
-/// Deterministic 3-of-5 offer set for a villager with 4..=8 uses per offer.
+/// Deterministic 3-of-6 offer set for a villager with 4..=8 uses per offer.
 pub fn trades_for(p: Profession, village_hash: u32, index: u8) -> Vec<OfferState> {
     let mut rng = Rng::new(((village_hash as u64) << 16) ^ ((index as u64) << 8) ^ 0x7_2ade_5eed);
     let pl = pool(p);
@@ -1784,14 +1811,14 @@ mod tests {
     fn trade_pools_are_valid_and_deterministic() {
         for prof in Profession::ALL {
             let p = pool(prof);
-            assert_eq!(p.len(), 5, "{:?} pool should have 5 offers", prof);
+            assert_eq!(p.len(), 6, "{:?} pool should have 6 offers", prof);
             for o in p {
                 assert!(o.give_count > 0 && o.receive_count > 0);
                 assert_ne!(items::item_props(o.give_id).name, "UNKNOWN", "bad give item {} for {:?}", o.give_id, prof);
                 assert_ne!(items::item_props(o.receive_id).name, "UNKNOWN", "bad receive item {} for {:?}", o.receive_id, prof);
                 assert!(o.give_id != o.receive_id);
             }
-            for idx in 0..5u8 {
+            for idx in 0..6u8 {
                 let a = trades_for(prof, 0xABCDEF, idx);
                 let b = trades_for(prof, 0xABCDEF, idx);
                 assert_eq!(a, b, "trades_for must be deterministic");
@@ -1981,7 +2008,14 @@ mod tests {
         let mut st = OfferState { offer: base, uses: 0, max_uses: 4, demand: 0 };
         assert_eq!(st.effective_offer(0).give_count, 12);
         assert_eq!(st.effective_offer(REP_DISCOUNT).give_count, 11, "reputation discount -1");
-        assert_eq!(st.effective_offer(REP_DISCOUNT + 30).give_count, 11);
+        assert_eq!(st.effective_offer(REP_DISCOUNT + 4).give_count, 11, "below honored stays -1");
+        assert_eq!(st.effective_offer(REP_HONORED).give_count, 10, "honored discount -2");
+        assert_eq!(st.effective_offer(REP_DISCOUNT + 30).give_count, 10);
+        assert_eq!(reputation_tier(REP_REFUSE), "HOSTILE");
+        assert_eq!(reputation_tier(0), "NEUTRAL");
+        assert_eq!(reputation_tier(12), "FRIENDLY");
+        assert_eq!(reputation_tier(REP_DISCOUNT), "TRUSTED");
+        assert_eq!(reputation_tier(REP_HONORED), "HONORED");
         st.record_trade();
         assert_eq!((st.uses, st.demand), (1, 0));
         st.record_trade();
@@ -2006,8 +2040,9 @@ mod tests {
         // villager trade rules: refusal, out of stock, payment
         let mut v = Villager::new((0, 0), 0, Profession::Farmer, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, 123);
         let mut inv = Inventory::new();
+        let first_give = v.trades[0].offer.give_id;
         for k in 0..9 {
-            inv.slots[k] = Some(ItemStack::new(OAK_PLANKS as u16, 64));
+            inv.slots[k] = Some(ItemStack::new(first_give, 64));
         }
         let eff = v.trades[0].effective_offer(0);
         assert_eq!(v.try_trade(0, REP_REFUSE, &mut inv).err(), Some(TradeError::Refuses));

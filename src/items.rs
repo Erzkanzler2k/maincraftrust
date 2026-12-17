@@ -220,6 +220,15 @@ pub fn is_rune(id: u16) -> bool {
     matches!(id, ITEM_RUNE_FIRE | ITEM_RUNE_FROST | ITEM_RUNE_STORM | ITEM_RUNE_BLOOD)
 }
 
+// more crops, dishes & pets
+pub const ITEM_STRAWBERRY: u16 = 437;
+pub const ITEM_CABBAGE: u16 = 438;
+pub const ITEM_BERRY_PIE: u16 = 439;
+pub const ITEM_COLESLAW: u16 = 440;
+pub const ITEM_STUFFED_CABBAGE: u16 = 441;
+pub const ITEM_STRAWBERRY_SMOOTHIE: u16 = 442;
+pub const ITEM_PET_WHISTLE: u16 = 443;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AccessoryKind {
     Ring,
@@ -809,6 +818,13 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_RUNE_FROST => ItemProps { name: "FROST RUNE", tile: t::ICE, max_stack: 1, tool: None, food: None },
         ITEM_RUNE_STORM => ItemProps { name: "STORM RUNE", tile: t::AMETHYST_BLOCK, max_stack: 1, tool: None, food: None },
         ITEM_RUNE_BLOOD => ItemProps { name: "BLOOD RUNE", tile: t::REDSTONE_DUST, max_stack: 1, tool: None, food: None },
+        ITEM_STRAWBERRY => ItemProps { name: "STRAWBERRY", tile: t::WOOL_WHITE + 1, max_stack: 64, tool: None, food: Some((2.0, false)) },
+        ITEM_CABBAGE => ItemProps { name: "CABBAGE", tile: t::LEAVES, max_stack: 64, tool: None, food: Some((2.0, false)) },
+        ITEM_BERRY_PIE => ItemProps { name: "BERRY PIE", tile: t::FOOD_BASE + 3, max_stack: 16, tool: None, food: Some((10.0, false)) },
+        ITEM_COLESLAW => ItemProps { name: "COLESLAW", tile: t::FOOD_BASE + 6, max_stack: 16, tool: None, food: Some((8.0, false)) },
+        ITEM_STUFFED_CABBAGE => ItemProps { name: "STUFFED CABBAGE", tile: t::FOOD_BASE + 5, max_stack: 16, tool: None, food: Some((13.0, false)) },
+        ITEM_STRAWBERRY_SMOOTHIE => ItemProps { name: "STRAWBERRY SMOOTHIE", tile: t::FOOD_BASE + 2, max_stack: 8, tool: None, food: Some((5.0, false)) },
+        ITEM_PET_WHISTLE => ItemProps { name: "PET WHISTLE", tile: t::BONE, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -1108,6 +1124,8 @@ pub fn seed_crop_block(id: u16) -> Option<u8> {
         ITEM_CARROT => Some(crate::block::CARROT_0),
         ITEM_POTATO => Some(crate::block::POTATO_0),
         ITEM_TOMATO => Some(crate::block::TOMATO_0),
+        ITEM_STRAWBERRY => Some(crate::block::STRAWBERRY_0),
+        ITEM_CABBAGE => Some(crate::block::CABBAGE_0),
         _ => None,
     }
 }
@@ -1121,6 +1139,8 @@ pub fn crop_harvest(block: u8, rng: &mut Rng) -> Vec<ItemStack> {
         crate::block::WHEAT_0 => (ITEM_WHEAT, ITEM_SEEDS),
         crate::block::CARROT_0 => (ITEM_CARROT, ITEM_CARROT),
         crate::block::POTATO_0 => (ITEM_POTATO, ITEM_POTATO),
+        crate::block::STRAWBERRY_0 => (ITEM_STRAWBERRY, ITEM_STRAWBERRY),
+        crate::block::CABBAGE_0 => (ITEM_CABBAGE, ITEM_CABBAGE),
         _ => (ITEM_TOMATO, ITEM_TOMATO),
     };
     if stage >= 2 {
@@ -1157,7 +1177,7 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::Lich => vec![ItemStack::new(ITEM_LICH_CROWN, 1), ItemStack::new(ITEM_ANCIENT_SIGIL, 1 + rng.int(2) as u8)],
         MobKind::ArenaChampion => vec![ItemStack::new(ITEM_ARENA_CREST, 1 + rng.int(2) as u8)],
         MobKind::Creeper => vec![ItemStack::new(ITEM_GUNPOWDER, 1 + rng.int(2) as u8)],
-        MobKind::Bat | MobKind::Wolf | MobKind::Horse | MobKind::Cat => vec![],
+        MobKind::Bat | MobKind::Wolf | MobKind::Horse | MobKind::Cat | MobKind::Parrot => vec![],
     };
     let target = kind.name().to_ascii_lowercase().replace(' ', "_");
     out.extend(crate::mods::roll_loot(&target, rng));
@@ -1992,6 +2012,32 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["BD"],
             key: key(vec![('B', Item(ITEM_BLANK_RUNE)), ('D', Item(ITEM_REDSTONE_DUST))]),
         });
+        // extra crops, dishes and pet whistle
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BERRY_PIE, 1),
+            pattern: &["SS", "WW"],
+            key: key(vec![('S', Item(ITEM_STRAWBERRY)), ('W', Item(ITEM_WHEAT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_COLESLAW, 1),
+            pattern: &["CT", "D "],
+            key: key(vec![('C', Item(ITEM_CABBAGE)), ('T', Item(ITEM_TOMATO)), ('D', Item(DANDELION as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_STUFFED_CABBAGE, 1),
+            pattern: &["CC", "MT"],
+            key: key(vec![('C', Item(ITEM_CABBAGE)), ('M', Item(FOOD_ITEM_BASE + 3)), ('T', Item(ITEM_TOMATO))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_STRAWBERRY_SMOOTHIE, 1),
+            pattern: &["SS", "E "],
+            key: key(vec![('S', Item(ITEM_STRAWBERRY)), ('E', Item(ITEM_EMPTY_BOTTLE))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_PET_WHISTLE, 1),
+            pattern: &["BS", "G "],
+            key: key(vec![('B', Item(ITEM_BONE)), ('S', Item(ITEM_STRING)), ('G', Item(ITEM_GOLD_INGOT))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
@@ -2580,6 +2626,25 @@ pub fn creative_blocks() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_crops_dishes_pets_and_village_goods() {
+        assert_eq!(seed_crop_block(ITEM_STRAWBERRY), Some(crate::block::STRAWBERRY_0));
+        assert_eq!(seed_crop_block(ITEM_CABBAGE), Some(crate::block::CABBAGE_0));
+        let mut rng = Rng::new(2);
+        let ripe = crop_harvest(crate::block::STRAWBERRY_2, &mut rng);
+        assert!(ripe.iter().any(|s| s.id == ITEM_STRAWBERRY));
+        let young = crop_harvest(crate::block::CABBAGE_0, &mut rng);
+        assert_eq!(young.first().map(|s| s.id), Some(ITEM_CABBAGE));
+        for id in [ITEM_BERRY_PIE, ITEM_COLESLAW, ITEM_STUFFED_CABBAGE, ITEM_STRAWBERRY_SMOOTHIE, ITEM_PET_WHISTLE] {
+            assert!(recipes().iter().any(|r| r.result.id == id), "recipe missing for {id}");
+        }
+        assert_eq!(item_props(ITEM_PET_WHISTLE).max_stack, 1);
+        assert_eq!(item_props(ITEM_STRAWBERRY_SMOOTHIE).food, Some((5.0, false)));
+        assert_eq!(MobKind::from_index(26), Some(MobKind::Parrot));
+        assert!(!MobKind::Parrot.hostile());
+        assert!(MobKind::Parrot.max_health() > 0.0);
+    }
 
     #[test]
     fn farming_items_recipes_and_harvest() {

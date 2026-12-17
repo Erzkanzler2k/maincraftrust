@@ -1019,6 +1019,37 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Питомцы, ферма и деревня
+
+- **Новые культуры** (блоки 155–160, слоты модов сдвинуты на 161–165):
+  - **Strawberry** (ягоды: ростки → кустики → ягодные кусты) — сажается самой ягодой,
+    урожай 1–2 ягоды + 1–2 на пересадку, еда +2;
+  - **Cabbage** (ростки → листья → кочан) — сажается кочаном, урожай 1–2 кочана, еда +2.
+  Растут по общим правилам фермерства (сезоны/день/грядка/удобрение).
+- **Новые блюда**:
+  - **Berry Pie** (2 клубники + 2 пшеницы): +10 и регенерация 3 с;
+  - **Coleslaw** (капуста + томат + одуванчик): +8 и регенерация 2 с;
+  - **Stuffed Cabbage** (2 капусты + стейк + томат): +13 и регенерация 4 с;
+  - **Strawberry Smoothie** (2 клубники + пустая бутылка): +5 и Скорость 12 с.
+- **Питомцы**:
+  - **Parrot** (попугай, спавнится в джунглях, бамбуковых джунглях и Golden Steppe) —
+    приручается семенами/клубникой/капустой; следует за игроком, перепрыгивает уступы,
+    садится/идёт по ПКМ, телепортируется при отставании >12 блоков.
+  - Лимит — **4 питомца** одновременно (волки, коты, попугаи); при попытке приручить
+    пятого — `PET LIMIT (4)`; достижение **Zookeeper** за 4 питомца.
+  - **Pet Whistle** (кость + нить + золотой слиток): ПКМ — команда всем питомцам
+    `PETS: STAY` / `PETS: FOLLOW`.
+- **Деревня и репутация**:
+  - Уровни репутации: **HOSTILE** (≤−20, отказ), **SUSPICIOUS**, **NEUTRAL**,
+    **FRIENDLY** (≥10), **TRUSTED** (≥20, скидка −1), **HONORED** (≥35, скидка −2);
+    уровень и скидка показываются в окне торговли.
+  - При достижении **TRUSTED** деревня дарит 2 золотых слитка и 4 хлеба, при **HONORED** —
+    алмаз и Golden Bread (тост `VILLAGE GIFT`).
+  - В каждом пуле профессии теперь **6 предложений** (выбираются 3): фермер скупает
+    клубнику за золото, кузнец продаёт Fire Rune за 2 алмаза, торговец — Blank Runestone
+    (2 шт. за 2 золота), пастух — Pet Whistle (за 3 белой шерсти), алхимик — Blood Rune
+    (за 8 редстоуна).
+
 ## Руны и перековка
 
 - **Новые зачарования** (наковальня, как и прежние; всего 8 чар):
@@ -1655,8 +1686,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village)
 ```
 
 ## Чего пока нет

@@ -6927,6 +6927,10 @@ impl Renderer {
         self.player.fall_distance = 0.0;
     }
 
+    fn tamed_pet_count(&self) -> usize {
+        self.mobs.iter().filter(|m| m.tamed && m.health > 0.0).count()
+    }
+
     fn update_interaction(&mut self, dt: f32) {
         self.prev_jump = self.keys.contains(&KeyCode::Space);
         let eye = self.player.eye();
@@ -7412,6 +7416,24 @@ impl Renderer {
             self.audio.play(Sfx::UiOpen, None);
             rclick_used = true;
         }
+        // pet whistle: command every tamed pet to stay or follow
+        if rclick && !rclick_used && held.map_or(false, |s| s.id == items::ITEM_PET_WHISTLE) {
+            let any_follow = self.mobs.iter().any(|m| m.tamed && m.health > 0.0 && !m.sitting);
+            let any_pet = self.mobs.iter().any(|m| m.tamed && m.health > 0.0);
+            if !any_pet {
+                self.toast = Some(("NO PETS".into(), 1.2));
+                self.audio.play(Sfx::CraftFail, None);
+            } else {
+                for m in self.mobs.iter_mut() {
+                    if m.tamed && m.health > 0.0 {
+                        m.sitting = any_follow;
+                    }
+                }
+                self.toast = Some((if any_follow { "PETS: STAY" } else { "PETS: FOLLOW" }.into(), 1.4));
+                self.audio.play(Sfx::UiClick, None);
+            }
+            rclick_used = true;
+        }
         // buckets: scoop a liquid source, or place the carried liquid into the targeted cell
         if rclick && !rclick_used {
             if let Some(held_item) = held {
@@ -7503,6 +7525,11 @@ impl Renderer {
                     self.toast = Some(("RIDING HORSE - WASD / SPACE JUMP / SHIFT DISMOUNT".into(), 2.0));
                     rclick_used = true;
                 } else if kind == mobs::MobKind::Wolf && !self.mobs[idx].tamed && held_id == Some(items::ITEM_BONE) {
+                    if self.tamed_pet_count() >= 4 {
+                        self.toast = Some(("PET LIMIT (4)".into(), 1.6));
+                        self.audio.play(Sfx::CraftFail, None);
+                        rclick_used = true;
+                    } else {
                     self.mobs[idx].tamed = true;
                     self.mobs[idx].hurt_timer = 0.0;
                     self.mobs[idx].flee_timer = 0.0;
@@ -7512,9 +7539,16 @@ impl Renderer {
                     self.audio.play(Sfx::MobAmbient(mobs::MobKind::Wolf), Some(point));
                     self.toast = Some(("WOLF TAMED".into(), 1.4));
                     self.ach("pet");
+                    if self.tamed_pet_count() >= 4 { self.ach("zookeeper"); }
                     self.place_cooldown = 0.25;
                     rclick_used = true;
+                    }
                 } else if kind == mobs::MobKind::Cat && !self.mobs[idx].tamed && held_id == Some(items::ITEM_RAW_FISH) {
+                    if self.tamed_pet_count() >= 4 {
+                        self.toast = Some(("PET LIMIT (4)".into(), 1.6));
+                        self.audio.play(Sfx::CraftFail, None);
+                        rclick_used = true;
+                    } else {
                     self.mobs[idx].tamed = true;
                     self.mobs[idx].hurt_timer = 0.0;
                     self.mobs[idx].flee_timer = 0.0;
@@ -7524,10 +7558,33 @@ impl Renderer {
                     self.audio.play(Sfx::MobAmbient(mobs::MobKind::Cat), Some(point));
                     self.toast = Some(("CAT TAMED".into(), 1.4));
                     self.ach("pet");
+                    if self.tamed_pet_count() >= 4 { self.ach("zookeeper"); }
                     self.place_cooldown = 0.25;
                     rclick_used = true;
+                    }
+                } else if kind == mobs::MobKind::Parrot && !self.mobs[idx].tamed
+                    && matches!(held_id, Some(items::ITEM_SEEDS) | Some(items::ITEM_STRAWBERRY) | Some(items::ITEM_CABBAGE))
+                {
+                    if self.tamed_pet_count() >= 4 {
+                        self.toast = Some(("PET LIMIT (4)".into(), 1.6));
+                        self.audio.play(Sfx::CraftFail, None);
+                        rclick_used = true;
+                    } else {
+                    self.mobs[idx].tamed = true;
+                    self.mobs[idx].hurt_timer = 0.0;
+                    self.mobs[idx].flee_timer = 0.0;
+                    self.consume_held(1);
+                    let point = eye + dir * t;
+                    self.spawn_particles_at(point, atlas::t::WOOL_WHITE + 1, 10);
+                    self.audio.play(Sfx::MobAmbient(mobs::MobKind::Parrot), Some(point));
+                    self.toast = Some(("PARROT TAMED".into(), 1.4));
+                    self.ach("pet");
+                    if self.tamed_pet_count() >= 4 { self.ach("zookeeper"); }
+                    self.place_cooldown = 0.25;
+                    rclick_used = true;
+                    }
                 } else if self.mobs[idx].tamed
-                    && (kind == mobs::MobKind::Wolf || kind == mobs::MobKind::Cat)
+                    && matches!(kind, mobs::MobKind::Wolf | mobs::MobKind::Cat | mobs::MobKind::Parrot)
                     && held_id != Some(items::ITEM_BONE)
                 {
                     let sit = !self.mobs[idx].sitting;
@@ -7657,6 +7714,18 @@ impl Renderer {
                             }
                             if h_item.id == items::ITEM_SPICED_TOMATO_STEW {
                                 self.player.add_effect(items::EFFECT_REGEN, 5.0);
+                            }
+                            if h_item.id == items::ITEM_BERRY_PIE {
+                                self.player.add_effect(items::EFFECT_REGEN, 3.0);
+                            }
+                            if h_item.id == items::ITEM_COLESLAW {
+                                self.player.add_effect(items::EFFECT_REGEN, 2.0);
+                            }
+                            if h_item.id == items::ITEM_STUFFED_CABBAGE {
+                                self.player.add_effect(items::EFFECT_REGEN, 4.0);
+                            }
+                            if h_item.id == items::ITEM_STRAWBERRY_SMOOTHIE {
+                                self.player.add_effect(items::EFFECT_SPEED, 12.0);
                             }
                             self.audio.play(Sfx::Eat, None);
                             let name = items::item_props(h_item.id).name;
@@ -10757,7 +10826,18 @@ impl Renderer {
                 let st = self.villagers[vi].trades[offer_idx];
                 let vidx = self.villagers[vi].index;
                 self.world.set_trade_state(village, vidx, offer_idx as u8, st.uses, st.demand);
+                let old_rep = rep;
                 self.world.add_reputation(village, villagers::REP_TRADE_GAIN);
+                let new_rep = self.world.reputation_of(village);
+                if new_rep >= villagers::REP_HONORED && old_rep < villagers::REP_HONORED {
+                    self.give_or_drop(ItemStack::new(items::ITEM_DIAMOND, 1));
+                    self.give_or_drop(ItemStack::new(items::ITEM_GOLDEN_BREAD, 1));
+                    self.toast = Some(("VILLAGE GIFT: HONORED!".into(), 2.0));
+                } else if new_rep >= villagers::REP_DISCOUNT && old_rep < villagers::REP_DISCOUNT {
+                    self.give_or_drop(ItemStack::new(items::ITEM_GOLD_INGOT, 2));
+                    self.give_or_drop(ItemStack::new(items::ITEM_BREAD, 4));
+                    self.toast = Some(("VILLAGE GIFT: TRUSTED!".into(), 2.0));
+                }
                 self.ach("trade");
                 self.audio.play(Sfx::Craft, None);
                 if let Some(v) = self.villagers.get(vi) {
@@ -10796,12 +10876,15 @@ impl Renderer {
         let py0 = (h - ph) * 0.5;
         self.mc_panel(px0, py0, pw, ph, u);
         self.hud.text(px0 + pad, py0 + 9.0 * u, &format!("VILLAGER - {}", prof.name()), 1.6 * u, rgba(0.22, 0.22, 0.22, 1.0));
+        let tier = villagers::reputation_tier(rep);
         let rep_note = if refuses {
-            "REFUSES TO TRADE".to_string()
+            format!("{} - REFUSES TO TRADE", tier)
+        } else if rep >= villagers::REP_HONORED {
+            format!("{} - REPUTATION {} - BIG DISCOUNT (-2)", tier, rep)
         } else if discount {
-            format!("REPUTATION {} - DISCOUNT", rep)
+            format!("{} - REPUTATION {} - DISCOUNT (-1)", tier, rep)
         } else {
-            format!("REPUTATION {}", rep)
+            format!("{} - REPUTATION {}", tier, rep)
         };
         let rep_col = if refuses {
             rgba(0.62, 0.12, 0.10, 1.0)
