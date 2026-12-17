@@ -15,7 +15,7 @@ struct Globals {
     shader0: vec4<f32>, // bloom, godrays, saturation, contrast
     shader1: vec4<f32>, // exposure, vignette, grain, sharpen
     shader2: vec4<f32>, // caustics, warmth, wind, waves
-    season: vec4<f32>,  // x = season index (0 spring, 1 summer, 2 autumn, 3 winter), y = progress
+    season: vec4<f32>,  // x = season index, y = progress, z = high FX (HIGH/ULTRA), w = MEDIUM+
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -149,15 +149,19 @@ fn sun_shadow(world: vec3<f32>, bias_world: f32) -> f32 {
     if (uv.x < 0.004 || uv.x > 0.996 || uv.y < 0.004 || uv.y > 0.996 || ndc.z > 0.999) {
         return 1.0;
     }
-    let texel = 1.0 / 1024.0;
+    let texel = 1.0 / 512.0;
     let depth = ndc.z - 0.0012;
-    // 2x2 PCF with bilinear compare filtering: four taps give a soft edge at a quarter of the cost
+    // HIGH/ULTRA: 2x2 PCF for a soft edge; MEDIUM and below: single tap (much cheaper)
     var lit = 0.0;
-    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, depth);
-    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, depth);
-    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, depth);
-    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, depth);
-    lit = lit * 0.25;
+    if (g.season.z > 0.5) {
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, depth);
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, depth);
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, depth);
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, depth);
+        lit = lit * 0.25;
+    } else {
+        lit = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, depth);
+    }
     let fade = smoothstep(0.03, 0.18, g.sun_dir.y);
     return mix(1.0, lit, fade);
 }
@@ -166,15 +170,17 @@ fn sun_shadow(world: vec3<f32>, bias_world: f32) -> f32 {
 /// Spring = fresh light green, Summer = deep green, Autumn = amber/red leaves, Winter = frosted
 /// pale foliage. Grass-side tiles only tint the green fringe, never the dirt below it.
 fn season_tint(tile: f32, base: vec3<f32>) -> vec3<f32> {
-    let s = floor(g.season.x + 0.5);
-    let p = clamp(g.season.y, 0.0, 1.0);
-    let is_grass = abs(tile) < 0.5 || abs(tile - 1.0) < 0.5;
-    let is_leaf = abs(tile - 11.0) < 0.5 || abs(tile - 15.0) < 0.5 || abs(tile - 72.0) < 0.5
-        || abs(tile - 75.0) < 0.5 || abs(tile - 76.0) < 0.5 || abs(tile - 246.0) < 0.5;
-    let is_plant = is_grass || abs(tile - 33.0) < 0.5 || abs(tile - 78.0) < 0.5;
-    if (!is_grass && !is_leaf && !is_plant) {
+    // fast reject for the vast majority of tiles (stone, wood, ores, ...)
+    let veg = tile < 1.5 || (tile > 10.5 && tile < 15.5) || (tile > 32.5 && tile < 33.5)
+        || (tile > 71.5 && tile < 76.5) || (tile > 77.5 && tile < 78.5) || (tile > 245.5 && tile < 246.5);
+    if (!veg) {
         return base;
     }
+    let s = floor(g.season.x + 0.5);
+    let p = clamp(g.season.y, 0.0, 1.0);
+    let is_grass = tile < 1.5;
+    let is_leaf = (tile > 10.5 && tile < 15.5) || (tile > 71.5 && tile < 76.5) || (tile > 245.5 && tile < 246.5);
+    let is_plant = true;
     var mask = 1.0;
     if (abs(tile - 1.0) < 0.5) {
         // grass side: only green fringe pixels, leave the dirt brown
@@ -250,8 +256,9 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     // drifting cloud shadows that follow the sky clouds
     let cloud_w = daylight * sh * max(sky, 0.15);
     if (cloud_w > 0.02 && g.dim.x < 0.5) {
-        let n = cloud_fbm((i.world.xz + vec2<f32>(t * 1.4, t * 0.5)) * 0.006);
-        let cloud_shadow = smoothstep(0.48, 0.68, n);
+        // single-octave cloud shadow (cheap: one vnoise instead of 3-octave fbm)
+        let n = vnoise((i.world.xz + vec2<f32>(t * 1.4, t * 0.5)) * 0.006);
+        let cloud_shadow = smoothstep(0.46, 0.68, n);
         sky_rgb *= mix(1.0, mix(1.0, 0.66, cloud_shadow), cloud_w);
     }
 
@@ -306,13 +313,6 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
                     + vec3<f32>(0.02, 0.025, 0.035) * wet * 0.5;
             }
         }
-    }
-
-    // subtle per-block tint so neighbouring copies of the same tile don't look stamped
-    if (gl < 0.01 && em < 0.01 && abs(tile - 17.0) > 0.5 && abs(tile - 252.0) > 0.5) {
-        let bc = floor(i.world - face_n * 0.05);
-        let bh = hash21(bc.xz + vec2<f32>(bc.y * 1.37, bc.y * 2.11));
-        col *= 0.955 + bh * 0.09;
     }
 
     let d = distance(i.world, g.cam_pos.xyz);
@@ -455,15 +455,16 @@ fn vnoise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 fn fbm(p: vec2<f32>) -> f32 {
+    // 2 octaves is enough for soft clouds and saves one vnoise (4 hashes) per sky pixel
     var s = 0.0;
     var a = 0.5;
     var q = p;
-    for (var i = 0; i < 3; i = i + 1) {
+    for (var i = 0; i < 2; i = i + 1) {
         s += a * vnoise(q);
         q = q * 2.03 + vec2<f32>(17.3, 9.1);
         a *= 0.5;
     }
-    return s;
+    return s * 1.33;
 }
 fn sky_tint(sun_y: f32, day: f32, dir_y: f32) -> vec3<f32> {
     let sunset = smoothstep(-0.25, 0.05, sun_y) * smoothstep(0.35, 0.02, sun_y);
@@ -531,16 +532,20 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
 
     // stars with slow twinkle
     if (dir.y > 0.03) {
-        let cell = floor(dir * 220.0);
-        let h = hash31(cell);
-        if (h > 0.9966) {
-            let tw = 0.6 + 0.4 * sin(time * 2.0 + h * 500.0);
-            col += vec3<f32>(0.82, 0.9, 1.0) * (1.0 - day) * tw * smoothstep(0.03, 0.25, dir.y);
+        if (day < 0.99) {
+            let cell = floor(dir * 220.0);
+            let h = hash31(cell);
+            if (h > 0.9966) {
+                let tw = 0.6 + 0.4 * sin(time * 2.0 + h * 500.0);
+                col += vec3<f32>(0.82, 0.9, 1.0) * (1.0 - day) * tw * smoothstep(0.03, 0.25, dir.y);
+            }
+            // faint milky way band
+            let band = exp(-pow(dot(dir, normalize(vec3<f32>(0.45, 0.35, 0.82))) * 3.2, 2.0));
+            if (band > 0.02) {
+                let dust = fbm(dir.xz * 26.0 + dir.y * 11.0);
+                col += vec3<f32>(0.10, 0.12, 0.20) * band * dust * (1.0 - day) * 0.8;
+            }
         }
-        // faint milky way band
-        let band = exp(-pow(dot(dir, normalize(vec3<f32>(0.45, 0.35, 0.82))) * 3.2, 2.0));
-        let dust = fbm(dir.xz * 26.0 + dir.y * 11.0);
-        col += vec3<f32>(0.10, 0.12, 0.20) * band * dust * (1.0 - day) * 0.8;
     }
 
     // aurora ribbons on quiet nights (high-quality post fx flag in g.screen.w)
@@ -578,24 +583,26 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
             let pos = g.cam_pos.xz + dir.xz * tc + vec2<f32>(time * 1.4, time * 0.5);
             let n = fbm(pos * 0.006);
             let cover = smoothstep(0.50, 0.70, n);
-            // compare density toward the sun to give the cloud volume
-            let sun_xz = g.sun_dir.xz + vec2<f32>(0.0001, 0.0001);
-            let n_sun = fbm((pos + normalize(sun_xz) * 6.0) * 0.006);
-            let edge = clamp((n - n_sun) * 6.0 + 0.5, 0.0, 1.0);
-            let fade = exp(-tc * 0.00045) * smoothstep(0.02, 0.12, dir.y);
-            let a = cover * fade * 0.86;
-            var cloud_col = mix(vec3<f32>(0.10, 0.11, 0.16), vec3<f32>(1.0, 1.0, 1.0), day);
-            cloud_col = mix(cloud_col, vec3<f32>(1.0, 0.68, 0.50), sunset * 0.7);
-            let shade = 0.72 + 0.28 * edge;
-            let lining = pow(clamp(1.0 - abs(dot(dir, sun)), 0.0, 1.0), 10.0) * cover;
-            cloud_col += vec3<f32>(1.0, 0.9, 0.75) * lining * (0.10 + 0.22 * day);
-            col = mix(col, cloud_col * shade, a);
+            if (cover > 0.001) {
+                // compare density toward the sun to give the cloud volume
+                let sun_xz = g.sun_dir.xz + vec2<f32>(0.0001, 0.0001);
+                let n_sun = fbm((pos + normalize(sun_xz) * 6.0) * 0.006);
+                let edge = clamp((n - n_sun) * 6.0 + 0.5, 0.0, 1.0);
+                let fade = exp(-tc * 0.00045) * smoothstep(0.02, 0.12, dir.y);
+                let a = cover * fade * 0.86;
+                var cloud_col = mix(vec3<f32>(0.10, 0.11, 0.16), vec3<f32>(1.0, 1.0, 1.0), day);
+                cloud_col = mix(cloud_col, vec3<f32>(1.0, 0.68, 0.50), sunset * 0.7);
+                let shade = 0.72 + 0.28 * edge;
+                let lining = pow(clamp(1.0 - abs(dot(dir, sun)), 0.0, 1.0), 10.0) * cover;
+                cloud_col += vec3<f32>(1.0, 0.9, 0.75) * lining * (0.10 + 0.22 * day);
+                col = mix(col, cloud_col * shade, a);
+            }
 
-            // high cirrus veil (second layer, faster drift, thin and bright)
+            // high cirrus veil (second layer, faster drift, thin and bright; single vnoise)
             let tc2 = (196.0 - g.cam_pos.y) / dir.y;
             if (tc2 > 0.0) {
                 let p2 = (g.cam_pos.xz + dir.xz * tc2) * 0.0022 + vec2<f32>(time * 2.6, time * 0.9);
-                let n2 = fbm(p2);
+                let n2 = vnoise(p2 * 2.0);
                 let wisp = smoothstep(0.54, 0.78, n2) * 0.28 * exp(-tc2 * 0.00028) * smoothstep(0.03, 0.16, dir.y);
                 let c2 = mix(vec3<f32>(0.18, 0.20, 0.28), vec3<f32>(0.95, 0.97, 1.0), day);
                 col = mix(col, c2, wisp);
@@ -735,12 +742,9 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     }
     let c = vec2<f32>(0.5, 0.5);
     let d = uv - c;
-    let ca = dot(d, d) * 0.010;
-    var col = vec3<f32>(
-        textureSample(scene_tex, scene_sampler, uv + d * ca).r,
-        textureSample(scene_tex, scene_sampler, uv).g,
-        textureSample(scene_tex, scene_sampler, uv - d * ca).b
-    );
+    let high_fx = g.season.z;
+    let med_fx = g.season.w;
+    var col = textureSample(scene_tex, scene_sampler, uv).rgb;
     col *= clamp(g.shader1.x, 0.2, 3.0);
     if (underwater > 0.5) {
         col = mix(col, col * vec3<f32>(0.55, 0.86, 1.15) + vec3<f32>(0.0, 0.02, 0.07), 0.7);
@@ -759,34 +763,18 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
     // bloom: full half-res blurred chain when fancy FX are enabled (g.screen.w), otherwise
     // the cheap in-shader ring gather
     let texel = vec2<f32>(1.0 / max(g.screen.x, 1.0), 1.0 / max(g.screen.y, 1.0));
-    let quality = clamp(g.screen.w, 0.0, 1.0);
     let bm = clamp(g.shader0.x, 0.0, 2.5);
-    if (quality > 0.5) {
-        let b0 = textureSample(bloom_tex, scene_sampler, uv).rgb;
-        let b1 = (textureSample(bloom_tex, scene_sampler, uv + vec2<f32>(3.0, 2.0) * texel).rgb
-            + textureSample(bloom_tex, scene_sampler, uv - vec2<f32>(2.0, 3.0) * texel).rgb) * 0.5;
-        let bl = min(b0 * 0.55 + b1 * 0.35, vec3<f32>(0.55));
-        // roll bloom off where the pixel is already bright so the sun never clips to flat white
+    if (high_fx > 0.5) {
+        // bloom_tex is already blurred at half-res; a single tap is enough
+        let bl = min(textureSample(bloom_tex, scene_sampler, uv).rgb, vec3<f32>(0.55));
         let base_lum = dot(col, vec3<f32>(0.299, 0.587, 0.114));
-        col = min(col + bl * (0.38 * (1.0 - 0.55 * clamp(base_lum, 0.0, 1.0))) * bm, vec3<f32>(1.0));
-    } else {
-        var bloom = vec3<f32>(0.0);
-        for (var k = 0; k < 6; k = k + 1) {
-            let a = f32(k) * 1.047198 + 0.3;
-            let rad = 3.2 + f32(k % 2) * 3.8;
-            let o = vec2<f32>(cos(a), sin(a)) * rad * texel * 1.6;
-            let s = textureSample(scene_tex, scene_sampler, uv + o).rgb;
-            let lum = dot(s, vec3<f32>(0.299, 0.587, 0.114));
-            bloom += s * smoothstep(0.80, 1.08, lum);
-        }
-        bloom /= 6.0;
-        col = min(col + bloom * 0.26 * bm, vec3<f32>(1.0));
+        col = min(col + bl * (0.55 * (1.0 - 0.55 * clamp(base_lum, 0.0, 1.0))) * bm, vec3<f32>(1.0));
     }
 
     // screen-space sun shafts: march from the fragment toward the sun's screen position and
     // gather bright sky/sun samples for warm volumetric light
     let gm = clamp(g.shader0.y, 0.0, 2.5);
-    if (quality > 0.5 && gm > 0.01 && g.fx.x < 0.5) {
+    if (high_fx > 0.5 && gm > 0.01 && g.fx.x < 0.5) {
         let sun_w = normalize(g.sun_dir.xyz);
         let sun_world = g.cam_pos.xyz + sun_w * 400.0;
         let sc = g.view_proj * vec4<f32>(sun_world, 1.0);
@@ -794,15 +782,15 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
             let su = sc.xy / sc.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
             let vis_sun = smoothstep(0.0, 0.12, sun_w.y) * clamp(g.params.w, 0.0, 1.0);
             if (vis_sun > 0.01 && su.x > -0.35 && su.x < 1.35 && su.y > -0.35 && su.y < 1.35) {
-                let delta = (su - uv) / 12.0;
+                let delta = (su - uv) / 4.0;
                 var acc = vec3<f32>(0.0);
                 var wsum = 0.0;
                 var pp = uv;
-                for (var k = 0; k < 12; k = k + 1) {
+                for (var k = 0; k < 4; k = k + 1) {
                     pp += delta;
                     let s = textureSample(scene_tex, scene_sampler, clamp(pp, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
                     let lm = dot(s, vec3<f32>(0.299, 0.587, 0.114));
-                    let w = smoothstep(0.78, 1.05, lm) * (1.0 - f32(k) / 14.0);
+                    let w = smoothstep(0.78, 1.05, lm) * (1.0 - f32(k) / 5.0);
                     acc += min(s, vec3<f32>(0.85)) * w;
                     wsum += w;
                 }
@@ -817,12 +805,6 @@ fn fs_post(i: POut) -> @location(0) vec4<f32> {
             }
         }
     }
-    // unsharp mask for crisper pixels
-    let blur = (textureSample(scene_tex, scene_sampler, uv + vec2<f32>(texel.x, 0.0)).rgb
-        + textureSample(scene_tex, scene_sampler, uv - vec2<f32>(texel.x, 0.0)).rgb
-        + textureSample(scene_tex, scene_sampler, uv + vec2<f32>(0.0, texel.y)).rgb
-        + textureSample(scene_tex, scene_sampler, uv - vec2<f32>(0.0, texel.y)).rgb) * 0.25;
-    col = clamp(col + (col - blur) * 0.30 * clamp(g.shader1.w, 0.0, 3.0), vec3<f32>(0.0), vec3<f32>(1.0));
     // saturation + gentle contrast
     let lum = dot(col, vec3<f32>(0.299, 0.587, 0.114));
     col = mix(vec3<f32>(lum), col, clamp(g.shader0.z, 0.0, 2.5));
@@ -898,11 +880,9 @@ fn fs_blur_h(i: BOut) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(tex, 0));
     let d = vec2<f32>(1.0 / max(dims.x, 1.0), 0.0);
     let uv = i.uv;
-    var s = textureSample(tex, samp, uv).rgb * 0.227027;
-    s += (textureSample(tex, samp, uv + d * 1.384615).rgb + textureSample(tex, samp, uv - d * 1.384615).rgb) * 0.1945946;
-    s += (textureSample(tex, samp, uv + d * 3.230769).rgb + textureSample(tex, samp, uv - d * 3.230769).rgb) * 0.1216216;
-    s += (textureSample(tex, samp, uv + d * 5.076923).rgb + textureSample(tex, samp, uv - d * 5.076923).rgb) * 0.054054;
-    s += (textureSample(tex, samp, uv + d * 6.923077).rgb + textureSample(tex, samp, uv - d * 6.923077).rgb) * 0.016216;
+    var s = textureSample(tex, samp, uv).rgb * 0.294117;
+    s += (textureSample(tex, samp, uv + d * 1.5).rgb + textureSample(tex, samp, uv - d * 1.5).rgb) * 0.235294;
+    s += (textureSample(tex, samp, uv + d * 3.5).rgb + textureSample(tex, samp, uv - d * 3.5).rgb) * 0.117647;
     return vec4<f32>(s, 1.0);
 }
 
@@ -911,11 +891,9 @@ fn fs_blur_v(i: BOut) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(tex, 0));
     let d = vec2<f32>(0.0, 1.0 / max(dims.y, 1.0));
     let uv = i.uv;
-    var s = textureSample(tex, samp, uv).rgb * 0.227027;
-    s += (textureSample(tex, samp, uv + d * 1.384615).rgb + textureSample(tex, samp, uv - d * 1.384615).rgb) * 0.1945946;
-    s += (textureSample(tex, samp, uv + d * 3.230769).rgb + textureSample(tex, samp, uv - d * 3.230769).rgb) * 0.1216216;
-    s += (textureSample(tex, samp, uv + d * 5.076923).rgb + textureSample(tex, samp, uv - d * 5.076923).rgb) * 0.054054;
-    s += (textureSample(tex, samp, uv + d * 6.923077).rgb + textureSample(tex, samp, uv - d * 6.923077).rgb) * 0.016216;
+    var s = textureSample(tex, samp, uv).rgb * 0.294117;
+    s += (textureSample(tex, samp, uv + d * 1.5).rgb + textureSample(tex, samp, uv - d * 1.5).rgb) * 0.235294;
+    s += (textureSample(tex, samp, uv + d * 3.5).rgb + textureSample(tex, samp, uv - d * 3.5).rgb) * 0.117647;
     return vec4<f32>(s, 1.0);
 }
 "#;

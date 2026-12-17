@@ -445,6 +445,7 @@ pub struct Renderer {
     frenzy_left: f32,
     frenzy_cd: f32,
     bottle_cd: f32,
+    shadow_frame: bool,
     /// automation scan timers (hoppers/conveyors every 0.2 s, crop machines every 1.2 s)
     auto_tick: f32,
     auto_crop_tick: f32,
@@ -810,7 +811,7 @@ impl Renderer {
         // ---- sun shadow map (1024x1024 depth, compared in the terrain shader with 2x2 PCF) ----
         let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow_map"),
-            size: wgpu::Extent3d { width: 1024, height: 1024, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: 512, height: 512, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -1327,6 +1328,7 @@ impl Renderer {
             frenzy_left: 0.0,
             frenzy_cd: 140.0,
             bottle_cd: 90.0,
+            shadow_frame: true,
             auto_tick: 0.0,
             auto_crop_tick: 0.0,
             hail_timer: 0.0,
@@ -1834,6 +1836,7 @@ impl Renderer {
         self.frenzy_left = 0.0;
         self.frenzy_cd = 140.0;
         self.bottle_cd = 90.0;
+        self.shadow_frame = true;
         self.auto_tick = 0.0;
         self.auto_crop_tick = 0.0;
         self.hail_timer = 0.0;
@@ -2064,7 +2067,7 @@ impl Renderer {
                 self.audio.play(Sfx::UiClick, None);
             }
             UiSlot::GraphicsFpsDown => {
-                let steps = [0u16, 30, 60, 120, 240];
+                let steps = [0u16, 30, 60, 120, 240, 1000];
                 let cur = s.graphics_fps_limit();
                 let i = steps.iter().position(|&v| v == cur).unwrap_or(0);
                 let n = steps[i.saturating_sub(1)];
@@ -2073,7 +2076,7 @@ impl Renderer {
                 self.audio.play(Sfx::UiClick, None);
             }
             UiSlot::GraphicsFpsUp => {
-                let steps = [0u16, 30, 60, 120, 240];
+                let steps = [0u16, 30, 60, 120, 240, 1000];
                 let cur = s.graphics_fps_limit();
                 let i = steps.iter().position(|&v| v == cur).unwrap_or(0);
                 let n = steps[(i + 1).min(steps.len() - 1)];
@@ -4784,6 +4787,7 @@ impl Renderer {
         // frames that the display still shows evenly), so gameplay advances by the mean frame
         // time over the last ~30 frames instead of the raw delta. Clamped so stalls never teleport.
         let raw_dt = dt.clamp(0.001, 0.1);
+        let real_dt = dt.max(0.00005);
         self.sim_hist.push_back(raw_dt);
         if self.sim_hist.len() > 30 {
             self.sim_hist.pop_front();
@@ -4802,7 +4806,7 @@ impl Renderer {
         let dt = sim_dt;
         self.tick += dt;
         self.visit_lock = (self.visit_lock - dt).max(0.0);
-        self.fps_timer += dt;
+        self.fps_timer += real_dt;
         self.fps_frames += 1;
         if self.fps_timer >= 0.5 {
             self.fps = self.fps_frames as f32 / self.fps_timer;
@@ -5570,11 +5574,9 @@ impl Renderer {
         self.update_audio(dt);
         self.render();
         let limit = self.audio.settings().graphics_fps_limit();
-        if self.pace_mailbox || limit > 0 {
-            let mut target = if self.pace_mailbox { self.frame_period * 0.90 } else { 0.0 };
-            if limit > 0 {
-                target = target.max(1.0 / limit as f32);
-            }
+        if limit > 0 {
+            // explicit FPS cap (e.g. 30/60/120/240); unlimited lets the present mode decide
+            let target = 1.0 / limit as f32;
             loop {
                 let left = target - frame_start.elapsed().as_secs_f32();
                 if left <= 0.0 {
@@ -9389,7 +9391,7 @@ impl Renderer {
                 let up = if ldir.y.abs() > 0.98 { Vec3::Z } else { Vec3::Y };
                 let eye_l = c + ldir * 100.0;
                 let lv = Mat4::look_to_rh(eye_l, -ldir, up);
-                let lp = Mat4::orthographic_rh(-56.0, 56.0, -56.0, 56.0, 20.0, 220.0);
+                let lp = Mat4::orthographic_rh(-36.0, 36.0, -36.0, 36.0, 20.0, 220.0);
                 lp * lv
             } else {
                 Mat4::IDENTITY
@@ -9457,7 +9459,10 @@ impl Renderer {
             fog_end = 24.0;
         }
 
-        let fancy = self.audio.settings().preset >= 2;
+        let preset = self.audio.settings().preset;
+        let fancy = preset >= 2;
+        let high_fx = preset >= 4;
+        let med_fx = preset >= 3;
         let sp = self.shader_params;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
@@ -9486,8 +9491,8 @@ impl Renderer {
             season: [
                 self.world.season_index() as f32,
                 self.world.season_progress(),
-                self.world.year_count() as f32,
-                0.0,
+                if high_fx { 1.0 } else { 0.0 },
+                if med_fx { 1.0 } else { 0.0 },
             ],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
@@ -9633,8 +9638,10 @@ impl Renderer {
 
         // ---- render pass ----
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
-        // sun shadow map pass: solid cubes of chunks + mobs/item cubes (depth only)
-        {
+        // sun shadow map pass: solid cubes of chunks + mobs/item cubes (depth only);
+        // refreshed every other frame (shadows barely move in 33 ms, saves a geometry pass)
+        self.shadow_frame = !self.shadow_frame;
+        if self.shadow_frame {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow_pass"),
                 color_attachments: &[],
@@ -9691,11 +9698,26 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.bind_group, &[]);
 
-            // opaque terrain (frustum-culled)
+            // opaque terrain: front-to-back order maximises early-z rejection (big fill-rate win)
             pass.set_pipeline(&self.terrain_opaque);
-            for g in self.gpu_chunks.values() {
+            let mut order: Vec<(i32, i32, f32)> = Vec::with_capacity(self.gpu_chunks.len());
+            for (&(cx, cz), g) in self.gpu_chunks.iter() {
                 if let Some(m) = &g.opaque {
                     if visible(g.bounds, &main_planes) {
+                        let (bx, bz) = match g.bounds {
+                            Some((mn, mx)) => ((mn[0] + mx[0]) * 0.5, (mn[2] + mx[2]) * 0.5),
+                            None => (cx as f32 * 16.0 + 8.0, cz as f32 * 16.0 + 8.0),
+                        };
+                        let dx = bx - eye.x;
+                        let dz = bz - eye.z;
+                        order.push((cx, cz, dx * dx + dz * dz));
+                    }
+                }
+            }
+            order.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+            for (cx, cz, _) in order {
+                if let Some(g) = self.gpu_chunks.get(&(cx, cz)) {
+                    if let Some(m) = &g.opaque {
                         pass.set_vertex_buffer(0, m.vb.slice(..));
                         pass.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..m.count, 0, 0..1);
@@ -9722,11 +9744,22 @@ impl Renderer {
                 pass.draw(0..line_verts as u32, 0..1);
             }
 
-            // water (frustum-culled)
+            // water (frustum-culled, front-to-back)
             pass.set_pipeline(&self.terrain_water);
-            for g in self.gpu_chunks.values() {
+            let mut worder: Vec<(i32, i32, f32)> = Vec::new();
+            for (&(cx, cz), g) in self.gpu_chunks.iter() {
                 if let Some(m) = &g.water {
                     if visible(g.bounds, &main_planes) {
+                        let dx = cx as f32 * 16.0 + 8.0 - eye.x;
+                        let dz = cz as f32 * 16.0 + 8.0 - eye.z;
+                        worder.push((cx, cz, dx * dx + dz * dz));
+                    }
+                }
+            }
+            worder.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+            for (cx, cz, _) in worder {
+                if let Some(g) = self.gpu_chunks.get(&(cx, cz)) {
+                    if let Some(m) = &g.water {
                         pass.set_vertex_buffer(0, m.vb.slice(..));
                         pass.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..m.count, 0, 0..1);
@@ -9808,8 +9841,8 @@ impl Renderer {
             }
         }
 
-        // half-resolution bloom chain: bright extract + two separable blur iterations
-        if fancy {
+        // half-resolution bloom chain: only on HIGH/ULTRA (5 half-res passes are costly)
+        if high_fx {
             let bloom_pass = |encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, bg: &wgpu::BindGroup, target: &wgpu::TextureView, label: &'static str| {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(label),
@@ -9829,8 +9862,6 @@ impl Renderer {
             bloom_pass(&mut encoder, &self.bloom_bright_pipeline, &self.scene_plain_bg, &self.bloom_a_view, "bloom_bright");
             bloom_pass(&mut encoder, &self.bloom_h_pipeline, &self.bloom_a_bg, &self.bloom_b_view, "bloom_h1");
             bloom_pass(&mut encoder, &self.bloom_v_pipeline, &self.bloom_b_bg, &self.bloom_a_view, "bloom_v1");
-            bloom_pass(&mut encoder, &self.bloom_h_pipeline, &self.bloom_a_bg, &self.bloom_b_view, "bloom_h2");
-            bloom_pass(&mut encoder, &self.bloom_v_pipeline, &self.bloom_b_bg, &self.bloom_a_view, "bloom_v2");
         }
 
         // post-processing pass to the swapchain (must run outside the main pass borrow)
@@ -10319,7 +10350,7 @@ impl Renderer {
         y += row_h;
         self.hud.text(bx, y + 7.0 * u, "FPS LIMIT", 1.15 * u, gtxt);
         self.pause_mini(bx + 150.0 * u, y, 30.0 * u, gbh, "-", UiSlot::GraphicsFpsDown, u);
-        let fps_txt = if s.graphics_fps_limit() == 0 { "VSYNC".to_string() } else { format!("{} FPS", s.graphics_fps_limit()) };
+        let fps_txt = match s.graphics_fps_limit() { 0 => "VSYNC".to_string(), n if n >= 1000 => "UNLIMITED".to_string(), n => format!("{} FPS", n) };
         self.hud.text_centered(bx + 250.0 * u, y + 7.0 * u, &fps_txt, 1.15 * u, gtxt);
         self.pause_mini(bx + 350.0 * u, y, 30.0 * u, gbh, "+", UiSlot::GraphicsFpsUp, u);
         y += row_h + 14.0 * u;
@@ -10518,7 +10549,7 @@ impl Renderer {
         grow += gbh + 2.0 * u;
         self.hud.text(bx, grow + 4.0 * u, "FPS LIMIT", 1.0 * u, gtxt);
         self.pause_mini(bx + 116.0 * u, grow, 24.0 * u, gbh, "-", UiSlot::GraphicsFpsDown, u);
-        let fps_txt = if s.graphics_fps_limit() == 0 { "VSYNC".to_string() } else { format!("{} FPS", s.graphics_fps_limit()) };
+        let fps_txt = match s.graphics_fps_limit() { 0 => "VSYNC".to_string(), n if n >= 1000 => "UNLIMITED".to_string(), n => format!("{} FPS", n) };
         self.hud.text_centered(bx + 190.0 * u, grow + 4.0 * u, &fps_txt, 1.0 * u, gtxt);
         self.pause_mini(bx + 260.0 * u, grow, 24.0 * u, gbh, "+", UiSlot::GraphicsFpsUp, u);
         if s.auto_perf {

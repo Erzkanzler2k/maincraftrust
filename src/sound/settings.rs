@@ -99,7 +99,7 @@ impl SoundSettings {
     }
 
     pub fn graphics_fps_limit(&self) -> u16 {
-        if self.fps_limit < 24 { 0 } else { self.fps_limit.min(240) }
+        if self.fps_limit < 24 { 0 } else { self.fps_limit.min(1000) }
     }
 
     pub const PRESETS: [&'static str; 6] = ["POTATO (2005)", "ULTRA LOW", "LOW", "MEDIUM", "HIGH", "ULTRA"];
@@ -205,7 +205,7 @@ impl SoundSettings {
                 }
                 "fps_limit" => {
                     if let Ok(x) = v.parse::<u16>() {
-                        s.fps_limit = if x < 24 { 0 } else { x.min(240) };
+                        s.fps_limit = if x < 24 { 0 } else { x.min(1000) };
                     }
                 }
                 "auto_perf" => s.auto_perf = !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"),
