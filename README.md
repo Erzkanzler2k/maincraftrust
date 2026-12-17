@@ -1019,6 +1019,29 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Аксессуары и кольца
+
+- **4 слота аксессуаров** в окне инвентаря (`E`): сетка 2×2 под колонкой брони —
+  **два кольца** (верхний ряд), **амулет** и **пояс** (нижний ряд). Слот принимает только
+  подходящий тип; клик кладёт/снимает/меняет предмет (стак 1), при первом надеве —
+  достижение **Jewelry Box**. При смерти надетые аксессуары выпадают вместе с инвентарём.
+- **Кольца (2 слота)** — рецепт `GX` (золотой слиток + материал):
+  - **Ring of Haste** (+редстоун): +15% скорости передвижения;
+  - **Ring of Strength** (+рубин): +1.5 к урону в ближнем бою;
+  - **Ring of Fortune** (+алмаз): копание на 25% быстрее, +25% шанс двойного дропа с руд
+    и дополнительного плода со спелых культур.
+- **Амулеты (1 слот)** — рецепт ` X / G G` (золото по бокам + материал):
+  - **Ward Amulet** (+стальной слиток): получаемый урон −12%;
+  - **Amulet of Regen** (+Golden Fish): пассивная регенерация +0.35 HP/с;
+  - **Amulet of the Tide** (+сапфир): плавание/подъём в воде быстрее (+25% скорости,
+    подъём 5.4 вместо 4.4).
+- **Пояса (1 слот)** — рецепт `XS / S` (материал + 2 нити):
+  - **Traveler's Belt** (+золото): +10% скорости передвижения;
+  - **Feather Belt** (+Cloud Feather): урон от падения −50%;
+  - **Stamina Belt** (+хлеб): голод тратится на 35% медленнее.
+- Эффекты надеваются и снимаются мгновенно; два кольца могут комбинироваться.
+  Слоты сохраняются в сейв (новая trailing-секция `0xEF`, старые сейвы грузятся без неё).
+
 ## Фермерство и кулинария
 
 - **Грядки**: ПКМ **лопатой** по траве/земле/подзолу превращает блок в **Farmland**
@@ -1554,8 +1577,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories)
 ```
 
 ## Чего пока нет

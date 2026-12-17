@@ -188,6 +188,44 @@ pub const ITEM_ROASTED_VEGGIES: u16 = 412;
 pub const ITEM_POTATO_SOUP: u16 = 413;
 pub const ITEM_FARMERS_PIE: u16 = 414;
 pub const ITEM_SPICED_TOMATO_STEW: u16 = 415;
+// accessories (rings / amulets / belts)
+pub const ITEM_RING_HASTE: u16 = 416;
+pub const ITEM_RING_STRENGTH: u16 = 417;
+pub const ITEM_RING_FORTUNE: u16 = 418;
+pub const ITEM_AMULET_WARD: u16 = 419;
+pub const ITEM_AMULET_REGEN: u16 = 420;
+pub const ITEM_AMULET_TIDE: u16 = 421;
+pub const ITEM_BELT_TRAVELER: u16 = 422;
+pub const ITEM_BELT_FEATHER: u16 = 423;
+pub const ITEM_BELT_STAMINA: u16 = 424;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AccessoryKind {
+    Ring,
+    Amulet,
+    Belt,
+}
+
+/// Accessory slot kind for an item id (None for non-accessories).
+pub fn accessory_kind(id: u16) -> Option<AccessoryKind> {
+    match id {
+        ITEM_RING_HASTE | ITEM_RING_STRENGTH | ITEM_RING_FORTUNE => Some(AccessoryKind::Ring),
+        ITEM_AMULET_WARD | ITEM_AMULET_REGEN | ITEM_AMULET_TIDE => Some(AccessoryKind::Amulet),
+        ITEM_BELT_TRAVELER | ITEM_BELT_FEATHER | ITEM_BELT_STAMINA => Some(AccessoryKind::Belt),
+        _ => None,
+    }
+}
+
+/// Which accessory slots accept this item: 0/1 rings, 2 amulet, 3 belt.
+pub fn accessory_fits(slot: usize, id: u16) -> bool {
+    let Some(kind) = accessory_kind(id) else { return false };
+    match slot {
+        0 | 1 => kind == AccessoryKind::Ring,
+        2 => kind == AccessoryKind::Amulet,
+        3 => kind == AccessoryKind::Belt,
+        _ => false,
+    }
+}
 
 // ---- enchantments ----
 pub const ENCH_SHARPNESS: u8 = 0;
@@ -721,6 +759,15 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_POTATO_SOUP => ItemProps { name: "POTATO SOUP", tile: t::FOOD_BASE + 5, max_stack: 16, tool: None, food: Some((10.0, false)) },
         ITEM_FARMERS_PIE => ItemProps { name: "FARMERS PIE", tile: t::FOOD_BASE + 3, max_stack: 16, tool: None, food: Some((12.0, false)) },
         ITEM_SPICED_TOMATO_STEW => ItemProps { name: "SPICED TOMATO STEW", tile: t::FOOD_BASE + 2, max_stack: 16, tool: None, food: Some((13.0, false)) },
+        ITEM_RING_HASTE => ItemProps { name: "RING OF HASTE", tile: t::CLOCK, max_stack: 1, tool: None, food: None },
+        ITEM_RING_STRENGTH => ItemProps { name: "RING OF STRENGTH", tile: t::GOLD_INGOT, max_stack: 1, tool: None, food: None },
+        ITEM_RING_FORTUNE => ItemProps { name: "RING OF FORTUNE", tile: t::DIAMOND, max_stack: 1, tool: None, food: None },
+        ITEM_AMULET_WARD => ItemProps { name: "WARD AMULET", tile: t::IRON_INGOT, max_stack: 1, tool: None, food: None },
+        ITEM_AMULET_REGEN => ItemProps { name: "AMULET OF REGEN", tile: t::FOOD_BASE + 2, max_stack: 1, tool: None, food: None },
+        ITEM_AMULET_TIDE => ItemProps { name: "AMULET OF THE TIDE", tile: t::DIAMOND, max_stack: 1, tool: None, food: None },
+        ITEM_BELT_TRAVELER => ItemProps { name: "TRAVELER'S BELT", tile: t::STRING, max_stack: 1, tool: None, food: None },
+        ITEM_BELT_FEATHER => ItemProps { name: "FEATHER BELT", tile: t::WOOL_WHITE, max_stack: 1, tool: None, food: None },
+        ITEM_BELT_STAMINA => ItemProps { name: "STAMINA BELT", tile: t::FOOD_BASE + 3, max_stack: 1, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -1078,11 +1125,18 @@ pub struct Inventory {
     pub slots: [Option<ItemStack>; INV_SIZE],
     /// armor slots: 0 helmet, 1 chestplate, 2 leggings, 3 boots
     pub armor: [Option<ItemStack>; 4],
+    /// accessory slots: 0/1 rings, 2 amulet, 3 belt
+    pub accessories: [Option<ItemStack>; 4],
 }
 
 impl Inventory {
     pub fn new() -> Self {
-        Self { slots: [None; INV_SIZE], armor: [None; 4] }
+        Self { slots: [None; INV_SIZE], armor: [None; 4], accessories: [None; 4] }
+    }
+
+    /// True when an accessory with this item id is currently equipped.
+    pub fn has_accessory(&self, id: u16) -> bool {
+        self.accessories.iter().flatten().any(|s| s.id == id)
     }
 
     pub fn count(&self, id: u16) -> u32 {
@@ -1186,7 +1240,9 @@ impl Inventory {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.slots.iter().all(|s| s.is_none()) && self.armor.iter().all(|s| s.is_none())
+        self.slots.iter().all(|s| s.is_none())
+            && self.armor.iter().all(|s| s.is_none())
+            && self.accessories.iter().all(|s| s.is_none())
     }
 
     /// Index of the first working shield carried in the inventory.
@@ -1794,6 +1850,52 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["TT", "MR"],
             key: key(vec![('T', Item(ITEM_TOMATO)), ('M', Item(MUSHROOM_CAP_RED as u16)), ('R', Item(FOOD_ITEM_BASE + 3))]),
         });
+        // accessory recipes: rings (band + gem/charm), amulets (gold + charm), belts (string + charm)
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_RING_HASTE, 1),
+            pattern: &["GX"],
+            key: key(vec![('G', Item(ITEM_GOLD_INGOT)), ('X', Item(ITEM_REDSTONE_DUST))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_RING_STRENGTH, 1),
+            pattern: &["GX"],
+            key: key(vec![('G', Item(ITEM_GOLD_INGOT)), ('X', Item(ITEM_RUBY))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_RING_FORTUNE, 1),
+            pattern: &["GX"],
+            key: key(vec![('G', Item(ITEM_GOLD_INGOT)), ('X', Item(ITEM_DIAMOND))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_AMULET_WARD, 1),
+            pattern: &[" X ", "G G"],
+            key: key(vec![('G', Item(ITEM_GOLD_INGOT)), ('X', Item(ITEM_STEEL_INGOT))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_AMULET_REGEN, 1),
+            pattern: &[" X ", "G G"],
+            key: key(vec![('G', Item(ITEM_GOLD_INGOT)), ('X', Item(ITEM_GOLDEN_FISH))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_AMULET_TIDE, 1),
+            pattern: &[" X ", "G G"],
+            key: key(vec![('G', Item(ITEM_GOLD_INGOT)), ('X', Item(ITEM_SAPPHIRE))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BELT_TRAVELER, 1),
+            pattern: &["GS", "S "],
+            key: key(vec![('G', Item(ITEM_GOLD_INGOT)), ('S', Item(ITEM_STRING))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BELT_FEATHER, 1),
+            pattern: &["FS", "S "],
+            key: key(vec![('F', Item(ITEM_CLOUD_FEATHER)), ('S', Item(ITEM_STRING))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BELT_STAMINA, 1),
+            pattern: &["BS", "S "],
+            key: key(vec![('B', Item(ITEM_BREAD)), ('S', Item(ITEM_STRING))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
@@ -2261,6 +2363,27 @@ mod tests {
         assert!(recipes().iter().any(|r| r.result.id == ITEM_FERTILIZER));
         assert!(recipes().iter().any(|r| r.result.id == ITEM_FARMERS_PIE));
         assert_eq!(item_props(ITEM_GARDEN_SALAD).food, Some((9.0, false)));
+    }
+
+    #[test]
+    fn accessory_recipes_cover_all_nine_items() {
+        let all = [
+            ITEM_RING_HASTE, ITEM_RING_STRENGTH, ITEM_RING_FORTUNE,
+            ITEM_AMULET_WARD, ITEM_AMULET_REGEN, ITEM_AMULET_TIDE,
+            ITEM_BELT_TRAVELER, ITEM_BELT_FEATHER, ITEM_BELT_STAMINA,
+        ];
+        for id in all {
+            assert!(accessory_kind(id).is_some(), "accessory kind missing for {id}");
+            assert!(recipes().iter().any(|r| r.result.id == id), "recipe missing for {id}");
+            let p = item_props(id);
+            assert_eq!(p.max_stack, 1);
+        }
+        assert!(accessory_kind(ITEM_RING_HASTE).is_some());
+        assert!(accessory_kind(ITEM_BREAD).is_none());
+        let mut inv = Inventory::new();
+        assert!(!inv.has_accessory(ITEM_RING_HASTE));
+        inv.accessories[1] = Some(ItemStack::new(ITEM_RING_HASTE, 1));
+        assert!(inv.has_accessory(ITEM_RING_HASTE));
     }
 
     #[test]

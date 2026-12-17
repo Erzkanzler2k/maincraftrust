@@ -7384,6 +7384,13 @@ impl World {
                 out.extend_from_slice(&self.crop_growth[&k].to_le_bytes());
             }
         }
+        // equipped accessories (tag 0xEF; omitted when nothing is equipped)
+        if player.inv.accessories.iter().any(|s| s.is_some()) {
+            out.push(0xEF);
+            for s in player.inv.accessories.iter() {
+                crate::items::write_stack(&mut out, *s);
+            }
+        }
         out
     }
 
@@ -7871,6 +7878,21 @@ impl World {
                 let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
                 let g = f32::from_le_bytes(r.take(4)?.try_into().ok()?);
                 world.crop_growth.insert((x, y, z), g.clamp(0.0, 60.0));
+            }
+        }
+        // optional trailing accessories section (tag 0xEF): 4 equipped slots
+        if r.pos < data.len() && data[r.pos] == 0xEF {
+            r.pos += 1;
+            let mut acc: [Option<crate::items::ItemStack>; 4] = [None; 4];
+            let mut ok = true;
+            for slot in acc.iter_mut() {
+                match crate::items::read_stack(&mut r) {
+                    Some(st) => *slot = st,
+                    None => { ok = false; break; }
+                }
+            }
+            if ok {
+                player.inv.accessories = acc;
             }
         }
         if !is_mcr11 {
@@ -9967,6 +9989,26 @@ mod tests {
         assert_eq!(loaded.get_block(x, 81, z), WHEAT_2);
         assert_eq!(loaded.crop_growth.get(&(x + 2, 81, z)).copied(), Some(7.5));
         assert_eq!(CARROT_2 - CARROT_0, 2);
+    }
+
+    #[test]
+    fn accessories_save_roundtrip() {
+        let w = World::new(5);
+        let mut p = crate::player::Player::new(w.spawn);
+        p.inv.accessories[0] = Some(crate::items::ItemStack::new(crate::items::ITEM_RING_HASTE, 1));
+        p.inv.accessories[1] = Some(crate::items::ItemStack::new(crate::items::ITEM_RING_FORTUNE, 1));
+        p.inv.accessories[2] = Some(crate::items::ItemStack::new(crate::items::ITEM_AMULET_WARD, 1));
+        p.inv.accessories[3] = Some(crate::items::ItemStack::new(crate::items::ITEM_BELT_FEATHER, 1));
+        let ps = crate::player::PlayerSave::from_player(&p);
+        let data = w.encode_save(&ps, &[]);
+        let path = std::env::temp_dir().join(format!("mcr_acc_save_{}.bin", std::process::id()));
+        std::fs::write(&path, &data).unwrap();
+        let (_, loaded, _, _) = World::load_full(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.inv.accessories[0].map(|s| s.id), Some(crate::items::ITEM_RING_HASTE));
+        assert_eq!(loaded.inv.accessories[1].map(|s| s.id), Some(crate::items::ITEM_RING_FORTUNE));
+        assert_eq!(loaded.inv.accessories[2].map(|s| s.id), Some(crate::items::ITEM_AMULET_WARD));
+        assert_eq!(loaded.inv.accessories[3].map(|s| s.id), Some(crate::items::ITEM_BELT_FEATHER));
     }
 
     #[test]

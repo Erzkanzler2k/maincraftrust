@@ -160,6 +160,7 @@ enum UiSlot {
     TradeOffer(usize),
     CaravanOffer(usize),
     ArmorSlot(usize),
+    AccessorySlot(usize),
     SkinColor(u8, u8),
     SkinDone,
     WorldLoad(usize),
@@ -3008,6 +3009,7 @@ impl Renderer {
         let center = self.player.pos + Vec3::new(0.0, 1.0, 0.0);
         let mut stacks: Vec<ItemStack> = self.player.inv.slots.iter_mut().filter_map(|s| s.take()).collect();
         stacks.extend(self.player.inv.armor.iter_mut().filter_map(|s| s.take()));
+        stacks.extend(self.player.inv.accessories.iter_mut().filter_map(|s| s.take()));
         for st in stacks {
             self.scatter_item(center, st);
         }
@@ -3095,6 +3097,7 @@ impl Renderer {
             UiSlot::TradeOffer(i) => self.click_trade_offer(i),
             UiSlot::CaravanOffer(i) => self.click_caravan_offer(i),
             UiSlot::ArmorSlot(k) => self.click_armor_slot(k, right),
+            UiSlot::AccessorySlot(k) => self.click_accessory_slot(k, right),
             UiSlot::SkinColor(_, _) | UiSlot::SkinDone => self.click_editor_slot(slot),
             _ => {}
         }
@@ -7566,7 +7569,13 @@ impl Renderer {
                     self.breaking = Some(h.block);
                     self.break_progress = 0.0;
                 } else {
-                    let bt = if creative { Some((hardness * 0.08).max(0.05)) } else { items::break_time(h.id, held) };
+                    let bt = if creative {
+                        Some((hardness * 0.08).max(0.05))
+                    } else {
+                        items::break_time(h.id, held).map(|t| {
+                            if self.player.inv.has_accessory(items::ITEM_RING_FORTUNE) { t * 0.75 } else { t }
+                        })
+                    };
                     match bt {
                         None => {
                             let (_, min_tier) = items::block_mining(h.id);
@@ -7707,8 +7716,16 @@ impl Renderer {
             self.world.crop_growth.remove(&(pos.x, pos.y, pos.z));
             if !creative {
                 let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.4, pos.z as f32 + 0.5);
-                for drop in items::crop_harvest(id, &mut self.mob_rng) {
+                let ripe = crate::block::crop_stage(id) >= 2;
+                let drops = items::crop_harvest(id, &mut self.mob_rng);
+                let bonus = ripe && self.player.inv.has_accessory(items::ITEM_RING_FORTUNE)
+                    && drops.first().is_some() && self.mob_rng.f32() < 0.25;
+                let extra = if bonus { drops.first().copied() } else { None };
+                for drop in drops {
                     self.scatter_item(c, drop);
+                }
+                if let Some(st) = extra {
+                    self.scatter_item(c, st);
                 }
             }
         }
@@ -7762,6 +7779,13 @@ impl Renderer {
             if let Some(drop) = items::block_drop(id) {
                 let c = Vec3::new(pos.x as f32 + 0.5, pos.y as f32 + 0.4, pos.z as f32 + 0.5);
                 self.scatter_item(c, drop);
+                let ore = matches!(
+                    id,
+                    COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | REDSTONE_ORE | COPPER_ORE | NETHER_QUARTZ_ORE | AETHER_ORE
+                );
+                if ore && self.player.inv.has_accessory(items::ITEM_RING_FORTUNE) && self.mob_rng.f32() < 0.25 {
+                    self.scatter_item(c, drop);
+                }
             }
             if let Some(h) = held {
                 if h.id == items::ITEM_DIAMOND_DRILL {
@@ -9435,7 +9459,7 @@ impl Renderer {
         let grid_h = grid_w;
         let pad = 14.0 * u;
         let inv_w = 9.0 * step - gap;
-        let armor_w = slot + 6.0 * u;
+        let armor_w = 2.0 * step + 6.0 * u;
         let pw = inv_w + armor_w + 2.0 * pad;
         let arrow_w = 22.0 * u;
         let out_slot = 44.0 * u;
@@ -9445,7 +9469,9 @@ impl Renderer {
         let preview_w = 76.0 * u;
         let preview_h = 112.0 * u;
         let armor_col_h = 4.0 * step - gap;
-        let top_h = if table { (grid_h + 4.0 * u).max(preview_h) } else { preview_h }.max(armor_col_h);
+        let acc_y_gap = 8.0 * u;
+        let left_col_h = armor_col_h + acc_y_gap + 2.0 * step - gap;
+        let top_h = if table { (grid_h + 4.0 * u).max(preview_h) } else { preview_h }.max(left_col_h);
         let inv_y_rel = title_h + top_h + 12.0 * u;
         let inv_h = 3.0 * step - gap;
         let hot_gap = 10.0 * u;
@@ -9480,11 +9506,20 @@ impl Renderer {
         };
         // armor slots column (helmet, chestplate, leggings, boots)
         let armor_x = px0 + pad;
-        let armor_y = top_y + (top_h - armor_col_h) * 0.5;
+        let left_y = top_y + (top_h - left_col_h) * 0.5;
+        let armor_y = left_y;
         for k in 0..4 {
             let ay = armor_y + k as f32 * step;
             let st = self.player.inv.armor[k];
             self.ui_slot(armor_x, ay, slot, slot, u, UiSlot::ArmorSlot(k), st, true);
+        }
+        // accessory slots: 2x2 block under the armor column (top row rings, bottom amulet + belt)
+        let acc_y0 = armor_y + armor_col_h + acc_y_gap;
+        for k in 0..4 {
+            let ax = armor_x + (k % 2) as f32 * step;
+            let ay = acc_y0 + (k / 2) as f32 * step;
+            let st = self.player.inv.accessories[k];
+            self.ui_slot(ax, ay, slot, slot, u, UiSlot::AccessorySlot(k), st, true);
         }
         let grid_x = cluster_x;
         let grid_y = top_y + (top_h - grid_h) * 0.5;
@@ -9922,6 +9957,37 @@ impl Renderer {
         self.player.vel = Vec3::ZERO;
         self.portal_cooldown = 2.0;
         self.fade = 1.0;
+    }
+
+    fn click_accessory_slot(&mut self, k: usize, _right: bool) {
+        if k >= 4 {
+            return;
+        }
+        let slot = self.player.inv.accessories[k];
+        match (self.held_stack, slot) {
+            (None, Some(s)) => {
+                self.held_stack = Some(s);
+                self.player.inv.accessories[k] = None;
+            }
+            (None, None) => {}
+            (Some(h), None) => {
+                if items::accessory_fits(k, h.id) {
+                    self.player.inv.accessories[k] = Some(ItemStack { id: h.id, count: 1, dur: h.dur, ench: h.ench });
+                    let rest = h.count.saturating_sub(1);
+                    self.held_stack = if rest == 0 { None } else { Some(ItemStack { count: rest, ..h }) };
+                    self.ach("accessory");
+                    self.audio.play(Sfx::UiClick, None);
+                }
+            }
+            (Some(h), Some(s)) => {
+                if items::accessory_fits(k, h.id) {
+                    self.player.inv.accessories[k] = Some(ItemStack { id: h.id, count: 1, dur: h.dur, ench: h.ench });
+                    self.held_stack = Some(s);
+                    self.ach("accessory");
+                    self.audio.play(Sfx::UiClick, None);
+                }
+            }
+        }
     }
 
     fn click_armor_slot(&mut self, k: usize, _right: bool) {

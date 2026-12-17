@@ -166,6 +166,9 @@ impl Player {
         if self.has_effect(crate::items::EFFECT_FIRE_RES) {
             amount *= 0.5;
         }
+        if self.inv.has_accessory(crate::items::ITEM_AMULET_WARD) {
+            amount *= 0.88;
+        }
         // a carried shield soaks half the damage and wears out instead
         if let Some(si) = self.inv.shield_slot() {
             let tower = self.inv.slots[si].map_or(false, |s| s.id == crate::items::ITEM_TOWER_SHIELD);
@@ -208,9 +211,13 @@ impl Player {
         effect < self.effects.len() && self.effects[effect] > 0.0
     }
 
-    /// Extra melee damage while the Strength potion is active.
+    /// Extra melee damage from the Strength potion and the Ring of Strength.
     pub fn strength_bonus(&self) -> f32 {
-        if self.has_effect(crate::items::EFFECT_STRENGTH) { 3.0 } else { 0.0 }
+        let mut b = if self.has_effect(crate::items::EFFECT_STRENGTH) { 3.0 } else { 0.0 };
+        if self.inv.has_accessory(crate::items::ITEM_RING_STRENGTH) {
+            b += 1.5;
+        }
+        b
     }
 
     pub fn night_vision(&self) -> bool {
@@ -254,6 +261,10 @@ impl Player {
         }
         if self.effects[crate::items::EFFECT_REGEN] > 0.0 && self.health > 0.0 && self.health < self.max_health {
             self.health = (self.health + 1.0 * dt).min(self.max_health);
+        }
+        // Amulet of Regeneration: slow passive healing at all times
+        if self.inv.has_accessory(crate::items::ITEM_AMULET_REGEN) && self.health > 0.0 && self.health < self.max_health {
+            self.health = (self.health + 0.35 * dt).min(self.max_health);
         }
         if self.health < self.max_health && self.health > 0.0 {
             let can_regen = self.mode == GameMode::Creative || self.hunger >= 16.0;
@@ -321,6 +332,15 @@ impl Player {
         if self.effects[crate::items::EFFECT_SPEED] > 0.0 {
             speed *= 1.4;
         }
+        if self.inv.has_accessory(crate::items::ITEM_RING_HASTE) {
+            speed *= 1.15;
+        }
+        if self.inv.has_accessory(crate::items::ITEM_BELT_TRAVELER) {
+            speed *= 1.10;
+        }
+        if self.in_water && !self.flying && self.inv.has_accessory(crate::items::ITEM_AMULET_TIDE) {
+            speed *= 1.25;
+        }
         if self.flying && input.sprint {
             speed *= 2.0;
         }
@@ -357,8 +377,9 @@ impl Player {
         } else if self.in_water {
             if input.jump {
                 if self.head_in_water {
-                    // swim up toward the surface
-                    self.vel.y += (4.4 - self.vel.y) * (1.0 - (-9.0 * dt).exp());
+                    // swim up toward the surface (Amulet of the Tide swims up faster)
+                    let up = if self.inv.has_accessory(crate::items::ITEM_AMULET_TIDE) { 5.4 } else { 4.4 };
+                    self.vel.y += (up - self.vel.y) * (1.0 - (-9.0 * dt).exp());
                 } else {
                     // head above the surface with the body still in water: a strong leap so a
                     // one-block shoreline ledge can be climbed
@@ -393,7 +414,8 @@ impl Player {
         if !self.flying && !self.in_water {
             if self.on_ground {
                 if self.fall_distance > 3.6 {
-                    let dmg = (self.fall_distance - 3.0) * 0.9;
+                    let feather = if self.inv.has_accessory(crate::items::ITEM_BELT_FEATHER) { 0.5 } else { 1.0 };
+                    let dmg = (self.fall_distance - 3.0) * 0.9 * feather;
                     self.damage(dmg.min(18.0));
                 }
                 self.fall_distance = 0.0;
@@ -414,7 +436,10 @@ impl Player {
         }
         // hunger drains with activity in survival: exhaustion per metre (sprint 0.10, walk 0.012)
         if self.mode == GameMode::Survival && self.on_ground && moving {
-            let per_meter = if input.sprint && input.forward { 0.10 } else { 0.012 };
+            let mut per_meter = if input.sprint && input.forward { 0.10 } else { 0.012 };
+            if self.inv.has_accessory(crate::items::ITEM_BELT_STAMINA) {
+                per_meter *= 0.65;
+            }
             self.exhaustion += per_meter * speed * dt;
         }
         if self.mode == GameMode::Survival && self.exhaustion >= HUNGER_EXHAUSTION {
@@ -867,6 +892,75 @@ mod tests {
             p.update(1.0 / 60.0, &w, hold);
         }
         assert!(p.pos.y < top && p.pos.y > top - 1.2, "should slide gently on the ladder, y={}", p.pos.y);
+    }
+
+    #[test]
+    fn accessories_apply_passive_effects() {
+        use crate::items::*;
+        let mut p = Player::new(Vec3::ZERO);
+        assert_eq!(accessory_kind(ITEM_RING_HASTE), Some(AccessoryKind::Ring));
+        assert!(accessory_fits(0, ITEM_RING_HASTE));
+        assert!(accessory_fits(1, ITEM_RING_STRENGTH));
+        assert!(!accessory_fits(2, ITEM_RING_HASTE));
+        assert!(accessory_fits(2, ITEM_AMULET_WARD));
+        assert!(accessory_fits(3, ITEM_BELT_FEATHER));
+        // ward amulet reduces incoming damage by 12%
+        p.inv.accessories[2] = Some(ItemStack::new(ITEM_AMULET_WARD, 1));
+        let h0 = p.health;
+        p.damage(10.0);
+        let took = h0 - p.health;
+        assert!((took - 8.8).abs() < 0.1, "ward amulet damage {}", took);
+        // ring of strength adds +1.5 melee damage
+        p.inv.accessories[0] = Some(ItemStack::new(ITEM_RING_STRENGTH, 1));
+        assert!((p.strength_bonus() - 1.5).abs() < 0.01);
+        // amulet of regeneration heals over time
+        let mut w = World::new(1);
+        w.ensure_chunk(0, 0);
+        let mut p2 = Player::new(Vec3::new(8.5, 120.0, 8.5));
+        p2.mode = GameMode::Creative;
+        p2.flying = true;
+        p2.inv.accessories[2] = Some(ItemStack::new(ITEM_AMULET_REGEN, 1));
+        p2.health = 10.0;
+        for _ in 0..30 {
+            p2.update(1.0 / 60.0, &w, Input::default());
+        }
+        assert!(p2.health > 10.1, "regen amulet should heal: {}", p2.health);
+        // pause natural regen, then confirm the amulet keeps healing on its own
+        let mut p3 = Player::new(Vec3::new(8.5, 120.0, 8.5));
+        p3.mode = GameMode::Creative;
+        p3.flying = true;
+        p3.health = 10.0;
+        for _ in 0..30 {
+            p3.update(1.0 / 60.0, &w, Input::default());
+        }
+        assert!(p2.health > p3.health + 0.1, "amulet regen {} vs natural {}", p2.health, p3.health);
+        // haste ring increases flying speed
+        let mut p_a = Player::new(Vec3::new(8.5, 110.0, 8.5));
+        let mut p_b = Player::new(Vec3::new(8.5, 110.0, 8.5));
+        p_a.mode = GameMode::Creative;
+        p_b.mode = GameMode::Creative;
+        p_a.flying = true;
+        p_b.flying = true;
+        p_b.inv.accessories[0] = Some(ItemStack::new(ITEM_RING_HASTE, 1));
+        let inp = Input { forward: true, ..Default::default() };
+        for _ in 0..60 {
+            p_a.update(1.0 / 60.0, &w, inp);
+            p_b.update(1.0 / 60.0, &w, inp);
+        }
+        let da = (p_a.pos.x - 8.5).hypot(p_a.pos.z - 8.5);
+        let db = (p_b.pos.x - 8.5).hypot(p_b.pos.z - 8.5);
+        assert!(db > da * 1.08, "haste ring speed {} vs {}", db, da);
+        // feather belt halves fall damage
+        let mut wf = ledge_world();
+        let (py, _) = (wf.1, wf.0.ensure_chunk(0, 0));
+        let mut p_f = Player::new(Vec3::new(1.5, py as f32 + 14.0, 1.5));
+        let mut p_n = Player::new(Vec3::new(1.5, py as f32 + 14.0, 1.5));
+        p_f.inv.accessories[3] = Some(ItemStack::new(ITEM_BELT_FEATHER, 1));
+        for _ in 0..180 {
+            p_f.update(1.0 / 60.0, &wf.0, Input::default());
+            p_n.update(1.0 / 60.0, &wf.0, Input::default());
+        }
+        assert!(p_f.health > p_n.health, "feather belt should reduce fall damage: {} vs {}", p_f.health, p_n.health);
     }
 
 }
