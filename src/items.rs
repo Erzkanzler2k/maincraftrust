@@ -128,6 +128,30 @@ pub const ITEM_HEAL_STAFF: u16 = 358;
 pub const ITEM_TELEPORT_STAFF: u16 = 359;
 pub const ITEM_MANA_CRYSTAL: u16 = 360;
 pub const ITEM_SPELLBOOK: u16 = 361;
+// batch 3 items
+pub const ITEM_THROWING_KNIFE: u16 = 362;
+pub const ITEM_BOMB: u16 = 363;
+pub const ITEM_GUNPOWDER: u16 = 364;
+pub const ITEM_GRAPPLING_HOOK: u16 = 365;
+pub const ITEM_MAGNET: u16 = 366;
+pub const ITEM_REPAIR_KIT: u16 = 367;
+pub const ITEM_SLEEPING_BAG: u16 = 368;
+pub const ITEM_MANA_POTION: u16 = 369;
+pub const ITEM_GOLDEN_BREAD: u16 = 370;
+pub const ITEM_FISH_STEW: u16 = 371;
+pub const ITEM_SCYTHE: u16 = 372;
+pub const ITEM_SCROLL_SPEED: u16 = 373;
+pub const ITEM_SCROLL_STRENGTH: u16 = 374;
+pub const ITEM_SCROLL_NIGHT_VISION: u16 = 375;
+pub const ITEM_SCROLL_FIRE_RES: u16 = 376;
+pub const ITEM_SCROLL_REGEN: u16 = 377;
+pub const ITEM_FIREWORK: u16 = 378;
+pub const ITEM_THROWING_AXE: u16 = 379;
+pub const ITEM_WAR_MAUL: u16 = 380;
+pub const ITEM_PARACHUTE: u16 = 381;
+pub const GRAPPLING_HOOK_DUR: u16 = 220;
+pub const SCYTHE_DUR: u16 = 500;
+pub const WAR_MAUL_DUR: u16 = 700;
 
 // ---- enchantments ----
 pub const ENCH_SHARPNESS: u8 = 0;
@@ -398,6 +422,9 @@ impl ItemStack {
         } else if id == ITEM_VENOM_BLADE { VENOM_BLADE_DUR
         } else if id == ITEM_FISHING_ROD { FISHING_ROD_DURABILITY
         } else if id == ITEM_AETHER_BLADE { AETHER_BLADE_DUR
+        } else if id == ITEM_GRAPPLING_HOOK { GRAPPLING_HOOK_DUR
+        } else if id == ITEM_SCYTHE { SCYTHE_DUR
+        } else if id == ITEM_WAR_MAUL { WAR_MAUL_DUR
         } else if let Some(d) = crate::mods::mod_item_durability(id) {
             d
         } else {
@@ -597,6 +624,26 @@ pub fn item_props(id: u16) -> ItemProps {
         ITEM_TELEPORT_STAFF => ItemProps { name: "TELEPORT STAFF", tile: t::END_PORTAL, max_stack: 1, tool: None, food: None },
         ITEM_MANA_CRYSTAL => ItemProps { name: "MANA CRYSTAL", tile: t::AMETHYST_BLOCK, max_stack: 64, tool: None, food: None },
         ITEM_SPELLBOOK => ItemProps { name: "SPELLBOOK", tile: t::BOOKSHELF, max_stack: 16, tool: None, food: None },
+        ITEM_THROWING_KNIFE => ItemProps { name: "THROWING KNIFE", tile: t::STICK, max_stack: 16, tool: None, food: None },
+        ITEM_THROWING_AXE => ItemProps { name: "THROWING AXE", tile: t::IRON_INGOT, max_stack: 8, tool: None, food: None },
+        ITEM_BOMB => ItemProps { name: "BOMB", tile: t::TNT, max_stack: 16, tool: None, food: None },
+        ITEM_GUNPOWDER => ItemProps { name: "GUNPOWDER", tile: t::COAL, max_stack: 64, tool: None, food: None },
+        ITEM_GRAPPLING_HOOK => ItemProps { name: "GRAPPLING HOOK", tile: t::ROPE_LADDER, max_stack: 1, tool: None, food: None },
+        ITEM_MAGNET => ItemProps { name: "MAGNET", tile: t::COMPASS, max_stack: 1, tool: None, food: None },
+        ITEM_REPAIR_KIT => ItemProps { name: "REPAIR KIT", tile: t::CRAFT_TOP, max_stack: 16, tool: None, food: None },
+        ITEM_SLEEPING_BAG => ItemProps { name: "SLEEPING BAG", tile: t::WOOL_WHITE + 1, max_stack: 1, tool: None, food: None },
+        ITEM_MANA_POTION => ItemProps { name: "MANA POTION", tile: t::AMETHYST_BLOCK, max_stack: 8, tool: None, food: None },
+        ITEM_GOLDEN_BREAD => ItemProps { name: "GOLDEN BREAD", tile: t::FOOD_BASE + 3, max_stack: 16, tool: None, food: Some((12.0, false)) },
+        ITEM_FISH_STEW => ItemProps { name: "FISH STEW", tile: t::FOOD_BASE + 5, max_stack: 16, tool: None, food: Some((9.0, false)) },
+        ITEM_SCYTHE => ItemProps { name: "SCYTHE", tile: t::SPEAR, max_stack: 1, tool: None, food: None },
+        ITEM_SCROLL_SPEED => ItemProps { name: "SCROLL OF SPEED", tile: t::CLOCK, max_stack: 16, tool: None, food: None },
+        ITEM_SCROLL_STRENGTH => ItemProps { name: "SCROLL OF STRENGTH", tile: t::GOLD_INGOT, max_stack: 16, tool: None, food: None },
+        ITEM_SCROLL_NIGHT_VISION => ItemProps { name: "SCROLL OF NIGHT VISION", tile: t::GLOW_MUSHROOM, max_stack: 16, tool: None, food: None },
+        ITEM_SCROLL_FIRE_RES => ItemProps { name: "SCROLL OF FIRE RESIST", tile: t::LAVA, max_stack: 16, tool: None, food: None },
+        ITEM_SCROLL_REGEN => ItemProps { name: "SCROLL OF REGEN", tile: t::FOOD_BASE + 2, max_stack: 16, tool: None, food: None },
+        ITEM_FIREWORK => ItemProps { name: "FIREWORK", tile: t::WOOL_WHITE + 6, max_stack: 16, tool: None, food: None },
+        ITEM_WAR_MAUL => ItemProps { name: "WAR MAUL", tile: t::HAMMER, max_stack: 1, tool: None, food: None },
+        ITEM_PARACHUTE => ItemProps { name: "PARACHUTE", tile: t::WOOL_WHITE, max_stack: 4, tool: None, food: None },
         _ => ItemProps { name: "UNKNOWN", tile: t::SOLID, max_stack: 64, tool: None, food: None },
     }
 }
@@ -704,6 +751,8 @@ fn base_attack_damage(held: Option<ItemStack>) -> f32 {
         Some(ITEM_FROST_CLEAVER) => 12.5,
         Some(ITEM_VENOM_BLADE) => 8.5,
         Some(ITEM_AETHER_BLADE) => 12.0,
+        Some(ITEM_SCYTHE) => 7.5,
+        Some(ITEM_WAR_MAUL) => 10.5,
         _ => match held.and_then(|s| tool_info(s.id)) {
             Some((ToolKind::Sword, t)) => [4.5, 5.5, 6.5, 7.5, 6.0, 9.0][t as usize],
             Some((_, t)) => [3.0, 3.5, 4.0, 4.5, 4.2, 6.0][t as usize],
@@ -734,6 +783,8 @@ pub fn attack_cooldown(held: Option<ItemStack>) -> f32 {
         Some(ITEM_FROST_CLEAVER) => 0.85,
         Some(ITEM_VENOM_BLADE) => 0.32,
         Some(ITEM_AETHER_BLADE) => 0.35,
+        Some(ITEM_SCYTHE) => 0.7,
+        Some(ITEM_WAR_MAUL) => 1.0,
         _ => 0.42,
     }
 }
@@ -753,6 +804,8 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
         Some(ITEM_FROST_CLEAVER) => 0.5,
         Some(ITEM_VENOM_BLADE) => 0.3,
         Some(ITEM_AETHER_BLADE) => 0.5,
+        Some(ITEM_SCYTHE) => 0.8,
+        Some(ITEM_WAR_MAUL) => 0.6,
         _ => 0.0,
     }
 }
@@ -760,7 +813,7 @@ pub fn attack_reach_bonus(held: Option<ItemStack>) -> f32 {
 /// True for tools/weapons that can wear out on use.
 pub fn is_durable_held(id: u16) -> bool {
     tool_info(id).is_some()
-        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE)
+        || matches!(id, ITEM_SPEAR | ITEM_HAMMER | ITEM_DAGGER | ITEM_BATTLEAXE | ITEM_GOLEM_HAMMER | ITEM_STEEL_SWORD | ITEM_GEM_SWORD | ITEM_HALBERD | ITEM_RAPIER | ITEM_STAFF | ITEM_SPIKED_CLUB | ITEM_METEOR_BLADE | ITEM_CRYSTAL_BLADE | ITEM_FROST_CLEAVER | ITEM_VENOM_BLADE | ITEM_FISHING_ROD | ITEM_AETHER_BLADE | ITEM_GRAPPLING_HOOK | ITEM_SCYTHE | ITEM_WAR_MAUL)
         || crate::mods::mod_item_durability(id).unwrap_or(0) > 0
 }
 
@@ -878,7 +931,8 @@ pub fn mob_loot(kind: MobKind, rng: &mut Rng) -> Vec<ItemStack> {
         MobKind::CrystalWarden => vec![ItemStack::new(ITEM_CRYSTAL_HEART, 2 + rng.int(2) as u8)],
         MobKind::FrostTitan => vec![ItemStack::new(ITEM_TITAN_HEART, 2 + rng.int(2) as u8)],
         MobKind::SkyWarden => vec![ItemStack::new(ITEM_SKY_HEART, 2 + rng.int(2) as u8)],
-        MobKind::Creeper | MobKind::Bat | MobKind::Wolf | MobKind::Horse | MobKind::Cat => vec![],
+        MobKind::Creeper => vec![ItemStack::new(ITEM_GUNPOWDER, 1 + rng.int(2) as u8)],
+        MobKind::Bat | MobKind::Wolf | MobKind::Horse | MobKind::Cat => vec![],
     };
     let target = kind.name().to_ascii_lowercase().replace(' ', "_");
     out.extend(crate::mods::roll_loot(&target, rng));
@@ -1430,6 +1484,81 @@ pub fn recipes() -> &'static [Recipe] {
             result: ItemStack::new(ITEM_METEOR_BLADE, 1),
             pattern: &["SS", "ST"],
             key: key(vec![('S', Item(ITEM_METEOR_SHARD)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe { result: ItemStack::new(ITEM_THROWING_KNIFE, 4), pattern: &["I", "I"], key: key(vec![('I', Item(ITEM_IRON_INGOT))]) });
+        v.push(Recipe { result: ItemStack::new(ITEM_THROWING_AXE, 2), pattern: &["I", "S"], key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STICK))]) });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_BOMB, 2),
+            pattern: &[" G ", "GIG", " S "],
+            key: key(vec![('G', Item(ITEM_GUNPOWDER)), ('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STRING))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_GRAPPLING_HOOK, 1),
+            pattern: &["I I", " S ", " S "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STRING))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_MAGNET, 1),
+            pattern: &[" I ", "IRI", " I "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_REPAIR_KIT, 1),
+            pattern: &["I I", "SS "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STRING))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_SLEEPING_BAG, 1),
+            pattern: &["WWW"],
+            key: key(vec![('W', Item(WOOL_RED as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_MANA_POTION, 1),
+            pattern: &["ME"],
+            key: key(vec![('M', Item(ITEM_MANA_CRYSTAL)), ('E', Item(ITEM_EMPTY_BOTTLE))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_GOLDEN_BREAD, 1),
+            pattern: &["GBG"],
+            key: key(vec![('G', Item(ITEM_GOLD_INGOT)), ('B', Item(ITEM_BREAD))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FISH_STEW, 1),
+            pattern: &["FMB"],
+            key: key(vec![('F', Item(ITEM_COOKED_FISH)), ('M', Item(MUSHROOM_CAP_RED as u16)), ('B', Item(ITEM_BREAD))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_SCYTHE, 1),
+            pattern: &["III", " S ", " S "],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(ITEM_STICK))]),
+        });
+        for (result, ing) in [
+            (ITEM_SCROLL_SPEED, ITEM_STRING),
+            (ITEM_SCROLL_STRENGTH, ITEM_BONE),
+            (ITEM_SCROLL_NIGHT_VISION, GLOW_MUSHROOM as u16),
+            (ITEM_SCROLL_FIRE_RES, ITEM_REDSTONE_DUST),
+            (ITEM_SCROLL_REGEN, CAVE_MUSHROOM as u16),
+        ] {
+            v.push(Recipe {
+                result: ItemStack::new(result, 1),
+                pattern: &["MC"],
+                key: key(vec![('M', Item(ITEM_MANA_CRYSTAL)), ('C', Item(ing))]),
+            });
+        }
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_FIREWORK, 3),
+            pattern: &["GS", "R "],
+            key: key(vec![('G', Item(ITEM_GUNPOWDER)), ('S', Item(ITEM_STRING)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_WAR_MAUL, 1),
+            pattern: &["SSS", " T ", " T "],
+            key: key(vec![('S', Item(ITEM_STEEL_INGOT)), ('T', Item(ITEM_STICK))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(ITEM_PARACHUTE, 1),
+            pattern: &["SSS", " W "],
+            key: key(vec![('S', Item(ITEM_STRING)), ('W', Item(WOOL_WHITE as u16))]),
         });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
@@ -2206,7 +2335,8 @@ mod tests {
         assert!(!bones.is_empty() && bones.iter().all(|s| s.id == ITEM_BONE && s.count >= 1 && s.count <= 2));
         let strings = mob_loot(MobKind::Spider, &mut rng);
         assert!(!strings.is_empty() && strings.iter().all(|s| s.id == ITEM_STRING && s.count >= 1 && s.count <= 2));
-        assert!(mob_loot(MobKind::Creeper, &mut rng).is_empty(), "creepers drop nothing");
+        let powder = mob_loot(MobKind::Creeper, &mut rng);
+        assert!(!powder.is_empty() && powder.iter().all(|s| s.id == ITEM_GUNPOWDER && s.count >= 1 && s.count <= 2));
         assert_eq!(item_props(ITEM_BONE).name, "BONE");
         assert_eq!(item_props(ITEM_STRING).name, "STRING");
         assert_eq!(item_props(ITEM_BONE).tile, t::BONE);

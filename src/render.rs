@@ -219,6 +219,22 @@ struct SpellProjectile {
     trail: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThrownKind {
+    Knife,
+    Axe,
+    Bomb,
+}
+
+/// A thrown knife / axe / bomb in flight.
+struct ThrownItem {
+    pos: Vec3,
+    vel: Vec3,
+    kind: ThrownKind,
+    life: f32,
+    trail: f32,
+}
+
 /// A wandering trader caravan: a wagon pulled by a pack animal with two traders.
 struct Caravan {
     pos: Vec3,
@@ -345,6 +361,10 @@ pub struct Renderer {
     riding_horse: Option<usize>,
     spell_projectiles: Vec<SpellProjectile>,
     spell_cooldown: f32,
+    thrown: Vec<ThrownItem>,
+    grapple_line: Option<(Vec3, Vec3, f32)>,
+    grapple_cd: f32,
+    parachute_timer: f32,
     raid_day: i64,
     raid_wave: u32,
     raid_timer: f32,
@@ -1228,6 +1248,10 @@ impl Renderer {
             riding_horse: None,
             spell_projectiles: Vec::new(),
             spell_cooldown: 0.0,
+            thrown: Vec::new(),
+            grapple_line: None,
+            grapple_cd: 0.0,
+            parachute_timer: 0.0,
             raid_day: -1,
             raid_wave: 0,
             raid_timer: 0.0,
@@ -1715,6 +1739,10 @@ impl Renderer {
         self.riding_horse = None;
         self.spell_projectiles.clear();
         self.spell_cooldown = 0.0;
+        self.thrown.clear();
+        self.grapple_line = None;
+        self.grapple_cd = 0.0;
+        self.parachute_timer = 0.0;
         self.caravan = None;
         self.caravan_offers.clear();
         self.meteors.clear();
@@ -4312,6 +4340,10 @@ impl Renderer {
             } else if self.riding_horse.is_some() {
                 self.update_riding_horse(dt, input);
             } else {
+                if self.parachute_timer > 0.0 && !self.player.on_ground && !self.player.flying {
+                    self.player.vel.y = self.player.vel.y.max(-2.4);
+                    self.player.fall_distance = 0.0;
+                }
                 let Renderer { world, player, .. } = self;
                 player.update(dt, world, input);
             }
@@ -4328,6 +4360,15 @@ impl Renderer {
             }
             self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
             self.spell_cooldown = (self.spell_cooldown - dt).max(0.0);
+            self.grapple_cd = (self.grapple_cd - dt).max(0.0);
+            self.parachute_timer = (self.parachute_timer - dt).max(0.0);
+            self.grapple_line = match self.grapple_line {
+                Some((a, b, t)) => {
+                    let nt = t - dt;
+                    if nt > 0.0 { Some((a, b, nt)) } else { None }
+                }
+                None => None,
+            };
             self.player.mana = (self.player.mana + dt * 8.0).min(crate::magic::MANA_MAX);
             if !self.in_achievements
                 && self.riding_cart.is_none()
@@ -4864,6 +4905,16 @@ impl Renderer {
                 self.audio.play(Sfx::FurnaceDone, Some(Vec3::new(p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5)));
             }
             let (picked, picked_ids) = self.update_item_entities(dt);
+            if self.player.inv.slots.iter().flatten().any(|s| s.id == items::ITEM_MAGNET) {
+                let p = self.player.pos + Vec3::new(0.0, 1.0, 0.0);
+                for e in self.item_entities.iter_mut() {
+                    let to = p - e.pos;
+                    let d = to.length();
+                    if d < 11.0 && d > 0.2 {
+                        e.vel += to / d * (26.0 * dt);
+                    }
+                }
+            }
             for id in picked_ids { self.ach_item(id); }
             for _ in 0..picked.min(3) {
                 self.audio.play(Sfx::Pickup, None);
@@ -4871,6 +4922,7 @@ impl Renderer {
             self.update_particles(dt);
             self.update_fishing(dt);
             self.update_spell_projectiles(dt);
+            self.update_thrown(dt);
             self.spawn_ambient_particles(dt);
             self.save_timer += dt;
             if self.save_timer > 20.0 {
@@ -5398,6 +5450,318 @@ impl Renderer {
             let i = (self.mob_rng.f32() * treasure.len() as f32) as usize % treasure.len();
             (treasure[i], 1)
         }
+    }
+
+    fn throw_item(&mut self, id: u16, creative: bool) {
+        let (kind, speed) = match id {
+            items::ITEM_THROWING_KNIFE => (ThrownKind::Knife, 28.0),
+            items::ITEM_THROWING_AXE => (ThrownKind::Axe, 22.0),
+            _ => (ThrownKind::Bomb, 16.0),
+        };
+        let dir = self.player.forward();
+        let eye = self.player.eye();
+        self.thrown.push(ThrownItem {
+            pos: eye + dir * 0.6,
+            vel: dir * speed + Vec3::new(0.0, 1.2, 0.0),
+            kind,
+            life: if kind == ThrownKind::Bomb { 2.2 } else { 3.5 },
+            trail: 0.0,
+        });
+        if !creative {
+            self.consume_held(1);
+        }
+        self.audio.play(Sfx::BowShoot, None);
+        self.place_cooldown = 0.3;
+    }
+
+    fn throw_hit(&mut self, center: Vec3, dmg: f32, kb: f32) {
+        let mut hit_any = false;
+        for m in self.mobs.iter_mut() {
+            if m.health <= 0.0 || m.tamed {
+                continue;
+            }
+            let c = m.pos + Vec3::new(0.0, m.kind.height() * 0.5, 0.0);
+            if c.distance(center) < 1.1 + m.kind.half_width() {
+                m.health -= dmg;
+                m.hurt_timer = 0.35;
+                let away = (c - center).normalize_or_zero();
+                m.vel += away * kb + Vec3::new(0.0, 2.0, 0.0);
+                hit_any = true;
+            }
+        }
+        if hit_any {
+            self.audio.play(Sfx::ArrowHit, Some(center));
+        }
+        self.spawn_particles_at(center, atlas::t::IRON_INGOT, 6);
+    }
+
+    fn bomb_explode(&mut self, center: Vec3) {
+        self.spell_explode(center, 4.0, 12.0, true);
+        let (cx, cy, cz) = (center.x.floor() as i32, center.y.floor() as i32, center.z.floor() as i32);
+        for dy in -2..=2i32 {
+            for dz in -2..=2i32 {
+                for dx in -2..=2i32 {
+                    if dx * dx + dy * dy + dz * dz > 6 {
+                        continue;
+                    }
+                    let (x, y, z) = (cx + dx, cy + dy, cz + dz);
+                    let b = self.world.get_block(x, y, z);
+                    if b == AIR || is_liquid(b) {
+                        continue;
+                    }
+                    if matches!(
+                        b,
+                        BEDROCK | OBSIDIAN | CHEST | FURNACE | CRAFTING_TABLE | SPAWNER | END_PORTAL_FRAME | NETHER_PORTAL | END_PORTAL | AETHER_PORTAL
+                    ) {
+                        continue;
+                    }
+                    if self.world.set_block(x, y, z, AIR) {
+                        self.net_block_changed(x, y, z, AIR);
+                    }
+                }
+            }
+        }
+    }
+
+    fn update_thrown(&mut self, dt: f32) {
+        let mut i = 0;
+        while i < self.thrown.len() {
+            let (pos, vel, kind, mut life, mut trail) = {
+                let t = &self.thrown[i];
+                (t.pos, t.vel, t.kind, t.life, t.trail)
+            };
+            let gravity = if kind == ThrownKind::Bomb { 13.0 } else { 9.0 };
+            let nvel = Vec3::new(vel.x, vel.y - gravity * dt, vel.z);
+            let steps = ((nvel.length() * dt) / 0.3).ceil().max(1.0) as usize;
+            let step_dt = dt / steps as f32;
+            let mut p = pos;
+            let mut dead: Option<Vec3> = None;
+            'step: for _ in 0..steps {
+                let np = p + nvel * step_dt;
+                let (bx, by, bz) = (np.x.floor() as i32, np.y.floor() as i32, np.z.floor() as i32);
+                if is_solid(self.world.get_block(bx, by, bz)) {
+                    dead = Some(p);
+                    break 'step;
+                }
+                p = np;
+                for m in self.mobs.iter() {
+                    if m.health <= 0.0 || m.tamed {
+                        continue;
+                    }
+                    let c = m.pos + Vec3::new(0.0, m.kind.height() * 0.5, 0.0);
+                    if p.distance(c) < 0.65 + m.kind.half_width() {
+                        dead = Some(p);
+                        break 'step;
+                    }
+                }
+            }
+            if let Some(h) = dead {
+                match kind {
+                    ThrownKind::Knife => self.throw_hit(h, 6.0, 3.0),
+                    ThrownKind::Axe => self.throw_hit(h, 8.0, 5.0),
+                    ThrownKind::Bomb => self.bomb_explode(h),
+                }
+                self.thrown.remove(i);
+                continue;
+            }
+            life -= dt;
+            if life <= 0.0 {
+                if kind == ThrownKind::Bomb {
+                    self.bomb_explode(p);
+                }
+                self.thrown.remove(i);
+                continue;
+            }
+            trail -= dt;
+            if trail <= 0.0 {
+                trail = 0.04;
+                let life_p = 0.3;
+                let col = match kind {
+                    ThrownKind::Knife => [0.9, 0.92, 0.96, 1.0],
+                    ThrownKind::Axe => [0.7, 0.75, 0.82, 1.0],
+                    ThrownKind::Bomb => [0.35, 0.35, 0.38, 1.0],
+                };
+                self.particles.push(Particle {
+                    pos: p,
+                    vel: Vec3::new((self.mob_rng.f32() - 0.5) * 0.5, 0.2, (self.mob_rng.f32() - 0.5) * 0.5),
+                    life: life_p,
+                    max_life: life_p,
+                    color: col,
+                    gravity: 1.0,
+                });
+            }
+            let t = &mut self.thrown[i];
+            t.pos = p;
+            t.vel = nvel;
+            t.life = life;
+            t.trail = trail;
+            i += 1;
+        }
+    }
+
+    fn use_grapple(&mut self) {
+        if self.grapple_cd > 0.0 {
+            return;
+        }
+        let eye = self.player.eye();
+        let dir = self.player.forward();
+        let Some(hit) = self.world.raycast(eye, dir, 32.0) else {
+            self.toast = Some(("NO ANCHOR".into(), 1.2));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        };
+        let anchor = Vec3::new(hit.block.x as f32 + 0.5, hit.block.y as f32 + 0.5, hit.block.z as f32 + 0.5);
+        let from = self.player.pos + Vec3::new(0.0, 1.0, 0.0);
+        let to = anchor - from;
+        if to.length() > 1.5 {
+            self.player.vel = to.normalize_or_zero() * 20.0 + Vec3::new(0.0, 4.0, 0.0);
+            self.player.fall_distance = 0.0;
+        }
+        self.grapple_line = Some((eye, anchor, 0.35));
+        self.grapple_cd = 0.9;
+        self.audio.play(Sfx::BowShoot, Some(anchor));
+        self.spawn_particles_at(anchor, atlas::t::ROPE_LADDER, 8);
+        let i = self.player.selected.min(8);
+        let mut broke = false;
+        if let Some(s) = self.player.inv.slots[i].as_mut() {
+            if s.id == items::ITEM_GRAPPLING_HOOK {
+                if items::wears_down(s) {
+                    s.dur = s.dur.saturating_sub(1);
+                }
+                if s.dur == 0 {
+                    broke = true;
+                }
+            }
+        }
+        if broke {
+            self.player.inv.slots[i] = None;
+            self.toast = Some(("GRAPPLING HOOK BROKE".into(), 1.5));
+        }
+    }
+
+    fn use_repair_kit(&mut self, creative: bool) {
+        fn try_repair(slot: &mut Option<ItemStack>) -> Option<(u16, u16)> {
+            if let Some(st) = slot {
+                if items::is_durable_held(st.id) && st.dur > 0 {
+                    let max = ItemStack::new(st.id, 1).dur;
+                    if max > st.dur {
+                        let add = 150.min(max - st.dur);
+                        st.dur += add;
+                        return Some((st.id, add));
+                    }
+                }
+            }
+            None
+        }
+        let mut repaired = None;
+        for sl in self.player.inv.slots.iter_mut() {
+            if let Some(r) = try_repair(sl) {
+                repaired = Some(r);
+                break;
+            }
+        }
+        if repaired.is_none() {
+            for sl in self.player.inv.armor.iter_mut() {
+                if let Some(r) = try_repair(sl) {
+                    repaired = Some(r);
+                    break;
+                }
+            }
+        }
+        if let Some((id, add)) = repaired {
+            if !creative {
+                self.consume_held(1);
+            }
+            self.toast = Some((format!("REPAIRED {} (+{})", items::item_props(id).name, add), 1.8));
+            self.audio.play(Sfx::Craft, None);
+        } else {
+            self.toast = Some(("NOTHING TO REPAIR".into(), 1.4));
+            self.audio.play(Sfx::CraftFail, None);
+        }
+    }
+
+    fn use_sleeping_bag(&mut self) {
+        if self.world.dimension != Dimension::Overworld {
+            self.toast = Some(("CANNOT SLEEP HERE".into(), 1.4));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        if self.world.daylight() >= 0.35 {
+            self.toast = Some(("ONLY SLEEP AT NIGHT".into(), 1.4));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        let day = (self.world.time / DAY_LENGTH).floor();
+        self.world.time = (day + 1.0) * DAY_LENGTH + 0.24 * DAY_LENGTH;
+        self.toast = Some(("SLEPT UNTIL MORNING".into(), 2.0));
+        self.audio.play(Sfx::Craft, None);
+    }
+
+    fn use_mana_potion(&mut self, creative: bool) {
+        if self.player.mana >= crate::magic::MANA_MAX - 0.5 {
+            self.toast = Some(("MANA FULL".into(), 1.2));
+            self.audio.play(Sfx::CraftFail, None);
+            return;
+        }
+        self.player.mana = (self.player.mana + 50.0).min(crate::magic::MANA_MAX);
+        if !creative {
+            self.consume_held(1);
+            self.give_or_drop(ItemStack::new(items::ITEM_EMPTY_BOTTLE, 1));
+        }
+        self.spawn_particles_at(self.player.eye() - Vec3::new(0.0, 0.5, 0.0), atlas::t::AMETHYST_BLOCK, 10);
+        self.audio.play(Sfx::Eat, None);
+        self.toast = Some(("MANA RESTORED".into(), 1.4));
+    }
+
+    fn use_scroll(&mut self, id: u16, creative: bool) {
+        let (effect, secs) = match id {
+            items::ITEM_SCROLL_SPEED => (items::EFFECT_SPEED, 45.0),
+            items::ITEM_SCROLL_STRENGTH => (items::EFFECT_STRENGTH, 45.0),
+            items::ITEM_SCROLL_NIGHT_VISION => (items::EFFECT_NIGHT_VISION, 60.0),
+            items::ITEM_SCROLL_FIRE_RES => (items::EFFECT_FIRE_RES, 45.0),
+            _ => (items::EFFECT_REGEN, 15.0),
+        };
+        self.player.add_effect(effect, secs);
+        if !creative {
+            self.consume_held(1);
+        }
+        let p = self.player.pos + Vec3::new(0.0, 1.0, 0.0);
+        self.spawn_particles_at(p, atlas::t::AMETHYST_BLOCK, 14);
+        self.audio.play(Sfx::UiOpen, None);
+        self.toast = Some((format!("{} {}s", items::EFFECT_NAMES[effect], secs as i32), 1.6));
+    }
+
+    fn launch_firework(&mut self, creative: bool) {
+        if !creative {
+            self.consume_held(1);
+        }
+        let dir = self.player.forward();
+        let center = self.player.eye() + dir * 4.0 + Vec3::new(0.0, 2.5, 0.0);
+        let palette: [[f32; 3]; 6] = [
+            [1.0, 0.45, 0.65],
+            [1.0, 0.82, 0.3],
+            [0.4, 0.85, 1.0],
+            [0.55, 0.95, 0.4],
+            [1.0, 0.4, 0.3],
+            [0.8, 0.55, 1.0],
+        ];
+        let col = palette[((self.mob_rng.f32() * 6.0) as usize) % 6];
+        for _ in 0..34 {
+            let a = self.mob_rng.f32() * std::f32::consts::TAU;
+            let el = (self.mob_rng.f32() - 0.5) * std::f32::consts::PI;
+            let speed = 2.2 + self.mob_rng.f32() * 3.6;
+            let life = 0.8 + self.mob_rng.f32() * 0.6;
+            self.particles.push(Particle {
+                pos: center,
+                vel: Vec3::new(a.cos() * el.cos() * speed, el.sin() * speed, a.sin() * el.cos() * speed),
+                life,
+                max_life: life,
+                color: [col[0], col[1], col[2], 1.0],
+                gravity: 3.2,
+            });
+        }
+        self.audio.play(Sfx::Craft, Some(center));
+        self.place_cooldown = 0.4;
     }
 
     fn cast_spell(&mut self, spell: crate::magic::Spell) {
@@ -5976,6 +6340,46 @@ impl Renderer {
                 }
             }
         }
+        // batch-3 utility items: grapple, repair, sleep, mana potion, scrolls, firework, throwables
+        if rclick && !rclick_used {
+            if let Some(st) = held {
+                match st.id {
+                    items::ITEM_GRAPPLING_HOOK => {
+                        self.use_grapple();
+                        rclick_used = true;
+                    }
+                    items::ITEM_REPAIR_KIT => {
+                        self.use_repair_kit(creative);
+                        rclick_used = true;
+                    }
+                    items::ITEM_SLEEPING_BAG => {
+                        self.use_sleeping_bag();
+                        rclick_used = true;
+                    }
+                    items::ITEM_MANA_POTION => {
+                        self.use_mana_potion(creative);
+                        rclick_used = true;
+                    }
+                    items::ITEM_SCROLL_SPEED
+                    | items::ITEM_SCROLL_STRENGTH
+                    | items::ITEM_SCROLL_NIGHT_VISION
+                    | items::ITEM_SCROLL_FIRE_RES
+                    | items::ITEM_SCROLL_REGEN => {
+                        self.use_scroll(st.id, creative);
+                        rclick_used = true;
+                    }
+                    items::ITEM_FIREWORK => {
+                        self.launch_firework(creative);
+                        rclick_used = true;
+                    }
+                    items::ITEM_THROWING_KNIFE | items::ITEM_THROWING_AXE | items::ITEM_BOMB => {
+                        self.throw_item(st.id, creative);
+                        rclick_used = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
         // minecart: place/ride on rails
         if rclick && !rclick_used {
             if let Some(h) = hit {
@@ -6417,6 +6821,9 @@ impl Renderer {
                             self.player.hunger = (self.player.hunger + gain).min(20.0);
                             self.consume_held(1);
                             self.ach("food");
+                            if h_item.id == items::ITEM_GOLDEN_BREAD {
+                                self.player.add_effect(items::EFFECT_REGEN, 8.0);
+                            }
                             self.audio.play(Sfx::Eat, None);
                             let name = items::item_props(h_item.id).name;
                             if rotten && self.mob_rng.f32() < 0.3 {
@@ -7234,6 +7641,11 @@ impl Renderer {
             self.line_scratch.push(LineVertex { pos: (back + side).to_array(), color: c });
             self.line_scratch.push(LineVertex { pos: (back - side).to_array(), color: c });
         }
+        if let Some((a, b, _)) = self.grapple_line {
+            let c = [0.82, 0.78, 0.66, 0.95];
+            self.line_scratch.push(LineVertex { pos: a.to_array(), color: c });
+            self.line_scratch.push(LineVertex { pos: b.to_array(), color: c });
+        }
         if let Some(f) = &self.fishing {
             let tip = eye + forward * 0.55 + Vec3::new(0.0, -0.12, 0.0);
             let line_col = [0.82, 0.86, 0.92, 0.85];
@@ -7290,6 +7702,7 @@ impl Renderer {
         append_remote_players(&self.remote_players, &mut self.mob_v, &mut self.mob_i);
         append_boats(&self.boats, &mut self.mob_v, &mut self.mob_i);
         append_spell_projectiles(&self.spell_projectiles, &mut self.mob_v, &mut self.mob_i);
+        append_thrown_items(&self.thrown, &mut self.mob_v, &mut self.mob_i);
         let mob_v_n = self.mob_v.len().min(MOB_V_CAP);
         let mob_i_n = self.mob_i.len().min(MOB_I_CAP);
         if mob_i_n > 0 {
@@ -8175,6 +8588,9 @@ impl Renderer {
             } else if st.id == items::ITEM_VENOM_BLADE { items::VENOM_BLADE_DUR as f32
             } else if st.id == items::ITEM_FISHING_ROD { items::FISHING_ROD_DURABILITY as f32
             } else if st.id == items::ITEM_AETHER_BLADE { items::AETHER_BLADE_DUR as f32
+            } else if st.id == items::ITEM_GRAPPLING_HOOK { items::GRAPPLING_HOOK_DUR as f32
+            } else if st.id == items::ITEM_SCYTHE { items::SCYTHE_DUR as f32
+            } else if st.id == items::ITEM_WAR_MAUL { items::WAR_MAUL_DUR as f32
             } else {
                 0.0
             };
@@ -8610,6 +9026,10 @@ impl Renderer {
         self.riding_horse = None;
         self.spell_projectiles.clear();
         self.spell_cooldown = 0.0;
+        self.thrown.clear();
+        self.grapple_line = None;
+        self.grapple_cd = 0.0;
+        self.parachute_timer = 0.0;
         self.caravan = None;
         self.caravan_offers.clear();
         self.meteors.clear();
@@ -9900,6 +10320,27 @@ fn append_meteors(meteors: &[Meteor], verts: &mut Vec<Vertex>, indices: &mut Vec
         let s = 0.42 + 0.06 * ((i as f32) + m.pos.x).sin().abs();
         push_dyn_box(verts, indices, m.pos, [s, s, s], 0.7, atlas::t::LAVA);
         push_dyn_box(verts, indices, m.pos, [s * 0.55, s * 0.55, s * 0.55], 0.3, atlas::t::GOLD_BLOCK);
+    }
+}
+
+fn append_thrown_items(items: &[ThrownItem], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    for t in items {
+        match t.kind {
+            ThrownKind::Knife => {
+                let yaw = t.vel.x.atan2(t.vel.z);
+                push_dyn_box(verts, indices, t.pos, [0.06, 0.06, 0.42], yaw, atlas::t::STICK);
+                push_dyn_box(verts, indices, t.pos, [0.09, 0.09, 0.16], yaw, atlas::t::IRON_INGOT);
+            }
+            ThrownKind::Axe => {
+                let yaw = t.vel.x.atan2(t.vel.z);
+                push_dyn_box(verts, indices, t.pos, [0.08, 0.08, 0.46], yaw, atlas::t::STICK);
+                push_dyn_box(verts, indices, yaw_offset(t.pos, yaw, 0.0, 0.2, 0.08), [0.28, 0.24, 0.08], yaw, atlas::t::IRON_INGOT);
+            }
+            ThrownKind::Bomb => {
+                let s = 0.3 + 0.05 * (t.life * 14.0).sin();
+                push_dyn_box(verts, indices, t.pos, [s, s, s], t.life * 4.0, atlas::t::TNT);
+            }
+        }
     }
 }
 

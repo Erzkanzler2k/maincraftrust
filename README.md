@@ -330,6 +330,44 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   Shift+клик работают как раньше (действие применяется на отпускании кнопки, если не было
   протягивания).
 
+## Ещё 20+ предметов (партия 3)
+
+**Метательное и взрывное**
+- **Throwing Knife** (2 железа → 4 шт.): ПКМ — бросок (28 б/с, урон 6, отбрасывание).
+- **Throwing Axe** (железо + палка → 2 шт.): бросок 22 б/с, урон 8, сильнее отбрасывает.
+- **Bomb** (3 пороха + железо + нить → 2 шт.): бросок 16 б/с с гравитацией, фитиль 2.2 с;
+  взрыв радиусом 4 (до 12 урона, поджигает) и выбивает кратер радиусом ~2.4 (кроме бедрока,
+  обсидиана, сундуков, печей, верстаков, спавнеров и порталов).
+- **Gunpowder** — дроп с криперов (1–2).
+
+**Утилиты**
+- **Grappling Hook** (2 железа + 2 нити + палка, прочность 220): ПКМ по блоку в пределах
+  32 блоков — рывок к точке (20 б/с + подброс), линия-трос на 0.35 с, КД 0.9 с, тратит прочность.
+- **Magnet** (4 железа + редстоун): пассивно притягивает дропы в радиусе 11 блоков.
+- **Repair Kit** (2 железа + 2 нити): ПКМ чинит первый повреждённый инструмент/оружие/броню
+  на +150 прочности (расходуется).
+- **Sleeping Bag** (3 красной шерсти): ПКМ ночью в Overworld — сон до утра
+  (`SLEPT UNTIL MORNING`), днём — отказ.
+- **Parachute** (3 нити + белая шерсть, стак 4): ПКМ — 8 с плавного спуска (скорость падения
+  ≤ 2.4 б/с, без урона от падения).
+- **Mana Potion** (Mana Crystal + пустая бутылка): +50 маны, возвращает бутылку.
+- **Firework** (порох + нить + редстоун → 3 шт.): ПКМ — разноцветный залп над игроком.
+
+**Еда**
+- **Golden Bread** (2 золота + хлеб): +12 сытости и регенерация 8 с.
+- **Fish Stew** (Cooked Fish + красный гриб + хлеб): +9 сытости.
+
+**Оружие**
+- **Scythe** (3 железа + 2 палки, прочн. 500): урон 7.5, замах 0.7 с, дальность +0.8.
+- **War Maul** (3 стальных слитка + 2 палки, прочн. 700): урон 10.5, замах 1.0 с, дальность +0.6.
+
+**Свитки заклинаний** (Mana Crystal + ингредиент, расходуются):
+- **Scroll of Speed** (+нити) — Скорость 45 с;
+- **Scroll of Strength** (+кость) — Сила 45 с;
+- **Scroll of Night Vision** (+светящийся гриб) — Ночное зрение 60 с;
+- **Scroll of Fire Resistance** (+редстоун) — Огнестойкость 45 с;
+- **Scroll of Regeneration** (+пещерный гриб) — Регенерация 15 с.
+
 ## Магия и посохи
 
 - **Мана**: 0–100, восстанавливается ~8 ед/с; тонкая синяя полоса `MANA` под сердцами
@@ -1391,8 +1429,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3)
 ```
 
 ## Чего пока нет
