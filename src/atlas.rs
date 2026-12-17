@@ -354,6 +354,246 @@ fn leaves(p: &mut Painter, hi: [u8; 3], mid: [u8; 3], lo: [u8; 3], salt: u32, ho
     }
 }
 
+
+#[inline]
+fn get(buf: &[u8], tile: u8, x: usize, y: usize) -> Rgba {
+    let px = (tile as usize % COLS) * TILE + x;
+    let py = (tile as usize / COLS) * TILE + y;
+    let i = (py * SIZE + px) * 4;
+    [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+}
+
+#[inline]
+fn adjust(buf: &mut [u8], tile: u8, x: usize, y: usize, d: f32) {
+    let c = get(buf, tile, x, y);
+    if c[3] == 0 {
+        return;
+    }
+    let f = |v: u8| (v as f32 + d).clamp(0.0, 255.0) as u8;
+    set(buf, tile, x, y, [f(c[0]), f(c[1]), f(c[2]), c[3]]);
+}
+
+/// Second-detail pass over the core terrain tiles: bevels on masonry, plank grain + nails,
+/// knots and cracks in wood, mineral specks/veins in stone, pebbles in dirt and ore-nugget
+/// highlights. Keeps every tile's average hue intact (existing colour checks still pass).
+fn polish_tiles(buf: &mut [u8]) {
+    // stone: cracks + mineral light/dark specks
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let h = frand(hash2(x as i32, y as i32, 4101));
+            if h > 0.90 {
+                adjust(buf, t::STONE, x, y, 16.0);
+            } else if h < 0.07 {
+                adjust(buf, t::STONE, x, y, -12.0);
+            }
+        }
+    }
+    for &(x, y) in &[(4usize, 3usize), (5, 4), (6, 4), (7, 5), (8, 6), (11, 10), (12, 11), (12, 12)] {
+        adjust(buf, t::STONE, x, y, -22.0);
+    }
+    // cobblestone: light from top-left, shadow on bottom-right of every stone cell
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let row = y / 4;
+            let xo = if row % 2 == 0 { x } else { (x + 2) % TILE };
+            if xo % 5 == 0 || y % 4 == 0 {
+                continue;
+            }
+            if y % 4 == 1 || xo % 5 == 1 {
+                adjust(buf, t::COBBLE, x, y, 15.0);
+            }
+            if y % 4 == 3 || xo % 5 == 4 {
+                adjust(buf, t::COBBLE, x, y, -13.0);
+            }
+        }
+    }
+    // dirt: small embedded pebbles with a shadow pixel underneath
+    for i in 0..7u32 {
+        let x = 1 + (hash2(i as i32, 3, 4110) % 14) as usize;
+        let y = 1 + (hash2(i as i32, 7, 4111) % 14) as usize;
+        adjust(buf, t::DIRT, x, y, 18.0);
+        adjust(buf, t::DIRT, (x + 1) % TILE, y, 10.0);
+        adjust(buf, t::DIRT, x, (y + 1) % TILE, -16.0);
+    }
+    // grass top: individual blades
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let m = hash2(x as i32, y as i32, 4120) % 100;
+            if m < 14 {
+                adjust(buf, t::GRASS_TOP, x, y, 14.0);
+            } else if m > 89 {
+                adjust(buf, t::GRASS_TOP, x, y, -12.0);
+            }
+        }
+    }
+    // sand: soft wind ripples
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let band = (x as f32 * 0.55 + (y as f32 * 0.9).sin() * 1.6).sin();
+            if band > 0.72 {
+                adjust(buf, t::SAND, x, y, 9.0);
+            } else if band < -0.72 {
+                adjust(buf, t::SAND, x, y, -9.0);
+            }
+        }
+    }
+    // gravel: pebble facets (bright top-left, dark bottom-right)
+    for y in 0..TILE {
+        for x in 0..TILE {
+            if x % 2 == 0 && y % 2 == 0 {
+                adjust(buf, t::GRAVEL, x, y, 14.0);
+            } else if x % 2 == 1 && y % 2 == 1 {
+                adjust(buf, t::GRAVEL, x, y, -14.0);
+            }
+        }
+    }
+    // planks: bevelled plank edges, grain streaks and nail heads
+    for y in 0..TILE {
+        for x in 0..TILE {
+            if y % 4 == 1 {
+                adjust(buf, t::PLANKS, x, y, 10.0);
+            } else if y % 4 == 3 {
+                adjust(buf, t::PLANKS, x, y, -9.0);
+            }
+            let g = hash2((x / 4) as i32, y as i32, 4130) % 100;
+            if y % 4 != 0 && g < 12 {
+                adjust(buf, t::PLANKS, x, y, -16.0);
+            } else if y % 4 != 0 && g > 90 {
+                adjust(buf, t::PLANKS, x, y, 12.0);
+            }
+        }
+    }
+    for &yy in &[2usize, 6, 10, 14] {
+        adjust(buf, t::PLANKS, 2, yy, -36.0);
+        adjust(buf, t::PLANKS, 13, yy, -36.0);
+        adjust(buf, t::PLANKS, 2, (yy + 1).min(15), 14.0);
+        adjust(buf, t::PLANKS, 13, (yy + 1).min(15), 14.0);
+    }
+    // log side: brighter bark ridges and two knots
+    for y in 0..TILE {
+        for x in 0..TILE {
+            if frand(hash2(x as i32, 0, 66)) > 0.86 {
+                adjust(buf, t::LOG_SIDE, x, y, 14.0);
+            }
+        }
+    }
+    for &(kx, ky) in &[(4usize, 5usize), (11, 11)] {
+        for dy in 0..2 {
+            for dx in 0..2 {
+                set(buf, t::LOG_SIDE, kx + dx, ky + dy, [58, 43, 27, 255]);
+            }
+        }
+        set(buf, t::LOG_SIDE, kx, ky, [86, 64, 40, 255]);
+    }
+    // log top: pith dot and radial cracks
+    set(buf, t::LOG_TOP, 7, 7, [112, 86, 54, 255]);
+    set(buf, t::LOG_TOP, 8, 8, [112, 86, 54, 255]);
+    for &(x, y) in &[(3usize, 7usize), (4, 8), (12, 6), (11, 9), (7, 3), (8, 12)] {
+        adjust(buf, t::LOG_TOP, x, y, -18.0);
+    }
+    // ore nuggets: bevelled bright top-left / dark bottom-right against the grey stone
+    for tile in [t::COAL_ORE, t::IRON_ORE, t::GOLD_ORE, t::DIAMOND_ORE] {
+        let mut edits: Vec<(usize, usize, f32)> = Vec::new();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let c = get(buf, tile, x, y);
+                let sat = c[0].abs_diff(c[1]) + c[1].abs_diff(c[2]);
+                let is_ore = sat > 14 || (tile == t::COAL_ORE && c[0] < 96);
+                if !is_ore {
+                    continue;
+                }
+                let is_stone = |n: [u8; 4]| -> bool {
+                    n[0].abs_diff(n[1]) + n[1].abs_diff(n[2]) < 10 && n[0] > 90 && n[0] < 190
+                };
+                let top_left = (y > 0 && is_stone(get(buf, tile, x, y - 1)))
+                    || (x > 0 && is_stone(get(buf, tile, x - 1, y)));
+                let bot_right = (y < TILE - 1 && is_stone(get(buf, tile, x, y + 1)))
+                    || (x < TILE - 1 && is_stone(get(buf, tile, x + 1, y)));
+                if top_left {
+                    edits.push((x, y, 24.0));
+                }
+                if bot_right {
+                    edits.push((x, y, -20.0));
+                }
+            }
+        }
+        for (x, y, d) in edits {
+            adjust(buf, tile, x, y, d);
+        }
+    }
+    // bricks: bevelled edges along the mortar
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let row = y / 4;
+            let xo = if row % 2 == 0 { x } else { (x + 4) % TILE };
+            if y % 4 == 0 || xo % 8 == 0 {
+                continue;
+            }
+            if y % 4 == 1 || xo % 8 == 1 {
+                adjust(buf, t::BRICKS, x, y, 14.0);
+            } else if y % 4 == 3 || xo % 8 == 7 {
+                adjust(buf, t::BRICKS, x, y, -13.0);
+            }
+        }
+    }
+    // stone bricks: bevelled edges + a couple of cracks
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let row = y / 8;
+            let xo = if row % 2 == 0 { x } else { (x + 4) % TILE };
+            if y % 8 == 0 || xo % 8 == 0 {
+                continue;
+            }
+            if y % 8 == 1 || xo % 8 == 1 {
+                adjust(buf, t::STONE_BRICKS, x, y, 16.0);
+            } else if y % 8 == 7 || xo % 8 == 7 {
+                adjust(buf, t::STONE_BRICKS, x, y, -14.0);
+            }
+        }
+    }
+    for &(x, y) in &[(3usize, 4usize), (4, 4), (5, 5), (10, 11), (11, 12)] {
+        adjust(buf, t::STONE_BRICKS, x, y, -20.0);
+    }
+    // snow: sparse cool drift lines (stays white)
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let band = (x as f32 * 0.7 + y as f32 * 0.35).sin();
+            if band > 0.86 {
+                set(buf, t::SNOW, x, y, [230, 236, 246, 255]);
+            }
+        }
+    }
+    // bedrock / netherrack / end stone / obsidian detail
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let h = hash2(x as i32, y as i32, 4150) % 100;
+            if h < 10 {
+                adjust(buf, t::BEDROCK, x, y, -18.0);
+            } else if h > 92 {
+                adjust(buf, t::BEDROCK, x, y, 16.0);
+            }
+            let h2 = hash2(x as i32, y as i32, 4160) % 100;
+            if h2 < 8 {
+                adjust(buf, t::NETHERRACK, x, y, -20.0);
+            } else if h2 > 95 {
+                set(buf, t::NETHERRACK, x, y, [154, 66, 54, 255]);
+            }
+            let h3 = hash2(x as i32, y as i32, 4170) % 100;
+            if h3 < 9 {
+                adjust(buf, t::END_STONE, x, y, -22.0);
+            } else if h3 > 93 {
+                adjust(buf, t::END_STONE, x, y, 14.0);
+            }
+        }
+    }
+    for i in 0..10u32 {
+        let x = (hash2(i as i32, 1, 4140) % 16) as usize;
+        let y = (hash2(i as i32, 2, 4141) % 16) as usize;
+        let c = get(buf, t::OBSIDIAN, x, y);
+        set(buf, t::OBSIDIAN, x, y, [c[0].saturating_add(34), c[1].saturating_add(24), c[2].saturating_add(44), 255]);
+    }
+}
+
 pub fn build_atlas() -> Vec<u8> {
     let mut buf = vec![0u8; SIZE * SIZE * 4];
 
@@ -2873,6 +3113,8 @@ pub fn build_atlas() -> Vec<u8> {
             p.put(x, y, c);
         }}
     }
+    // ---- second-detail polish pass over the core terrain tiles ----
+    polish_tiles(&mut buf);
     // ---- player skin (120..125), default Steve colours; repainted live by the character editor ----
     paint_player_tiles(&mut buf, &SkinColors::default());
 

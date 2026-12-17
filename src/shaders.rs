@@ -161,13 +161,30 @@ fn sun_shadow(world: vec3<f32>, bias_world: f32) -> f32 {
     return mix(1.0, lit, fade);
 }
 
+/// Luminance of one exact atlas texel (nearest sampler, explicit LOD so it is safe in
+/// non-uniform control flow). Used by the bump-relief pass.
+fn texel_luma(uv_center: vec2<f32>) -> f32 {
+    let tx = textureSampleLevel(atlas, atlas_sampler, uv_center, 0.0).rgb;
+    return dot(tx, vec3<f32>(0.299, 0.587, 0.114));
+}
+
 @fragment
 fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
+    // face normal from screen-space derivatives, computed before the alpha discard so the
+    // derivatives stay in uniform control flow. Shared by bump relief and glossy blocks.
+    let cross_n = cross(dpdx(i.world), dpdy(i.world));
     let c = textureSample(atlas, atlas_sampler, i.uv);
     if (c.a < 0.5) {
         discard;
     }
     let tile = tile_of(i.uv);
+    let view_dir = normalize(g.cam_pos.xyz - i.world);
+    var face_n = vec3<f32>(0.0, 1.0, 0.0);
+    let nlen = length(cross_n);
+    if (nlen > 1e-5) {
+        face_n = cross_n / nlen;
+        if (dot(face_n, view_dir) < 0.0) { face_n = -face_n; }
+    }
     let daylight = g.params.w;
     let t = g.params.x;
     let sky = select(clamp(i.sky, 0.0, 1.0), select(0.72, 1.0, g.dim.x > 2.5), g.dim.x > 0.5);
@@ -224,12 +241,8 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
     let gl = glossy_of(tile);
     let wet_top = g.dim.y > 0.05 && g.dim.x < 0.5;
     if (gl > 0.01 || wet_top) {
-        let cross_n = cross(dpdx(i.world), dpdy(i.world));
-        let nlen = length(cross_n);
+        let n = face_n;
         if (nlen > 1e-5) {
-            var n = cross_n / nlen;
-            let view_dir = normalize(g.cam_pos.xyz - i.world);
-            if (dot(n, view_dir) < 0.0) { n = -n; }
             let hv = normalize(normalize(g.sun_dir.xyz) + view_dir);
             let ndh = max(dot(n, hv), 0.0);
             if (gl > 0.01) {
@@ -250,6 +263,58 @@ fn fs_opaque(i: VOut) -> @location(0) vec4<f32> {
                     + vec3<f32>(0.02, 0.025, 0.035) * wet * 0.5;
             }
         }
+    }
+
+    // texture-derived bump relief: neighbour luminance inside the SAME atlas tile gives a tiny
+    // height field that perturbs the face normal, so cracks, mortar and ore flecks catch the
+    // light. High preset only; glass, crystals and portals stay perfectly flat.
+    if (g.screen.w > 0.5 && gl < 0.01 && em < 0.01
+        && abs(tile - 17.0) > 0.5 && abs(tile - 252.0) > 0.5) {
+        let origin = floor(i.uv * 16.0) * 16.0;
+        let luv = i.uv * 256.0 - origin;
+        let ctr = clamp(vec2<f32>(floor(luv.x) + 0.5, floor(luv.y) + 0.5), vec2<f32>(0.5), vec2<f32>(15.5));
+        let offs = array<vec2<f32>, 5>(
+            vec2<f32>(-1.0, 0.0), vec2<f32>(1.0, 0.0),
+            vec2<f32>(0.0, -1.0), vec2<f32>(0.0, 1.0),
+            vec2<f32>(0.0, 0.0));
+        var hh: array<f32, 5>;
+        for (var k = 0; k < 5; k = k + 1) {
+            let q = clamp(ctr + offs[k], vec2<f32>(0.5), vec2<f32>(15.5));
+            hh[k] = texel_luma((origin + q) * 0.00390625);
+        }
+        let dhdu = hh[1] - hh[0];
+        let dhdv = hh[3] - hh[2];
+        // texture U/V -> world tangent basis (matches the mesh UV layout per face)
+        var bt = vec3<f32>(1.0, 0.0, 0.0);
+        var bb = vec3<f32>(0.0, 0.0, 1.0);
+        if (abs(face_n.y) > 0.5) {
+            if (face_n.y > 0.0) {
+                bt = vec3<f32>(1.0, 0.0, 0.0);
+                bb = vec3<f32>(0.0, 0.0, 1.0);
+            } else {
+                bt = vec3<f32>(0.0, 0.0, 1.0);
+                bb = vec3<f32>(1.0, 0.0, 0.0);
+            }
+        } else if (abs(face_n.x) > 0.5) {
+            bt = vec3<f32>(0.0, 0.0, select(-1.0, 1.0, face_n.x > 0.0));
+            bb = vec3<f32>(0.0, -1.0, 0.0);
+        } else {
+            bt = vec3<f32>(select(1.0, -1.0, face_n.z > 0.0), 0.0, 0.0);
+            bb = vec3<f32>(0.0, -1.0, 0.0);
+        }
+        let slope = bt * dhdu + bb * dhdv;
+        let bn = normalize(face_n - slope * 3.5);
+        let ldir = normalize(mix(normalize(g.sun_dir.xyz), vec3<f32>(0.35, 0.85, 0.40), 0.55));
+        let bump = clamp(dot(bn - face_n, ldir), -0.6, 0.6);
+        let crev = clamp((hh[4] - (hh[0] + hh[1] + hh[2] + hh[3]) * 0.25) * 2.5, -0.10, 0.10);
+        col *= 1.0 + bump * 0.50 * (0.35 + 0.65 * sh) * (0.35 + 0.65 * daylight) + crev * 0.5;
+    }
+
+    // subtle per-block tint so neighbouring copies of the same tile don't look stamped
+    if (gl < 0.01 && em < 0.01 && abs(tile - 17.0) > 0.5 && abs(tile - 252.0) > 0.5) {
+        let bc = floor(i.world - face_n * 0.05);
+        let bh = hash21(bc.xz + vec2<f32>(bc.y * 1.37, bc.y * 2.11));
+        col *= 0.955 + bh * 0.09;
     }
 
     let d = distance(i.world, g.cam_pos.xyz);

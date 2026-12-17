@@ -1174,6 +1174,20 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   - процедурные текстуры блоков используют кластерный шум 2×2 (крупные пятна +
     лёгкое зерно) вместо попиксельного «телевизионного» шума — трава, камень, песок,
     земля выглядят спокойнее и ближе к рисованным.
+  - **рельефная подсветка текстур (bump relief)**: шейдер читает яркость соседних
+    текселей внутри того же тайла атласа (без подсоса границ) и по крошечному полю
+    высот подстраивает нормаль грани — трещины, швы кладки, рудные вкрапления и
+    древесные волокна ловят свет и выглядят объёмными; скалы/порталы/кристаллы
+    остаются плоскими, эффект включается на HIGH и выше (`g.screen.w`);
+  - **лёгкая вариация оттенка по блокам**: каждая копия тайла получает свой
+    крошечный сдвиг яркости (±4.5%) по хешу координат блока — одинаковые блоки
+    рядом больше не выглядят штампом;
+  - **детализация ключевых тайлов** вторым проходом после основной отрисовки:
+    фаски и швы у булыжника/кирпича/каменного кирпича, доски с волокнами и
+    гвоздями, сучки и трещины брёвен, блики на рудных самородках, камешки в земле,
+    отдельные травинки, рябь на песке, грани гравия, дрейфы на снегу, прожилки
+    бедрока/незерака/энд-камня и фиолетовые блики обсидиана (средний цвет тайлов
+    сохранён — проверки цвета проходят).
 - **Игрок**: физика AABB по осям, шаг по блокам, прыжок, бег, приседание (Shift
   не даёт сойти с края блока), полёт, плавание, урон от падения, здоровье 20 HP
   с регенерацией, респавн.
@@ -1462,8 +1476,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics)
 ```
 
 ## Чего пока нет
