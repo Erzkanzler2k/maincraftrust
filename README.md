@@ -1019,6 +1019,35 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Новые биомы, структуры и события
+
+- **Биомы (теперь 25)**:
+  - **Volcanic Wastes** — тёплые вулканические пустоши: каменистая поверхность из камня/
+    гравия с пятнами обсидиана, редкие мёртвые кусты, без деревьев; осадков нет.
+  - **Golden Steppe** — золотистая степь умеренного пояса: трава и саванна-трава, много
+    сухой травы, высокой травы и жёлтых цветов, редкие деревья (луг/рощи/пустоши тоже
+    подходят для лагерей).
+- **Структуры**:
+  - **Obsidian Forge** (Volcanic Wastes): 9×9 кузница из каменного кирпича с обсидиановыми
+    колоннами, лавовой купелью 3×3 в центре под открытым окуляром крыши, наковальней,
+    печью и сундуком. Лут сундука: обсидиан, уголь, **Igniter**, железо, золото, иногда
+    фейерверки/алмаз.
+  - **Nomad Camp** (Golden Steppe и открытые травяные биомы): 9×9 лагерь с двумя
+    шерстяными шатрами (белый и оранжевый) на столбах, центральным сундуком и факелами
+    по углам. Лут: хлеб, пшеница, семена, морковь, картофель, золото, иногда рубин/алмаз.
+  Лут сундуков определяется по координатам (`forge_contains`/`camp_contains`) и
+  синхронизируется в LAN.
+- **Редкие события**:
+  - **Ashfall** (Volcanic Wastes): раз в ~4–7 мин на 34 с небо/туман темнеют тёплым
+    серым, вокруг игрока падают серые хлопья пепла и взлетают оранжевые искры; тост
+    `ASHFALL BEGINS!`.
+  - **Wild Bloom** (весна/лето, Golden Steppe / Flower Meadow / Plains / Birch Grove /
+    Moor): на 26 с вокруг игрока кружатся розовые/жёлтые/белые лепестки, а на ближайшей
+    траве распускаются случайные цветы (поппи, одуванчики, васильки, ромашки); тост
+    `WILD BLOOM!`.
+- **Атмосферные частицы** для обоих биомов: тлеющие искры в Volcanic Wastes, золотистая
+  пыльца в Golden Steppe.
+
 ## Новые боссы и подземелья
 
 - **Ancient Crypt** (равнины, леса, тёмный лес, болото, пустоши/мур, берёзовые рощи):
@@ -1602,8 +1631,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2)
 ```
 
 ## Чего пока нет

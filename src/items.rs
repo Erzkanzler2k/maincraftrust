@@ -2438,6 +2438,74 @@ pub fn arena_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
     chest
 }
 
+/// Obsidian Forge chest: volcanic smithing supplies and fire tools.
+pub fn forge_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, count: u8) {
+        let stack = ItemStack::new(id, count.max(1));
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0xF049E)) as u64) | 1);
+    let mut chest = ChestState::default();
+    let obs = 3 + rng.int(4) as u8;
+    put(&mut rng, &mut chest, OBSIDIAN as u16, obs);
+    let coal = 5 + rng.int(5) as u8;
+    put(&mut rng, &mut chest, ITEM_COAL, coal);
+    put(&mut rng, &mut chest, ITEM_IGNITER, 1);
+    let iron = 2 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_IRON_INGOT, iron);
+    let gold = 1 + rng.int(2) as u8;
+    put(&mut rng, &mut chest, ITEM_GOLD_INGOT, gold);
+    if rng.int(2) == 0 {
+        let n = 1 + rng.int(2) as u8;
+        put(&mut rng, &mut chest, ITEM_FIREWORK, n);
+    }
+    if rng.int(4) == 0 { put(&mut rng, &mut chest, ITEM_DIAMOND, 1); }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count); }
+    chest
+}
+
+/// Nomad Camp chest: travel rations, seeds and trade goods.
+pub fn nomad_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, count: u8) {
+        let stack = ItemStack::new(id, count.max(1));
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0xCA3F)) as u64) | 1);
+    let mut chest = ChestState::default();
+    let bread = 2 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_BREAD, bread);
+    let wheat = 2 + rng.int(4) as u8;
+    put(&mut rng, &mut chest, ITEM_WHEAT, wheat);
+    let seeds = 3 + rng.int(4) as u8;
+    put(&mut rng, &mut chest, ITEM_SEEDS, seeds);
+    let carrot = 1 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_CARROT, carrot);
+    let potato = 1 + rng.int(3) as u8;
+    put(&mut rng, &mut chest, ITEM_POTATO, potato);
+    let gold = 1 + rng.int(2) as u8;
+    put(&mut rng, &mut chest, ITEM_GOLD_INGOT, gold);
+    if rng.int(3) == 0 { put(&mut rng, &mut chest, ITEM_RUBY, 1); }
+    if rng.int(5) == 0 { put(&mut rng, &mut chest, ITEM_DIAMOND, 1); }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count); }
+    chest
+}
+
 /// Loot for any generated chest that has no stored state yet: underground chests (dungeons,
 /// mineshafts) use the deeper table, surface ones (villages) the village table.
 pub fn generated_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
@@ -2474,6 +2542,20 @@ mod tests {
         assert!(recipes().iter().any(|r| r.result.id == ITEM_FERTILIZER));
         assert!(recipes().iter().any(|r| r.result.id == ITEM_FARMERS_PIE));
         assert_eq!(item_props(ITEM_GARDEN_SALAD).food, Some((9.0, false)));
+    }
+
+    #[test]
+    fn forge_and_nomad_chest_loot_tables() {
+        let f = forge_chest_loot(11, 20, 80, 30);
+        let slots: Vec<_> = f.slots.iter().flatten().collect();
+        assert!(slots.iter().any(|s| s.id == OBSIDIAN as u16));
+        assert!(slots.iter().any(|s| s.id == ITEM_IGNITER));
+        assert!(slots.iter().any(|s| s.id == ITEM_COAL));
+        let n = nomad_chest_loot(11, 20, 80, 30);
+        let slots: Vec<_> = n.slots.iter().flatten().collect();
+        assert!(slots.iter().any(|s| s.id == ITEM_BREAD));
+        assert!(slots.iter().any(|s| s.id == ITEM_SEEDS));
+        assert!(slots.iter().any(|s| s.id == ITEM_CARROT));
     }
 
     #[test]

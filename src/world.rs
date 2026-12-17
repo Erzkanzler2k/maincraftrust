@@ -107,6 +107,8 @@ pub const OASIS_CELL: i32 = 224;
 pub const PIER_CELL: i32 = 192;
 pub const CRYPT_CELL: i32 = 288;
 pub const ARENA_CELL: i32 = 320;
+pub const FORGE_CELL: i32 = 256;
+pub const CAMP_CELL: i32 = 224;
 
 /// Village houses: (offset x, offset z, width, depth, door side: 0 = -X wall, 1 = +X wall, 3 = +Z wall)
 pub const VILLAGE_HOUSES: [(i32, i32, i32, i32, u8); 5] = [
@@ -149,6 +151,8 @@ pub enum Biome {
     CrystalFields,
     Moor,
     BirchGrove,
+    VolcanicWastes,
+    GoldenSteppe,
 }
 
 impl Biome {
@@ -177,6 +181,8 @@ impl Biome {
             Biome::CrystalFields => "Crystal Fields",
             Biome::Moor => "Moor",
             Biome::BirchGrove => "Birch Grove",
+            Biome::VolcanicWastes => "Volcanic Wastes",
+            Biome::GoldenSteppe => "Golden Steppe",
         }
     }
 }
@@ -710,9 +716,15 @@ impl World {
         let birch_n = perlin2(wfx * 0.006, wfz * 0.006, s.wrapping_add(3222));
         let moor_n = perlin2(wfx * 0.0048, wfz * 0.0048, s.wrapping_add(3111))
             + perlin2(wfx * 0.017, wfz * 0.017, s.wrapping_add(3112)) * 0.25;
+        let volcano_n = perlin2(wfx * 0.0042, wfz * 0.0042, s.wrapping_add(3300))
+            + perlin2(wfx * 0.016, wfz * 0.016, s.wrapping_add(3301)) * 0.22;
+        let steppe_n = perlin2(wfx * 0.0052, wfz * 0.0052, s.wrapping_add(3350))
+            + perlin2(wfx * 0.019, wfz * 0.019, s.wrapping_add(3351)) * 0.2;
 
         let mut biome = if cont < -0.27 {
             if temp_b < -0.30 { Biome::FrozenOcean } else { Biome::Ocean }
+        } else if volcano_n > 0.26 && temp_b > 0.13 && temp_b < 0.34 && humid_b > -0.08 && humid_b < 0.12 {
+            Biome::VolcanicWastes
         } else if temp_b > 0.2 {
             if humid_b < -0.12 {
                 Biome::Badlands
@@ -738,6 +750,8 @@ impl World {
             Biome::MushroomFields
         } else if weird > 0.04 && temp_b > 0.0 && temp_b < 0.18 && humid_b > 0.03 && humid_b < 0.16 {
             Biome::FlowerMeadow
+        } else if steppe_n > 0.16 && temp_b > -0.02 && temp_b < 0.15 && humid_b > 0.0 && humid_b < 0.18 {
+            Biome::GoldenSteppe
         } else if temp_b > 0.04 && humid_b > 0.22 {
             if weird > 0.10 { Biome::BambooJungle } else { Biome::Jungle }
         } else if humid_b > 0.20 && (-0.08..=0.20).contains(&temp_b) && weird < -0.03 {
@@ -795,6 +809,10 @@ impl World {
             hf = raw + 2.0 + perlin2(fx * 0.015, fz * 0.015, s.wrapping_add(3130)) * 2.2;
         } else if biome == Biome::CrystalFields {
             hf = raw + 0.4;
+        } else if biome == Biome::VolcanicWastes {
+            hf = raw + 2.2 + perlin2(fx * 0.02, fz * 0.02, s.wrapping_add(3360)) * 2.0;
+        } else if biome == Biome::GoldenSteppe {
+            hf = raw + 1.0 + perlin2(fx * 0.014, fz * 0.014, s.wrapping_add(3370)) * 1.2;
         }
         if plateau > 0.0 && raw > SEA_LEVEL as f32 + 4.0 && raw < 88.0 {
             let t = ((raw - 60.0) / 3.0).max(0.0);
@@ -1047,6 +1065,13 @@ impl World {
                     }
                     Biome::Moor => (GRASS, DIRT),
                     Biome::BirchGrove => (GRASS, DIRT),
+                    Biome::VolcanicWastes => {
+                        let h = hash3(wx, 0, wz, s.wrapping_add(3380)) % 6;
+                        (if h == 0 { OBSIDIAN } else if h <= 2 { GRAVEL } else { STONE }, STONE)
+                    }
+                    Biome::GoldenSteppe => {
+                        (if hash3(wx, 0, wz, s.wrapping_add(3390)) % 4 == 0 { SAVANNA_GRASS } else { GRASS }, DIRT)
+                    }
                     Biome::Mountains => {
                         if col.height > 98 {
                             (SNOW, SNOW)
@@ -1391,6 +1416,18 @@ impl World {
                         else if r < 0.48 { blocks[above] = WHITE_FLOWER; }
                         else if r < 0.50 { blocks[above] = POPPY; }
                     }
+                    Biome::VolcanicWastes if top == STONE || top == GRAVEL || top == OBSIDIAN => {
+                        if r < 0.018 { blocks[above] = DEAD_BUSH; }
+                    }
+                    Biome::GoldenSteppe if top == GRASS || top == SAVANNA_GRASS => {
+                        if r < 0.30 { blocks[above] = DRY_GRASS; }
+                        else if r < 0.42 { blocks[above] = TALL_GRASS; }
+                        else if r < 0.55 {
+                            blocks[above] = match (hv >> 8) % 4 {
+                                0 => DANDELION, 1 => DANDELION, 2 => WHITE_FLOWER, _ => POPPY,
+                            };
+                        }
+                    }
                     Biome::BirchGrove if top == GRASS => {
                         if r < 0.14 { blocks[above] = TALL_GRASS; }
                         else if r < 0.20 { blocks[above] = FERN; }
@@ -1507,6 +1544,8 @@ impl World {
                     Biome::AutumnForest => 0.75 * smoothstep(-0.35, 0.15, den),
                     Biome::BirchGrove => 0.58 * smoothstep(-0.4, 0.15, den),
                     Biome::Moor => 0.05 * smoothstep(-0.2, 0.3, den),
+                    Biome::GoldenSteppe => 0.10 * smoothstep(-0.2, 0.3, den),
+                    Biome::VolcanicWastes => 0.0,
                     Biome::Glacier => 0.0,
                     Biome::CrystalFields => 0.0,
                     _ => 0.0,
@@ -2911,6 +2950,26 @@ impl World {
                 }
             }
         }
+        // obsidian forges in volcanic wastes (9x9: padding 7)
+        let (gx0, gx1) = ((x0 - 7).div_euclid(FORGE_CELL), (x1 + 7).div_euclid(FORGE_CELL));
+        let (gz0, gz1) = ((z0 - 7).div_euclid(FORGE_CELL), (z1 + 7).div_euclid(FORGE_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.forge_site(gx, gz) {
+                    self.build_forge(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
+        // nomad camps on the golden steppe (9x9: padding 7)
+        let (gx0, gx1) = ((x0 - 7).div_euclid(CAMP_CELL), (x1 + 7).div_euclid(CAMP_CELL));
+        let (gz0, gz1) = ((z0 - 7).div_euclid(CAMP_CELL), (z1 + 7).div_euclid(CAMP_CELL));
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if let Some((wx, wz, gy)) = self.camp_site(gx, gz) {
+                    self.build_camp(blocks, cx, cz, wx, wz, gy);
+                }
+            }
+        }
         // ancient crypts (13x13: padding 8)
         let (gx0, gx1) = ((x0 - 8).div_euclid(CRYPT_CELL), (x1 + 8).div_euclid(CRYPT_CELL));
         let (gz0, gz1) = ((z0 - 8).div_euclid(CRYPT_CELL), (z1 + 8).div_euclid(CRYPT_CELL));
@@ -3898,6 +3957,175 @@ impl World {
             for dx in -1..=1 {
                 if let Some((sx, sz, _)) = self.arena_site(gx + dx, gz + dz) {
                     if (wx - sx).abs() <= 9 && (wz - sz).abs() <= 9 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Obsidian Forge site: flat volcanic cell one in three.
+    pub fn forge_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(23000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * FORGE_CELL + 32 + ((hv % 180) as i32);
+        let wz = gz * FORGE_CELL + 32 + (((hv >> 8) % 180) as i32);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if c.biome != Biome::VolcanicWastes { return None; }
+            if c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 16 || c.ravine > 0.2 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 5 { return None; }
+        if self.near_village(wx, wz, 12) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_forge(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        let s = self.seed.wrapping_add(23010);
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, STONE, true);
+            }
+            let edge = dx.abs() == 4 || dz.abs() == 4;
+            let basin = dx.abs() <= 1 && dz.abs() <= 1;
+            let floor = if basin {
+                LAVA
+            } else if dx.abs() <= 2 && dz.abs() <= 2 {
+                OBSIDIAN
+            } else if edge {
+                if (dx + dz).rem_euclid(3) == 0 { OBSIDIAN } else { STONE_BRICKS }
+            } else if hash3(gx, y0, gz, s) % 4 == 0 {
+                COBBLE
+            } else {
+                STONE_BRICKS
+            };
+            self.stamp(blocks, cx, cz, gx, y0, gz, floor, true);
+            for y in 1..=6 {
+                self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true);
+            }
+        }}
+        // 4 obsidian pillars with stone caps
+        for &(px, pz) in &[(-4i32, -4i32), (4, -4), (-4, 4), (4, 4)] {
+            for y in 1..=4 {
+                self.stamp(blocks, cx, cz, wx + px, y0 + y, wz + pz, OBSIDIAN, true);
+            }
+            self.stamp(blocks, cx, cz, wx + px, y0 + 5, wz + pz, STONE_BRICKS, true);
+            self.stamp(blocks, cx, cz, wx + px, y0 + 6, wz + pz, GOLD_BLOCK, true);
+        }
+        // roof ring with open oculus over the lava basin
+        for dz in -3..=3i32 { for dx in -3..=3i32 {
+            if dx.abs() <= 1 && dz.abs() <= 1 { continue; }
+            if dx.abs() == 3 || dz.abs() == 3 {
+                self.stamp(blocks, cx, cz, wx + dx, y0 + 4, wz + dz, if (dx + dz) % 2 == 0 { STONE_BRICKS } else { OBSIDIAN }, true);
+            }
+        }}
+        // anvil, furnace and chest
+        self.stamp(blocks, cx, cz, wx - 3, y0 + 1, wz, ANVIL, true);
+        self.stamp(blocks, cx, cz, wx + 3, y0 + 1, wz, FURNACE, true);
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz - 3, CHEST, true);
+        for &(tx, tz) in &[(-3i32, 3i32), (3, 3)] {
+            self.stamp(blocks, cx, cz, wx + tx, y0 + 1, wz + tz, TORCH, true);
+        }
+    }
+
+    /// Nomad camp site: flat golden steppe cell one in three.
+    pub fn camp_site(&self, gx: i32, gz: i32) -> Option<(i32, i32, i32)> {
+        let hv = hash2(gx, gz, self.seed.wrapping_add(24000));
+        if (hv >> 24) % 3 != 0 { return None; }
+        let wx = gx * CAMP_CELL + 32 + ((hv % 160) as i32);
+        let wz = gz * CAMP_CELL + 32 + (((hv >> 8) % 160) as i32);
+        let center = self.column_info(wx, wz);
+        if !matches!(center.biome, Biome::GoldenSteppe | Biome::Plains | Biome::FlowerMeadow | Biome::Moor | Biome::BirchGrove) {
+            return None;
+        }
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -5..=5i32 { for dx in -5..=5i32 {
+            let c = self.column_info(wx + dx, wz + dz);
+            if matches!(c.biome, Biome::Ocean | Biome::FrozenOcean | Biome::Beach | Biome::Swamp) {
+                return None;
+            }
+            if c.height <= SEA_LEVEL + 1 || c.height > WORLD_HEIGHT as i32 - 16 || c.ravine > 0.2 { return None; }
+            lo = lo.min(c.height);
+            hi = hi.max(c.height);
+        }}
+        if hi - lo > 7 { return None; }
+        if self.near_village(wx, wz, 12) { return None; }
+        Some((wx, wz, hi))
+    }
+
+    fn build_camp(&self, blocks: &mut [u8], cx: i32, cz: i32, wx: i32, wz: i32, y0: i32) {
+        for dz in -4..=4i32 { for dx in -4..=4i32 {
+            let (gx, gz) = (wx + dx, wz + dz);
+            let g = self.column_info(gx, gz).height;
+            for y in (g + 1)..=y0 {
+                self.stamp(blocks, cx, cz, gx, y, gz, DIRT, true);
+            }
+            for y in 1..=4 {
+                self.stamp(blocks, cx, cz, gx, y0 + y, gz, AIR, true);
+            }
+        }}
+        // two wool tents: white on the west, orange on the east
+        for (ux, wool) in [(-2i32, WOOL_WHITE), (2i32, WOOL_ORANGE)] {
+            for dz in -2..=2i32 { for dx in -1..=1i32 {
+                let gx = wx + ux + dx;
+                let gz = wz + dz;
+                let wall = dz.abs() == 2 || dx.abs() == 1;
+                if wall && dz != 0 {
+                    for y in 1..=2 {
+                        self.stamp(blocks, cx, cz, gx, y0 + y, gz, if y == 1 { OAK_FENCE } else { wool }, true);
+                    }
+                }
+            }}
+            // sloped wool roof (3 rows high ridge)
+            for dz in -2..=2i32 {
+                self.stamp(blocks, cx, cz, wx + ux, y0 + 3, wz + dz, wool, true);
+                if dz.abs() <= 1 {
+                    self.stamp(blocks, cx, cz, wx + ux - 1, y0 + 3, wz + dz, wool, true);
+                    self.stamp(blocks, cx, cz, wx + ux + 1, y0 + 3, wz + dz, wool, true);
+                }
+            }
+            self.stamp(blocks, cx, cz, wx + ux, y0 + 4, wz, WOOL_YELLOW, true);
+            // tent pole
+            self.stamp(blocks, cx, cz, wx + ux, y0 + 1, wz, OAK_FENCE, true);
+            self.stamp(blocks, cx, cz, wx + ux, y0 + 2, wz, OAK_FENCE, true);
+        }
+        // central camp chest and torches
+        self.stamp(blocks, cx, cz, wx, y0 + 1, wz, CHEST, true);
+        for &(tx, tz) in &[(-3i32, -3i32), (3, -3), (-3, 3), (3, 3)] {
+            self.stamp(blocks, cx, cz, wx + tx, y0 + 1, wz + tz, TORCH, true);
+        }
+    }
+
+    /// True when (wx, wz) lies inside an Obsidian Forge footprint.
+    pub fn forge_contains(&self, wx: i32, wz: i32) -> bool {
+        let gx = wx.div_euclid(FORGE_CELL);
+        let gz = wz.div_euclid(FORGE_CELL);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some((sx, sz, _)) = self.forge_site(gx + dx, gz + dz) {
+                    if (wx - sx).abs() <= 6 && (wz - sz).abs() <= 6 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// True when (wx, wz) lies inside a Nomad Camp footprint.
+    pub fn camp_contains(&self, wx: i32, wz: i32) -> bool {
+        let gx = wx.div_euclid(CAMP_CELL);
+        let gz = wz.div_euclid(CAMP_CELL);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some((sx, sz, _)) = self.camp_site(gx + dx, gz + dz) {
+                    if (wx - sx).abs() <= 5 && (wz - sz).abs() <= 5 {
                         return true;
                     }
                 }
@@ -8285,6 +8513,7 @@ impl World {
         match self.column_info(x, z).biome {
             Biome::Desert | Biome::Badlands | Biome::Savanna => Precip::None,
             Biome::Snowy | Biome::Taiga | Biome::FrozenOcean | Biome::Glacier => Precip::Snow,
+            Biome::VolcanicWastes => Precip::None,
             _ => {
                 if winter {
                     Precip::Snow
@@ -10225,6 +10454,115 @@ mod tests {
         assert_eq!(loaded.inv.accessories[1].map(|s| s.id), Some(crate::items::ITEM_RING_FORTUNE));
         assert_eq!(loaded.inv.accessories[2].map(|s| s.id), Some(crate::items::ITEM_AMULET_WARD));
         assert_eq!(loaded.inv.accessories[3].map(|s| s.id), Some(crate::items::ITEM_BELT_FEATHER));
+    }
+
+    #[test]
+    fn volcanic_wastes_and_golden_steppe_generate_with_features() {
+        let mut samples: HashMap<&'static str, (u32, i32, i32)> = HashMap::new();
+        'seeds: for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024] {
+            let w = World::new(seed);
+            for z in (-2600..=2600).step_by(80) {
+                for x in (-2600..=2600).step_by(80) {
+                    let b = w.column_info(x, z).biome;
+                    if matches!(b, Biome::VolcanicWastes | Biome::GoldenSteppe) {
+                        samples.entry(b.name()).or_insert((seed, x, z));
+                    }
+                }
+                if samples.len() == 2 {
+                    break 'seeds;
+                }
+            }
+        }
+        assert!(samples.contains_key("Volcanic Wastes"), "no volcanic wastes found");
+        assert!(samples.contains_key("Golden Steppe"), "no golden steppe found");
+        let count_features = |name: &str| -> HashMap<u8, usize> {
+            let (seed, sx, sz) = samples[name];
+            let mut w = World::new(seed);
+            let (cx0, cz0) = (sx >> 4, sz >> 4);
+            for dz in -3..=3 {
+                for dx in -3..=3 {
+                    w.ensure_chunk(cx0 + dx, cz0 + dz);
+                }
+            }
+            let mut counts: HashMap<u8, usize> = HashMap::new();
+            for ch in w.chunks.values() {
+                for &b in ch.blocks.iter() {
+                    *counts.entry(b).or_default() += 1;
+                }
+            }
+            counts
+        };
+        let v = count_features("Volcanic Wastes");
+        assert!(v.get(&STONE).copied().unwrap_or(0) > 2000, "volcanic wastes should be rocky: {:?}", v.get(&STONE));
+        assert!(v.get(&OBSIDIAN).copied().unwrap_or(0) + v.get(&GRAVEL).copied().unwrap_or(0) > 50);
+        assert!(v.get(&DEAD_BUSH).copied().unwrap_or(0) > 2, "volcanic dead bushes expected");
+        let g = count_features("Golden Steppe");
+        assert!(g.get(&DRY_GRASS).copied().unwrap_or(0) > 50, "golden steppe needs dry grass, got {:?}", g.get(&DRY_GRASS));
+        assert!(g.get(&DANDELION).copied().unwrap_or(0) > 10, "golden steppe needs dandelions");
+        assert!(g.get(&SAVANNA_GRASS).copied().unwrap_or(0) > 20 || g.get(&GRASS).copied().unwrap_or(0) > 200);
+    }
+
+    #[test]
+    fn obsidian_forge_and_nomad_camp_generate_with_chests() {
+        let find = |f: &dyn Fn(&World, i32, i32) -> Option<(i32, i32, i32)>| -> Option<(u32, (i32, i32, i32))> {
+            for seed in [1u32, 42, 777, 31337, 20261214, 99, 123, 2024, 5, 13] {
+                let w = World::new(seed);
+                for gz in -3..=3 {
+                    for gx in -3..=3 {
+                        if let Some(site) = f(&w, gx, gz) {
+                            return Some((seed, site));
+                        }
+                    }
+                }
+            }
+            None
+        };
+        let (seed, (wx, wz, y0)) = find(&|w, gx, gz| w.forge_site(gx, gz)).expect("no forge site");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((wx >> 4) + dx, (wz >> 4) + dz);
+            }
+        }
+        let (mut obs, mut lava, mut chests, mut anvils) = (0, 0, 0, 0);
+        for z in (wz - 4)..=(wz + 4) {
+            for x in (wx - 4)..=(wx + 4) {
+                for y in (y0 - 1)..=(y0 + 6) {
+                    match w.get_block(x, y, z) {
+                        OBSIDIAN => obs += 1,
+                        LAVA => lava += 1,
+                        CHEST => chests += 1,
+                        ANVIL => anvils += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(obs >= 10 && lava >= 4 && chests == 1 && anvils == 1, "forge: obs {obs} lava {lava} chests {chests} anvils {anvils}");
+        assert!(w.forge_contains(wx, wz));
+
+        let (seed, (cx, cz, c0)) = find(&|w, gx, gz| w.camp_site(gx, gz)).expect("no camp site");
+        let mut w = World::new(seed);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                w.ensure_chunk((cx >> 4) + dx, (cz >> 4) + dz);
+            }
+        }
+        let (mut wool, mut fence, mut chests) = (0, 0, 0);
+        for z in (cz - 4)..=(cz + 4) {
+            for x in (cx - 4)..=(cx + 4) {
+                for y in (c0 + 1)..=(c0 + 4) {
+                    match w.get_block(x, y, z) {
+                        WOOL_WHITE | WOOL_ORANGE | WOOL_YELLOW => wool += 1,
+                        OAK_FENCE => fence += 1,
+                        CHEST => chests += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(wool > 20 && fence >= 4 && chests == 1, "camp: wool {wool} fence {fence} chests {chests}");
+        assert!(w.camp_contains(cx, cz));
     }
 
     #[test]

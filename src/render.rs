@@ -427,6 +427,12 @@ pub struct Renderer {
     /// random world event state: sandstorm, washed-ashore chest, village festival
     sandstorm_left: f32,
     sandstorm_cd: f32,
+    /// volcanic ashfall and wild-bloom events
+    ashfall_left: f32,
+    ashfall_cd: f32,
+    bloom_left: f32,
+    bloom_cd: f32,
+    bloom_tick: f32,
     beach_chest_cd: f32,
     festival_cd: f32,
     festival_left: f32,
@@ -1288,6 +1294,11 @@ impl Renderer {
             low_fps_streak: 0,
             sandstorm_left: 0.0,
             sandstorm_cd: 80.0,
+            ashfall_left: 0.0,
+            ashfall_cd: 120.0,
+            bloom_left: 0.0,
+            bloom_cd: 140.0,
+            bloom_tick: 0.0,
             beach_chest_cd: 120.0,
             festival_cd: 160.0,
             festival_left: 0.0,
@@ -1778,6 +1789,11 @@ impl Renderer {
         self.sandstorm_left = 0.0;
         self.last_season = self.world.season_index();
         self.sandstorm_cd = 80.0;
+        self.ashfall_left = 0.0;
+        self.ashfall_cd = 120.0;
+        self.bloom_left = 0.0;
+        self.bloom_cd = 140.0;
+        self.bloom_tick = 0.0;
         self.beach_chest_cd = 120.0;
         self.festival_cd = 160.0;
         self.festival_left = 0.0;
@@ -2777,6 +2793,12 @@ impl Renderer {
         }
         if self.world.arena_contains(pos.0, pos.2) {
             return items::arena_chest_loot(seed, pos.0, pos.1, pos.2);
+        }
+        if self.world.forge_contains(pos.0, pos.2) {
+            return items::forge_chest_loot(seed, pos.0, pos.1, pos.2);
+        }
+        if self.world.camp_contains(pos.0, pos.2) {
+            return items::nomad_chest_loot(seed, pos.0, pos.1, pos.2);
         }
         let biome = self.world.column_info(pos.0, pos.2).biome;
         match biome {
@@ -5626,6 +5648,153 @@ impl Renderer {
             }
         }
 
+        // ---- volcanic ashfall (Volcanic Wastes) ----
+        if self.ashfall_left > 0.0 {
+            self.ashfall_left = (self.ashfall_left - dt).max(0.0);
+            let p = self.player.pos;
+            let n = if self.audio.settings().graphics_particles() >= 50 { 3 } else { 1 };
+            for _ in 0..n {
+                let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                let dist = 2.0 + self.mob_rng.f32() * 14.0;
+                let x = p.x + ang.cos() * dist;
+                let z = p.z + ang.sin() * dist;
+                let y = p.y + 7.0 + self.mob_rng.f32() * 2.0;
+                let ember = self.mob_rng.f32() < 0.22;
+                let life = 1.4 + self.mob_rng.f32() * 1.2;
+                let j = 0.7 + self.mob_rng.f32() * 0.4;
+                let col = if ember { [1.0, 0.50, 0.16, 1.0] } else { [0.42 * j, 0.39 * j, 0.38 * j, 1.0] };
+                self.particles.push(Particle {
+                    pos: Vec3::new(x, y, z),
+                    vel: Vec3::new(0.6 + self.mob_rng.f32() * 0.8, if ember { 0.7 } else { -1.5 - self.mob_rng.f32() }, 0.2),
+                    life,
+                    max_life: life,
+                    color: col,
+                    gravity: if ember { -0.4 } else { 0.6 },
+                });
+            }
+            let pct = self.audio.settings().graphics_particles() as usize;
+            if pct > 0 {
+                let cap = (400 * pct / 100).max(20);
+                if self.particles.len() > cap {
+                    let excess = self.particles.len() - cap;
+                    self.particles.drain(0..excess);
+                }
+            }
+            if self.ashfall_left <= 0.0 {
+                self.ashfall_cd = 220.0 + self.mob_rng.f32() * 180.0;
+            }
+        } else if self.ashfall_cd > 0.0 {
+            self.ashfall_cd -= dt;
+            if self.ashfall_cd <= 0.0 {
+                let p = self.player.pos;
+                let b = self.world.column_info(p.x.floor() as i32, p.z.floor() as i32).biome;
+                if matches!(b, crate::world::Biome::VolcanicWastes) {
+                    self.ashfall_left = 34.0;
+                    self.toast = Some(("ASHFALL BEGINS!".into(), 2.8));
+                } else {
+                    self.ashfall_cd = 20.0;
+                }
+            }
+        }
+
+        // ---- wild bloom: spring/summer flowers spread over nearby grass ----
+        if self.bloom_left > 0.0 {
+            self.bloom_left = (self.bloom_left - dt).max(0.0);
+            self.bloom_tick -= dt;
+            let p = self.player.pos;
+            // drifting petals near the player
+            if self.mob_rng.f32() < 0.45 {
+                let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                let dist = 2.0 + self.mob_rng.f32() * 10.0;
+                let x = p.x + ang.cos() * dist;
+                let z = p.z + ang.sin() * dist;
+                let y = p.y + (self.mob_rng.f32() - 0.2) * 4.0;
+                let life = 1.8 + self.mob_rng.f32() * 1.2;
+                let col = match (self.mob_rng.f32() * 3.0) as u8 {
+                    0 => [1.0, 0.62, 0.74, 1.0],
+                    1 => [1.0, 0.88, 0.46, 1.0],
+                    _ => [0.98, 0.96, 0.86, 1.0],
+                };
+                self.particles.push(Particle {
+                    pos: Vec3::new(x, y, z),
+                    vel: Vec3::new((self.mob_rng.f32() - 0.5) * 1.2, 0.25, (self.mob_rng.f32() - 0.5) * 1.2),
+                    life,
+                    max_life: life,
+                    color: col,
+                    gravity: 0.35,
+                });
+            }
+            if self.bloom_tick <= 0.0 {
+                self.bloom_tick = 0.35;
+                if !self.net_is_client() {
+                    let px = p.x.floor() as i32;
+                    let pz = p.z.floor() as i32;
+                    for _ in 0..3 {
+                        let x = px + self.mob_rng.range(-12.0, 12.0) as i32;
+                        let z = pz + self.mob_rng.range(-12.0, 12.0) as i32;
+                        if !self.world.is_loaded(x, z) {
+                            continue;
+                        }
+                        let col = self.world.column_info(x, z);
+                        if !matches!(
+                            col.biome,
+                            crate::world::Biome::GoldenSteppe
+                                | crate::world::Biome::FlowerMeadow
+                                | crate::world::Biome::Plains
+                                | crate::world::Biome::BirchGrove
+                                | crate::world::Biome::Moor
+                        ) {
+                            continue;
+                        }
+                        let y = col.height;
+                        let top = self.world.get_block(x, y, z);
+                        if !matches!(top, GRASS | SAVANNA_GRASS) || self.world.get_block(x, y + 1, z) != AIR {
+                            continue;
+                        }
+                        if self.mob_rng.f32() < 0.75 {
+                            let flower = match (self.mob_rng.f32() * 4.0) as u8 {
+                                0 => POPPY,
+                                1 => DANDELION,
+                                2 => BLUE_FLOWER,
+                                _ => WHITE_FLOWER,
+                            };
+                            if self.world.set_block(x, y + 1, z, flower) {
+                                self.net_block_changed(x, y + 1, z, flower);
+                                self.spawn_particles_at(Vec3::new(x as f32 + 0.5, y as f32 + 1.3, z as f32 + 0.5), def(flower).top, 3);
+                            }
+                        }
+                    }
+                }
+            }
+            if self.bloom_left <= 0.0 {
+                self.bloom_cd = 180.0 + self.mob_rng.f32() * 140.0;
+            }
+        } else if self.bloom_cd > 0.0 {
+            self.bloom_cd -= dt;
+            if self.bloom_cd <= 0.0 {
+                let p = self.player.pos;
+                let b = self.world.column_info(p.x.floor() as i32, p.z.floor() as i32).biome;
+                let season = self.world.season();
+                let ok = self.world.dimension == Dimension::Overworld
+                    && matches!(season, crate::world::Season::Spring | crate::world::Season::Summer)
+                    && matches!(
+                        b,
+                        crate::world::Biome::GoldenSteppe
+                            | crate::world::Biome::FlowerMeadow
+                            | crate::world::Biome::Plains
+                            | crate::world::Biome::BirchGrove
+                            | crate::world::Biome::Moor
+                    );
+                if ok {
+                    self.bloom_left = 26.0;
+                    self.bloom_tick = 0.0;
+                    self.toast = Some(("WILD BLOOM!".into(), 2.6));
+                } else {
+                    self.bloom_cd = 20.0;
+                }
+            }
+        }
+
         // ---- treasure chest washed ashore on a nearby beach ----
         if self.beach_chest_cd > 0.0 {
             self.beach_chest_cd -= dt;
@@ -7931,6 +8100,8 @@ impl Renderer {
                 Moor => ([0.82, 0.95, 0.55], 0.25, 0.4, 2.4),
                 MushroomFields => ([0.88, 0.78, 1.0], 0.2, 0.35, 2.4),
                 CrystalFields => ([0.78, 0.56, 1.0], -0.25, 0.4, 2.2),
+                VolcanicWastes => ([1.0, 0.50, 0.18], -0.35, 0.4, 2.0),
+                GoldenSteppe => ([1.0, 0.90, 0.55], 0.25, 0.5, 2.4),
                 FlowerMeadow => ([1.0, 0.96, 0.7], 0.2, 0.45, 2.2),
                 _ => {
                     let dry = matches!(colinfo.biome, Desert | Badlands);
@@ -8290,6 +8461,13 @@ impl Renderer {
             fog_color = [fc[0] * dimf, fc[1] * dimf, fc[2] * dimf];
             fog_start = (self.render_dist as f32 * 16.0) * 0.035;
             fog_end = (self.render_dist as f32 * 16.0) * 0.26;
+        }
+        if !dark_dim && !aether && !underwater && self.ashfall_left > 0.0 {
+            // volcanic ashfall: dim warm-grey haze closing in
+            let dimf = 0.35 + 0.65 * daylight.min(1.0);
+            fog_color = [0.36 * dimf, 0.30 * dimf, 0.28 * dimf];
+            fog_start = (self.render_dist as f32 * 16.0) * 0.06;
+            fog_end = (self.render_dist as f32 * 16.0) * 0.40;
         }
         if !dark_dim && !aether && self.sandstorm_left > 0.0 && !underwater {
             let dimf = 0.35 + 0.65 * daylight.min(1.0);
