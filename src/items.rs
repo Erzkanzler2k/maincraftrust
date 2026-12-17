@@ -1160,6 +1160,9 @@ pub fn block_drop(block: u8) -> Option<ItemStack> {
         REPEATER_ON => Some(ItemStack::new(REPEATER_OFF as u16, 1)),
         TNT_ARMED => Some(ItemStack::new(TNT as u16, 1)),
         OBSERVER_ON => Some(ItemStack::new(OBSERVER as u16, 1)),
+        SPIKE_TRAP_ARMED => Some(ItemStack::new(SPIKE_TRAP as u16, 1)),
+        PROX_SENSOR_ON => Some(ItemStack::new(PROX_SENSOR as u16, 1)),
+        TOGGLE_ON => Some(ItemStack::new(TOGGLE_OFF as u16, 1)),
         _ => {
             // AIR (e.g. spawner) and liquids drop nothing; every solid placeable block drops itself
             let d = def(block).drop;
@@ -2229,6 +2232,37 @@ pub fn recipes() -> &'static [Recipe] {
             pattern: &["D", "D", "T"],
             key: key(vec![('D', Item(ITEM_DRAGON_SCALE)), ('T', Item(ITEM_STICK))]),
         });
+        // logic gates, traps, sensors and toggle switch
+        v.push(Recipe {
+            result: ItemStack::new(REDSTONE_NOT as u16, 1),
+            pattern: &["ST"],
+            key: key(vec![('S', Item(STONE as u16)), ('T', Item(REDSTONE_TORCH as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(REDSTONE_OR as u16, 1),
+            pattern: &["S", "T", "R"],
+            key: key(vec![('S', Item(STONE as u16)), ('T', Item(REDSTONE_TORCH as u16)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(REDSTONE_AND as u16, 1),
+            pattern: &["ST", "TR"],
+            key: key(vec![('S', Item(STONE as u16)), ('T', Item(REDSTONE_TORCH as u16)), ('R', Item(ITEM_REDSTONE_DUST))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(SPIKE_TRAP as u16, 1),
+            pattern: &[" I ", "III", "SSS"],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('S', Item(STONE as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(PROX_SENSOR as u16, 1),
+            pattern: &["IQI", "SSS"],
+            key: key(vec![('I', Item(ITEM_IRON_INGOT)), ('Q', Item(ITEM_QUARTZ)), ('S', Item(STONE as u16))]),
+        });
+        v.push(Recipe {
+            result: ItemStack::new(TOGGLE_OFF as u16, 1),
+            pattern: &["S", "R", "T"],
+            key: key(vec![('S', Item(STONE as u16)), ('R', Item(ITEM_REDSTONE_DUST)), ('T', Item(REDSTONE_TORCH as u16))]),
+        });
         v.push(Recipe {
             result: ItemStack::new(ITEM_MANA_CRYSTAL, 1),
             pattern: &["AQ"],
@@ -2951,6 +2985,33 @@ pub fn creative_blocks() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logic_gate_recipes_and_drops() {
+        use crate::block::*;
+        for id in [REDSTONE_NOT, REDSTONE_AND, REDSTONE_OR, SPIKE_TRAP, PROX_SENSOR, TOGGLE_OFF] {
+            let r = recipes().iter().find(|r| r.result.id == id as u16).unwrap_or_else(|| panic!("recipe missing for block {id}"));
+            assert_eq!(r.result.count, 1);
+            assert!(!r.pattern.is_empty() && r.pattern.len() <= 3);
+            for row in r.pattern {
+                assert!(row.len() <= 3);
+            }
+            for c in r.pattern.iter().flat_map(|row| row.chars()).filter(|c| *c != ' ') {
+                assert!(r.key.iter().any(|(k, _)| *k == c), "pattern cell '{c}' has no key");
+            }
+            assert_ne!(block_drop(id), None, "block {id} drops an item");
+        }
+        assert_eq!(block_drop(SPIKE_TRAP_ARMED).map(|s| s.id), Some(SPIKE_TRAP as u16));
+        assert_eq!(block_drop(PROX_SENSOR_ON).map(|s| s.id), Some(PROX_SENSOR as u16));
+        assert_eq!(block_drop(TOGGLE_ON).map(|s| s.id), Some(TOGGLE_OFF as u16));
+        let pl = placeable();
+        for id in [REDSTONE_NOT, REDSTONE_AND, REDSTONE_OR, SPIKE_TRAP, PROX_SENSOR, TOGGLE_OFF] {
+            assert!(pl.contains(&id), "block {id} should be placeable");
+        }
+        for id in [SPIKE_TRAP_ARMED, PROX_SENSOR_ON, TOGGLE_ON] {
+            assert!(!pl.contains(&id), "block {id} must not be placeable");
+        }
+    }
 
     #[test]
     fn dragon_armor_trial_altar_and_combat_gear() {

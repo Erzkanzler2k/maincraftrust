@@ -217,6 +217,16 @@ pub const CONVEYOR: u8 = 171;
 pub const SPRINKLER: u8 = 172;
 pub const HARVESTER: u8 = 173;
 pub const TRIAL_ALTAR: u8 = 174;
+// redstone & logic 2
+pub const REDSTONE_NOT: u8 = 175;
+pub const REDSTONE_AND: u8 = 176;
+pub const REDSTONE_OR: u8 = 177;
+pub const SPIKE_TRAP: u8 = 178;
+pub const SPIKE_TRAP_ARMED: u8 = 179;
+pub const PROX_SENSOR: u8 = 180;
+pub const PROX_SENSOR_ON: u8 = 181;
+pub const TOGGLE_OFF: u8 = 182;
+pub const TOGGLE_ON: u8 = 183;
 
 const fn air() -> BlockDef {
     BlockDef {
@@ -243,7 +253,7 @@ const fn water() -> BlockDef {
     }
 }
 
-pub const BLOCK_COUNT: usize = 175;
+pub const BLOCK_COUNT: usize = 184;
 
 pub const LAVA_FLOW_MAX: u8 = 4;
 
@@ -459,10 +469,19 @@ pub static BLOCKS: [BlockDef; BLOCK_COUNT] = [
     BlockDef { drop: SPRINKLER, ..cube("Sprinkler", t::BUCKET, t::IRON_INGOT, t::IRON_INGOT, true, 0.8) }, // 172
     BlockDef { drop: HARVESTER, ..cube("Harvester", t::IRON_INGOT, t::IRON_INGOT, t::PLANKS, true, 1.0) }, // 173
     BlockDef { drop: TRIAL_ALTAR, ..cube("Trial Altar", t::OBSIDIAN, t::OBSIDIAN, t::STONE_BRICKS, true, 2.5) }, // 174
+    BlockDef { drop: REDSTONE_NOT, ..cube("NOT Gate", t::REDSTONE_TORCH, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.5) }, // 175
+    BlockDef { drop: REDSTONE_AND, ..cube("AND Gate", t::REPEATER_OFF, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.5) }, // 176
+    BlockDef { drop: REDSTONE_OR, ..cube("OR Gate", t::REPEATER_ON, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.5) }, // 177
+    BlockDef { drop: SPIKE_TRAP, ..cube("Spike Trap", t::IRON_INGOT, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.5) }, // 178
+    BlockDef { drop: SPIKE_TRAP, ..cube("Armed Spike Trap", t::IRON_INGOT, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.5) }, // 179
+    BlockDef { drop: PROX_SENSOR, ..cube("Proximity Sensor", t::OBSERVER, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.6) }, // 180
+    BlockDef { drop: PROX_SENSOR, ..cube("Active Proximity Sensor", t::REDSTONE_LAMP_ON, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.6) }, // 181
+    BlockDef { drop: TOGGLE_OFF, ..cube("Toggle Switch", t::LEVER, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.5) }, // 182
+    BlockDef { drop: TOGGLE_OFF, ..cube("Toggle Switch (On)", t::REDSTONE_LAMP_ON, t::STONE_BRICKS, t::STONE_BRICKS, true, 0.5) }, // 183
 ];
 
-/// First id reserved for dynamic data-driven mod blocks (max 5: 175..179).
-pub const MOD_BLOCK_BASE: u8 = 175;
+/// First id reserved for dynamic data-driven mod blocks (max 5: 184..188).
+pub const MOD_BLOCK_BASE: u8 = 184;
 pub const MOD_BLOCK_COUNT: u8 = 5;
 
 /// True for any crop plant block (sprout/growing/ripe).
@@ -623,6 +642,15 @@ pub fn is_redstone_component(id: u8) -> bool {
             | TNT_ARMED
             | OBSERVER
             | OBSERVER_ON
+            | REDSTONE_NOT
+            | REDSTONE_AND
+            | REDSTONE_OR
+            | SPIKE_TRAP
+            | SPIKE_TRAP_ARMED
+            | PROX_SENSOR
+            | PROX_SENSOR_ON
+            | TOGGLE_OFF
+            | TOGGLE_ON
     )
 }
 
@@ -644,6 +672,9 @@ pub fn placeable() -> Vec<u8> {
                 && id != FIRE
                 && id != TNT_ARMED
                 && id != OBSERVER_ON
+                && id != SPIKE_TRAP_ARMED
+                && id != PROX_SENSOR_ON
+                && id != TOGGLE_ON
                 && def(id).kind != BlockKind::Liquid
         })
         .collect()

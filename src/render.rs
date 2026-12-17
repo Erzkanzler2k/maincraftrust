@@ -572,6 +572,9 @@ pub struct Renderer {
     /// villages (region cells) whose inhabitants are currently spawned (keeps dead villages dead)
     villager_villages: HashSet<(i32, i32)>,
     villager_timer: f32,
+    /// redstone-2 device tick timers: proximity sensor scan and spike trap damage cooldown
+    sensor_timer: f32,
+    spike_cd: f32,
     /// player burning after lava contact (seconds left), burn tick cooldown, lava touch cooldown
     player_burn: f32,
     player_burn_tick: f32,
@@ -1470,6 +1473,8 @@ impl Renderer {
             villagers: Vec::new(),
             villager_villages: HashSet::new(),
             villager_timer: 0.0,
+            sensor_timer: 0.0,
+            spike_cd: 0.0,
             player_burn: 0.0,
             player_burn_tick: 0.0,
             player_lava_hit: 0.0,
@@ -1811,6 +1816,8 @@ impl Renderer {
         self.villagers.clear();
         self.villager_villages.clear();
         self.villager_timer = 0.0;
+        self.sensor_timer = 0.0;
+        self.spike_cd = 0.0;
         self.other_world = None;
         self.portal_timer = 0.0;
         self.portal_cooldown = 1.5;
@@ -2784,6 +2791,8 @@ impl Renderer {
         self.villagers.clear();
         self.villager_villages.clear();
         self.villager_timer = 0.0;
+        self.sensor_timer = 0.0;
+        self.spike_cd = 0.0;
         self.in_lan_menu = false;
         self.lan_error = None;
         self.in_menu = false;
@@ -3751,6 +3760,94 @@ impl Renderer {
             }
         }
         (picked, picked_ids)
+    }
+
+    /// Redstone-2 devices: proximity sensors (scan player/creatures) and armed spike traps.
+    fn tick_redstone_devices(&mut self, dt: f32) {
+        self.sensor_timer -= dt;
+        if self.sensor_timer <= 0.0 {
+            self.sensor_timer = 0.25;
+            let p = self.player.pos;
+            let (px, py, pz) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+            let near: Vec<(i32, i32, i32)> = self.world.redstone_cells.iter().copied()
+                .filter(|&(x, y, z)| (x - px).abs() <= 12 && (y - py).abs() <= 8 && (z - pz).abs() <= 12)
+                .collect();
+            let mut changes: Vec<(i32, i32, i32, bool)> = Vec::new();
+            for (x, y, z) in near {
+                let id = self.world.get_block(x, y, z);
+                if id != PROX_SENSOR && id != PROX_SENSOR_ON {
+                    continue;
+                }
+                let c = Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                let mut active = p.distance(c) < 6.0;
+                if !active {
+                    active = self.mobs.iter().any(|m| m.health > 0.0
+                            && Vec3::new(m.pos.x, m.pos.y + 0.5, m.pos.z).distance(c) < 5.0)
+                        || self.villagers.iter().any(|v| v.health > 0.0
+                            && Vec3::new(v.pos.x, v.pos.y + 0.5, v.pos.z).distance(c) < 5.0)
+                        || self.wanderers.iter().any(|w| w.pos.distance(c) < 5.0);
+                }
+                if (id == PROX_SENSOR_ON) != active {
+                    changes.push((x, y, z, active));
+                }
+            }
+            if !self.net_is_client() {
+                for (x, y, z, on) in changes {
+                    if self.world.set_sensor(x, y, z, on) {
+                        let nid = self.world.get_block(x, y, z);
+                        self.net_block_changed(x, y, z, nid);
+                    }
+                }
+            }
+        }
+        // armed spike traps hurt the player and nearby creatures
+        self.spike_cd = (self.spike_cd - dt).max(0.0);
+        let p = self.player.pos;
+        let (px, py, pz) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+        for dy in [0, -1] {
+            let (bx, by, bz) = (px, py + dy, pz);
+            if self.world.get_block(bx, by, bz) == SPIKE_TRAP_ARMED
+                && p.x >= bx as f32 - 0.15 && p.x <= bx as f32 + 1.15
+                && p.z >= bz as f32 - 0.15 && p.z <= bz as f32 + 1.15
+                && p.y >= by as f32 - 0.3 && p.y <= by as f32 + 1.35
+            {
+                if self.spike_cd <= 0.0 {
+                    self.player.damage(3.0);
+                    self.spike_cd = 0.8;
+                    self.audio.play(Sfx::PlayerHurt, None);
+                    self.spawn_particles_at(Vec3::new(bx as f32 + 0.5, by as f32 + 0.6, bz as f32 + 0.5), atlas::t::IRON_INGOT, 4);
+                }
+                break;
+            }
+        }
+        if !self.net_is_client() {
+            for m in self.mobs.iter_mut() {
+                if m.health <= 0.0 || m.hurt_timer > 0.0 || m.ridden {
+                    continue;
+                }
+                let (bx, bz) = (m.pos.x.floor() as i32, m.pos.z.floor() as i32);
+                let by = (m.pos.y - 0.01).floor() as i32;
+                if self.world.get_block(bx, by, bz) == SPIKE_TRAP_ARMED
+                    || self.world.get_block(bx, by - 1, bz) == SPIKE_TRAP_ARMED
+                {
+                    m.health -= 2.0;
+                    m.hurt_timer = 0.35;
+                }
+            }
+            for v in self.villagers.iter_mut() {
+                if v.health <= 0.0 || v.hurt_timer > 0.0 {
+                    continue;
+                }
+                let (bx, bz) = (v.pos.x.floor() as i32, v.pos.z.floor() as i32);
+                let by = (v.pos.y - 0.01).floor() as i32;
+                if self.world.get_block(bx, by, bz) == SPIKE_TRAP_ARMED
+                    || self.world.get_block(bx, by - 1, bz) == SPIKE_TRAP_ARMED
+                {
+                    v.health -= 2.0;
+                    v.hurt_timer = 0.35;
+                }
+            }
+        }
     }
 
     fn open_npc_dialogue(&mut self, idx: usize) {
@@ -5706,6 +5803,7 @@ impl Renderer {
             }
             self.world.tick_redstone(dt);
             self.world.resolve_redstone_if_dirty();
+            self.tick_redstone_devices(dt);
             self.world.tick_water(dt);
             let quenched = self.world.tick_lava(dt);
             if let Some(&p) = quenched.first() {
@@ -9208,10 +9306,11 @@ impl Renderer {
                         }
                         if allowed && self.world.set_block(target.x, target.y, target.z, sel) {
                             self.world.notify_fluid(target.x, target.y, target.z);
-                            if matches!(sel, PISTON | STICKY_PISTON | REPEATER_OFF | OBSERVER | CONVEYOR) {
+                            if matches!(sel, PISTON | STICKY_PISTON | REPEATER_OFF | OBSERVER | CONVEYOR
+                                | REDSTONE_NOT | REDSTONE_AND | REDSTONE_OR | TOGGLE_OFF) {
                                 let look = self.player.forward();
                                 let (ax, ay, az) = (look.x.abs(), look.y.abs(), look.z.abs());
-                                let dir_idx = if sel == REPEATER_OFF {
+                                let dir_idx = if sel == REPEATER_OFF || matches!(sel, REDSTONE_NOT | REDSTONE_AND | REDSTONE_OR | TOGGLE_OFF) {
                                     if ax >= az {
                                         if look.x >= 0.0 { 0u8 } else { 1 }
                                     } else if look.z >= 0.0 {

@@ -439,6 +439,10 @@ pub struct World {
     pub crop_growth: HashMap<(i32, i32, i32), f32>,
     /// conveyor belt facing (HORIZ_FACING index) keyed by base position
     pub conveyors: HashMap<(i32, i32, i32), u8>,
+    /// logic gate facing (NOT/AND/OR) keyed by position
+    pub gates: HashMap<(i32, i32, i32), u8>,
+    /// toggle flip-flop state: facing, output, last back input
+    pub toggles: HashMap<(i32, i32, i32), (u8, bool, bool)>,
     /// surface water cells frozen by winter weather (thawed back to water in spring/summer)
     pub frozen_ice: HashSet<(i32, i32, i32)>,
     /// village reputation keyed by region cell (rx, rz); higher = discounts, low = refusal
@@ -505,6 +509,8 @@ impl World {
             weather_forced: None,
             crop_growth: HashMap::new(),
             conveyors: HashMap::new(),
+            gates: HashMap::new(),
+            toggles: HashMap::new(),
             frozen_ice: HashSet::new(),
             reputation: HashMap::new(),
             trade_states: HashMap::new(),
@@ -6699,6 +6705,14 @@ impl World {
         if (old == PISTON || old == STICKY_PISTON) && id != PISTON && id != STICKY_PISTON {
             self.pistons.remove(&(x, y, z));
         }
+        if matches!(old, REDSTONE_NOT | REDSTONE_AND | REDSTONE_OR)
+            && !matches!(id, REDSTONE_NOT | REDSTONE_AND | REDSTONE_OR)
+        {
+            self.gates.remove(&(x, y, z));
+        }
+        if matches!(old, TOGGLE_OFF | TOGGLE_ON) && !matches!(id, TOGGLE_OFF | TOGGLE_ON) {
+            self.toggles.remove(&(x, y, z));
+        }
         if id == FIRE {
             self.fire_cells.insert((x, y, z));
             self.fire_life.entry((x, y, z)).or_insert(4.0);
@@ -7140,6 +7154,48 @@ impl World {
         }
     }
 
+    /// Whether `cell` delivers a redstone signal into the adjacent `target` cell.
+    fn signal_into(&self, cell: (i32, i32, i32), target: (i32, i32, i32), excited: &HashSet<(i32, i32, i32)>) -> bool {
+        if !self.is_loaded(cell.0, cell.2) {
+            return false;
+        }
+        let id = self.get_block(cell.0, cell.1, cell.2);
+        match id {
+            REPEATER_ON => {
+                if let Some(st) = self.repeaters.get(&cell) {
+                    if st.output {
+                        let d = HORIZ_FACING[st.facing as usize % 4];
+                        return (cell.0 + d.0, cell.1, cell.2 + d.1) == target;
+                    }
+                }
+                false
+            }
+            OBSERVER_ON => {
+                if let Some(st) = self.observers.get(&cell) {
+                    if st.pulse > 0.0 {
+                        let d = DIRS6[st.dir as usize % 6];
+                        return (cell.0 - d.0, cell.1 - d.1, cell.2 - d.2) == target;
+                    }
+                }
+                false
+            }
+            _ => excited.contains(&cell),
+        }
+    }
+
+    /// Switch a proximity sensor between idle and active (emits redstone power while active).
+    pub fn set_sensor(&mut self, x: i32, y: i32, z: i32, on: bool) -> bool {
+        let cur = self.get_block(x, y, z);
+        let want = if on { PROX_SENSOR_ON } else { PROX_SENSOR };
+        if (cur == PROX_SENSOR || cur == PROX_SENSOR_ON) && cur != want {
+            if self.set_block(x, y, z, want) {
+                self.redstone_dirty = true;
+                return true;
+            }
+        }
+        false
+    }
+
     /// Power propagation: sources (levers on, redstone torches, ON plates) emit 15 into every
     /// neighbour; an active repeater emits 15 only into its front cell. Dust loses one level per
     /// block (6-neighbour connectivity). Lamps, doors and pistons switch when powered; repeaters
@@ -7154,66 +7210,172 @@ impl World {
             matches!(
                 id,
                 REDSTONE_LAMP_OFF | REDSTONE_LAMP_ON | DOOR_CLOSED | DOOR_OPEN | PISTON | STICKY_PISTON | TNT
+                    | SPIKE_TRAP | SPIKE_TRAP_ARMED
             )
         };
         let cells: Vec<(i32, i32, i32)> = self.redstone_cells.iter().copied().collect();
+        // gates / toggles placed without explicit facing (or from older saves) default to facing 0
+        for &p in &cells {
+            if !self.is_loaded(p.0, p.2) {
+                continue;
+            }
+            let id = self.get_block(p.0, p.1, p.2);
+            if matches!(id, REDSTONE_NOT | REDSTONE_AND | REDSTONE_OR) && !self.gates.contains_key(&p) {
+                self.gates.insert(p, 0);
+            } else if matches!(id, TOGGLE_OFF | TOGGLE_ON) && !self.toggles.contains_key(&p) {
+                self.toggles.insert(p, (0, id == TOGGLE_ON, false));
+            }
+        }
+        // gate/toggle output state (gates have no persistent output id; toggles store theirs)
+        let mut gate_out: HashMap<(i32, i32, i32), bool> = HashMap::new();
+        for &gp in self.gates.keys() {
+            if self.is_loaded(gp.0, gp.2) {
+                gate_out.insert(gp, false);
+            }
+        }
         let mut power: HashMap<(i32, i32, i32), u8> = HashMap::new();
         let mut powered: HashSet<(i32, i32, i32)> = HashSet::new();
+        let mut excited: HashSet<(i32, i32, i32)> = HashSet::new();
         let mut queue: VecDeque<((i32, i32, i32), u8)> = VecDeque::new();
-        // excite a single target cell from a source
-        {
-            let mut seed = |self_: &World, power: &mut HashMap<(i32, i32, i32), u8>, powered: &mut HashSet<(i32, i32, i32)>, queue: &mut VecDeque<((i32, i32, i32), u8)>, n: (i32, i32, i32)| {
-                let nid = self_.get_block(n.0, n.1, n.2);
-                if nid == REDSTONE_WIRE {
-                    if power.get(&n).copied().unwrap_or(0) < 15 {
-                        power.insert(n, 15);
-                        queue.push_back((n, 15));
-                    }
-                } else if is_receiver(nid) {
-                    powered.insert(n);
-                }
-            };
-            for &p in &cells {
-                if !self.is_loaded(p.0, p.2) {
-                    continue;
-                }
-                let id = self.get_block(p.0, p.1, p.2);
-                if id == REDSTONE_TORCH || id == PRESSURE_PLATE_ON || (id == LEVER && self.levers_on.contains(&p)) {
-                    for d in DIRS6 {
-                        seed(self, &mut power, &mut powered, &mut queue, (p.0 + d.0, p.1 + d.1, p.2 + d.2));
-                    }
-                } else if id == REPEATER_ON {
-                    if let Some(st) = self.repeaters.get(&p) {
-                        if st.output {
-                            let d = HORIZ_FACING[st.facing as usize % 4];
-                            seed(self, &mut power, &mut powered, &mut queue, (p.0 + d.0, p.1, p.2 + d.1));
+        // fixed-point: seed sources + active gates/toggles, drain dust BFS, re-evaluate logic
+        for _pass in 0..16 {
+            power.clear();
+            powered.clear();
+            excited.clear();
+            queue.clear();
+            {
+                let mut seed = |power: &mut HashMap<(i32, i32, i32), u8>, powered: &mut HashSet<(i32, i32, i32)>, excited: &mut HashSet<(i32, i32, i32)>, queue: &mut VecDeque<((i32, i32, i32), u8)>, n: (i32, i32, i32)| {
+                    let nid = self.get_block(n.0, n.1, n.2);
+                    if nid == REDSTONE_WIRE {
+                        excited.insert(n);
+                        if power.get(&n).copied().unwrap_or(0) < 15 {
+                            power.insert(n, 15);
+                            queue.push_back((n, 15));
                         }
+                    } else if is_receiver(nid) {
+                        powered.insert(n);
                     }
-                } else if id == OBSERVER_ON {
-                    if let Some(st) = self.observers.get(&p) {
-                        if st.pulse > 0.0 {
-                            let d = DIRS6[st.dir as usize % 6];
-                            seed(self, &mut power, &mut powered, &mut queue, (p.0 - d.0, p.1 - d.1, p.2 - d.2));
+                };
+                let mut emit_from = |p: (i32, i32, i32), target: (i32, i32, i32), power: &mut HashMap<(i32, i32, i32), u8>, powered: &mut HashSet<(i32, i32, i32)>, excited: &mut HashSet<(i32, i32, i32)>, queue: &mut VecDeque<((i32, i32, i32), u8)>| {
+                    excited.insert(p);
+                    seed(power, powered, excited, queue, target);
+                };
+                for &p in &cells {
+                    if !self.is_loaded(p.0, p.2) {
+                        continue;
+                    }
+                    let id = self.get_block(p.0, p.1, p.2);
+                    if id == REDSTONE_TORCH || id == PRESSURE_PLATE_ON || id == PROX_SENSOR_ON || (id == LEVER && self.levers_on.contains(&p)) {
+                        excited.insert(p);
+                        for d in DIRS6 {
+                            seed(&mut power, &mut powered, &mut excited, &mut queue, (p.0 + d.0, p.1 + d.1, p.2 + d.2));
                         }
+                    } else if id == REPEATER_ON {
+                        if let Some(st) = self.repeaters.get(&p) {
+                            if st.output {
+                                let d = HORIZ_FACING[st.facing as usize % 4];
+                                seed(&mut power, &mut powered, &mut excited, &mut queue, (p.0 + d.0, p.1, p.2 + d.1));
+                            }
+                        }
+                    } else if id == OBSERVER_ON {
+                        if let Some(st) = self.observers.get(&p) {
+                            if st.pulse > 0.0 {
+                                let d = DIRS6[st.dir as usize % 6];
+                                seed(&mut power, &mut powered, &mut excited, &mut queue, (p.0 - d.0, p.1 - d.1, p.2 - d.2));
+                            }
+                        }
+                    } else if matches!(id, REDSTONE_NOT | REDSTONE_AND | REDSTONE_OR)
+                        && gate_out.get(&p).copied().unwrap_or(false)
+                    {
+                        let facing = self.gates.get(&p).copied().unwrap_or(0);
+                        let (dx, dz) = HORIZ_FACING[facing as usize % 4];
+                        emit_from(p, (p.0 + dx, p.1, p.2 + dz), &mut power, &mut powered, &mut excited, &mut queue);
+                    } else if id == TOGGLE_ON {
+                        let facing = self.toggles.get(&p).map(|s| s.0).unwrap_or(0);
+                        let (dx, dz) = HORIZ_FACING[facing as usize % 4];
+                        emit_from(p, (p.0 + dx, p.1, p.2 + dz), &mut power, &mut powered, &mut excited, &mut queue);
                     }
                 }
             }
-        }
-        while let Some((p, lv)) = queue.pop_front() {
-            for d in DIRS6 {
-                let n = (p.0 + d.0, p.1 + d.1, p.2 + d.2);
-                let nid = self.get_block(n.0, n.1, n.2);
-                if nid == REDSTONE_WIRE {
-                    if lv > 1 {
-                        let np = lv - 1;
-                        if power.get(&n).copied().unwrap_or(0) < np {
-                            power.insert(n, np);
-                            queue.push_back((n, np));
+            while let Some((p, lv)) = queue.pop_front() {
+                for d in DIRS6 {
+                    let n = (p.0 + d.0, p.1 + d.1, p.2 + d.2);
+                    let nid = self.get_block(n.0, n.1, n.2);
+                    if nid == REDSTONE_WIRE {
+                        if lv > 1 {
+                            let np = lv - 1;
+                            if power.get(&n).copied().unwrap_or(0) < np {
+                                power.insert(n, np);
+                                excited.insert(n);
+                                queue.push_back((n, np));
+                            }
                         }
+                    } else if is_receiver(nid) {
+                        powered.insert(n);
                     }
-                } else if is_receiver(nid) {
-                    powered.insert(n);
                 }
+            }
+            let mut changed = false;
+            let gates_snapshot: Vec<((i32, i32, i32), u8)> = gate_out
+                .keys()
+                .filter_map(|&gp| {
+                    if !self.is_loaded(gp.0, gp.2) {
+                        return None;
+                    }
+                    let id = self.get_block(gp.0, gp.1, gp.2);
+                    if matches!(id, REDSTONE_NOT | REDSTONE_AND | REDSTONE_OR) {
+                        Some((gp, id))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for (gp, id) in gates_snapshot {
+                let facing = self.gates.get(&gp).copied().unwrap_or(0);
+                let (dx, dz) = HORIZ_FACING[facing as usize % 4];
+                let back = (gp.0 - dx, gp.1, gp.2 - dz);
+                let side_a = (gp.0 + dz, gp.1, gp.2 - dx);
+                let side_b = (gp.0 - dz, gp.1, gp.2 + dx);
+                let b = self.signal_into(back, gp, &excited);
+                let s = self.signal_into(side_a, gp, &excited) || self.signal_into(side_b, gp, &excited);
+                let out = match id {
+                    REDSTONE_NOT => !b,
+                    REDSTONE_AND => b && s,
+                    _ => b || s,
+                };
+                if gate_out.get(&gp).copied().unwrap_or(false) != out {
+                    gate_out.insert(gp, out);
+                    changed = true;
+                }
+            }
+            let toggle_keys: Vec<(i32, i32, i32)> = self.toggles.keys().copied().collect();
+            for tp in toggle_keys {
+                if !self.is_loaded(tp.0, tp.2) {
+                    continue;
+                }
+                let id = self.get_block(tp.0, tp.1, tp.2);
+                if !matches!(id, TOGGLE_OFF | TOGGLE_ON) {
+                    continue;
+                }
+                let Some((facing, mut out, last)) = self.toggles.get(&tp).copied() else { continue };
+                let (dx, dz) = HORIZ_FACING[facing as usize % 4];
+                let back = (tp.0 - dx, tp.1, tp.2 - dz);
+                let inp = self.signal_into(back, tp, &excited);
+                if inp && !last {
+                    out = !out;
+                    changed = true;
+                }
+                if let Some(st) = self.toggles.get_mut(&tp) {
+                    st.1 = out;
+                    st.2 = inp;
+                }
+                let want_id = if out { TOGGLE_ON } else { TOGGLE_OFF };
+                if id != want_id {
+                    let _ = self.set_block(tp.0, tp.1, tp.2, want_id);
+                }
+            }
+            if !changed {
+                break;
             }
         }
         self.dust_power = power;
@@ -7234,7 +7396,7 @@ impl World {
             let mut back_powered = self.dust_power.get(&back).copied().unwrap_or(0) > 0;
             if !back_powered {
                 let b = self.get_block(back.0, back.1, back.2);
-                if b == REDSTONE_TORCH || b == PRESSURE_PLATE_ON {
+                if b == REDSTONE_TORCH || b == PRESSURE_PLATE_ON || b == PROX_SENSOR_ON {
                     back_powered = true;
                 } else if b == LEVER && self.levers_on.contains(&back) {
                     back_powered = true;
@@ -7296,6 +7458,12 @@ impl World {
                 TNT => {
                     if powered.contains(&p) {
                         self.arm_tnt(p, 2.5);
+                    }
+                }
+                SPIKE_TRAP | SPIKE_TRAP_ARMED => {
+                    let want = if powered.contains(&p) { SPIKE_TRAP_ARMED } else { SPIKE_TRAP };
+                    if id != want {
+                        self.set_block(p.0, p.1, p.2, want);
                     }
                 }
                 _ => {}
@@ -7370,6 +7538,27 @@ impl World {
                     .position(|&(hx, hz)| hx == dx.signum() && hz == dz.signum())
                     .unwrap_or(2) as u8;
                 self.conveyors.insert(pos, facing);
+            }
+            REDSTONE_NOT | REDSTONE_AND | REDSTONE_OR => {
+                let dv = DIRS6[dir as usize % 6];
+                let (dx, dz) = if dv.0 == 0 && dv.2 == 0 { (0, 1) } else { (dv.0, dv.2) };
+                let facing = HORIZ_FACING
+                    .iter()
+                    .position(|&(hx, hz)| hx == dx.signum() && hz == dz.signum())
+                    .unwrap_or(2) as u8;
+                self.gates.insert(pos, facing);
+                self.redstone_dirty = true;
+            }
+            TOGGLE_OFF | TOGGLE_ON => {
+                let dv = DIRS6[dir as usize % 6];
+                let (dx, dz) = if dv.0 == 0 && dv.2 == 0 { (0, 1) } else { (dv.0, dv.2) };
+                let facing = HORIZ_FACING
+                    .iter()
+                    .position(|&(hx, hz)| hx == dx.signum() && hz == dz.signum())
+                    .unwrap_or(2) as u8;
+                let out = self.get_block(x, y, z) == TOGGLE_ON;
+                self.toggles.insert(pos, (facing, out, false));
+                self.redstone_dirty = true;
             }
             _ => {}
         }
@@ -8401,6 +8590,31 @@ impl World {
                 out.extend_from_slice(&k.2.to_le_bytes());
             }
         }
+        // logic gates + toggle switch state (tag 0xF4; omitted when none exist)
+        if !self.gates.is_empty() || !self.toggles.is_empty() {
+            out.push(0xF4);
+            let mut gkeys: Vec<(i32, i32, i32)> = self.gates.keys().copied().collect();
+            gkeys.sort();
+            out.extend_from_slice(&(gkeys.len() as u32).to_le_bytes());
+            for k in gkeys {
+                out.extend_from_slice(&k.0.to_le_bytes());
+                out.extend_from_slice(&k.1.to_le_bytes());
+                out.extend_from_slice(&k.2.to_le_bytes());
+                out.push(self.gates[&k] % 4);
+            }
+            let mut tkeys: Vec<(i32, i32, i32)> = self.toggles.keys().copied().collect();
+            tkeys.sort();
+            out.extend_from_slice(&(tkeys.len() as u32).to_le_bytes());
+            for k in tkeys {
+                out.extend_from_slice(&k.0.to_le_bytes());
+                out.extend_from_slice(&k.1.to_le_bytes());
+                out.extend_from_slice(&k.2.to_le_bytes());
+                let (f, outv, last) = self.toggles[&k];
+                out.push(f % 4);
+                out.push(if outv { 1 } else { 0 });
+                out.push(if last { 1 } else { 0 });
+            }
+        }
         out
     }
 
@@ -8953,6 +9167,28 @@ impl World {
                 let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
                 let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
                 world.frozen_ice.insert((x, y, z));
+            }
+        }
+        // optional trailing gates/toggles section (tag 0xF4)
+        if r.pos < data.len() && data[r.pos] == 0xF4 {
+            r.pos += 1;
+            let gn = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(100_000);
+            for _ in 0..gn {
+                let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let facing = r.take(1)?[0] % 4;
+                world.gates.insert((x, y, z), facing);
+            }
+            let tn = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(100_000);
+            for _ in 0..tn {
+                let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let f = r.take(1)?[0] % 4;
+                let outv = r.take(1)?[0] != 0;
+                let last = r.take(1)?[0] != 0;
+                world.toggles.insert((x, y, z), (f, outv, last));
             }
         }
         if !is_mcr11 {
@@ -10167,6 +10403,151 @@ mod tests {
         assert!(found_any > 0, "deep caves should hold lava lakes in at least one seed");
     }
 
+
+    #[test]
+    fn logic_gates_and_toggle_follow_truth_tables() {
+        // NOT gate: lever at back, lamp at front
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, REDSTONE_NOT);
+        w.set_component_facing(4, y, 4, 0);
+        w.set_block(3, y, 4, LEVER);
+        w.set_block(5, y, 4, REDSTONE_LAMP_OFF);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON, "NOT with unpowered input outputs on");
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF, "NOT with powered input outputs off");
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON);
+
+        // AND gate: back input A, side input B
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, REDSTONE_AND);
+        w.set_component_facing(4, y, 4, 0);
+        w.set_block(3, y, 4, LEVER); // back
+        w.set_block(4, y, 5, LEVER); // side B
+        w.set_block(5, y, 4, REDSTONE_LAMP_OFF);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF, "AND 0,0 -> 0");
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF, "AND 1,0 -> 0");
+        w.toggle_lever(3, y, 4);
+        w.toggle_lever(4, y, 5);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF, "AND 0,1 -> 0");
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON, "AND 1,1 -> 1");
+
+        // OR gate
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, REDSTONE_OR);
+        w.set_component_facing(4, y, 4, 0);
+        w.set_block(3, y, 4, LEVER);
+        w.set_block(4, y, 5, LEVER);
+        w.set_block(5, y, 4, REDSTONE_LAMP_OFF);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF, "OR 0,0 -> 0");
+        w.toggle_lever(4, y, 5);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON, "OR 0,1 -> 1");
+        w.toggle_lever(4, y, 5);
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON, "OR 1,0 -> 1");
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF, "OR 0,0 -> 0");
+
+        // toggle switch: flips on the rising edge of the back input, stays otherwise
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, TOGGLE_OFF);
+        w.set_component_facing(4, y, 4, 0);
+        w.set_block(3, y, 4, LEVER);
+        w.set_block(5, y, 4, REDSTONE_LAMP_OFF);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(4, y, 4), TOGGLE_OFF);
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF);
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(4, y, 4), TOGGLE_ON, "rising edge flips toggle on");
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON);
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(4, y, 4), TOGGLE_ON, "falling edge keeps toggle latched");
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON);
+        w.toggle_lever(3, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(4, y, 4), TOGGLE_OFF, "second rising edge flips toggle off");
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF);
+    }
+
+    #[test]
+    fn spike_trap_arms_and_proximity_sensor_switches() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, LEVER);
+        w.set_block(5, y, 4, SPIKE_TRAP);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), SPIKE_TRAP, "unpowered trap stays retracted");
+        w.toggle_lever(4, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), SPIKE_TRAP_ARMED, "powered trap arms");
+        w.toggle_lever(4, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), SPIKE_TRAP, "trap retracts when power drops");
+
+        // proximity sensor emits power while active
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, PROX_SENSOR);
+        w.set_block(5, y, 4, REDSTONE_LAMP_OFF);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF);
+        assert!(w.set_sensor(4, y, 4, true));
+        assert_eq!(w.get_block(4, y, 4), PROX_SENSOR_ON);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_ON, "active sensor powers the lamp");
+        assert!(w.set_sensor(4, y, 4, false));
+        assert_eq!(w.get_block(4, y, 4), PROX_SENSOR);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(5, y, 4), REDSTONE_LAMP_OFF);
+        assert!(!w.set_sensor(4, y, 4, false), "no change when already idle");
+        assert!(!w.set_sensor(3, y, 4, true), "rejects a non-sensor block");
+    }
+
+    #[test]
+    fn gate_and_toggle_state_save_roundtrip() {
+        let (mut w, py) = water_arena();
+        let y = py + 1;
+        w.set_block(4, y, 4, REDSTONE_AND);
+        w.set_component_facing(4, y, 4, 2);
+        w.set_block(6, y, 4, TOGGLE_OFF);
+        w.set_component_facing(6, y, 4, 1);
+        // latch the toggle once so both the output and the stored edge flag are non-default
+        w.set_block(7, y, 4, LEVER);
+        w.toggle_lever(7, y, 4);
+        w.resolve_redstone();
+        assert_eq!(w.get_block(6, y, 4), TOGGLE_ON);
+        let gates = w.gates.clone();
+        let toggles = w.toggles.clone();
+        assert_eq!(gates.get(&(4, y, 4)).copied(), Some(2));
+        assert_eq!(toggles.get(&(6, y, 4)).copied(), Some((1, true, true)));
+        let pl = crate::player::Player::new(w.spawn);
+        let data = w.encode_save(&crate::player::PlayerSave::from_player(&pl), &[]);
+        let path = std::env::temp_dir().join(format!("mcr_rs2_save_{}.bin", std::process::id()));
+        std::fs::write(&path, &data).unwrap();
+        let (loaded, _, _, _) = World::load_full(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.gates.get(&(4, y, 4)).copied(), Some(2));
+        assert_eq!(loaded.toggles.get(&(6, y, 4)).copied(), Some((1, true, true)));
+    }
 
     #[test]
     fn redstone_dust_powers_lamp_and_door() {

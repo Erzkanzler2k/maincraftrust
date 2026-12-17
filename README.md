@@ -271,6 +271,36 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   (направление, задержка, выход); питание пыли/ламп/дверей восстанавливается пересчётом при
   загрузке (старые MCR1–MCR7 читаются).
 
+## Редстоун и логика 2
+
+Логические вентили, датчик, ловушка и переключатель-защёлка (блоки 175–183, модовые блоки
+сдвинуты на 184–188; в атласе новые тайлы не понадобились — используются готовые):
+
+- **NOT Gate** (крафт: камень + редстоун-факел, 1×2): выход **инвертирован** относительно
+  входа сзади; направление задаётся взглядом при установке; горит в столбик с лампой.
+- **AND Gate** (крафт: камень, факел, факел, пыль, 2×2): выход = «вход сзади И боковой вход»
+  (боком считаются обе клетки слева/справа от направления).
+- **OR Gate** (крафт: камень, факел, пыль, 1×3): выход = «вход сзади ИЛИ боковой вход».
+- **Toggle Switch** (крафт: камень, пыль, факел, 1×3): защёлка-триггер — **переключается по
+  переднему фронту** сигнала сзади (вкл → выкл → вкл), при спаде и ровном сигнале держит
+  состояние; блок меняет вид `Toggle Switch` / `Toggle Switch (On)` и питает цепь спереди.
+- **Proximity Sensor** (крафт: 2 железа, кварц, 3 камня, 2×3): датчик движения — пока игрок
+  ближе **6 блоков** (или моб/житель/NPC ближе 5), блок становится `Active Proximity Sensor`
+  и выдаёт сигнал 15 во все стороны; при уходе гаснет. Опрос 4 раза в секунду.
+- **Spike Trap** (крафт: железо, 3 железа, 3 камня, 3×3): при питании превращается в
+  `Armed Spike Trap` (из плиты выдвигаются шипы) и наносит **3 урона** стоящему игроку
+  (кулдаун 0.8 с) и **2 урона** мобам/жителям на клетке (кулдаун 0.35 с); без питания шипы
+  убираются. Ловушка не ставится в армед-состоянии напрямую (дропает/ставит базовую).
+- **Сигнальная логика**: переработано ядро `resolve_redstone` — теперь это честный расчёт
+  до неподвижной точки (до 16 проходов): источники и активные вентили/защёлки засевают пыль,
+  BFS считает затухание, затем пересчитываются вентили (с учётом направления повторителей и
+  обсерверов), при изменении цикл повторяется. Вентили и защёлки понимают сигнал с пыли,
+  рычага, факела, плиты, датчика, повторителя (строго спереди) и других вентилей.
+- **Сохранение**: новый раздел **0xF4** в MCR11 — направления вентилей и состояние защёлок
+  (направление, выход, последний вход); старые сохранения читаются без него (состояние
+  достраивается по умолчанию).
+- **Дропы**: армед-ловушка, активный датчик и включённая защёлка дропают базовые блоки.
+
 ## Система эпох
 
 - **5 эпох**: **STONE AGE** → **COPPER AGE** (медный инструмент) → **IRON AGE** (железный слиток)
@@ -1892,7 +1922,7 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs, redstone-logic-2)
 docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs)
 ```
 

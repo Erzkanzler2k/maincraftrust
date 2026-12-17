@@ -356,6 +356,9 @@ fn mesh_from_padded_with_light(cx: i32, cz: i32, local: &[u8], sky_l: &[u8], blk
                         | CHAIR | STOOL | WARDROBE | TABLE_LAMP | FLOOR_LAMP
                         | CARPET_RED | CARPET_BLUE | CARPET_GREEN | PAINTING
                         | HOPPER | CONVEYOR | SPRINKLER | HARVESTER | TRIAL_ALTAR
+                        | REDSTONE_NOT | REDSTONE_AND | REDSTONE_OR
+                        | SPIKE_TRAP | SPIKE_TRAP_ARMED
+                        | PROX_SENSOR | PROX_SENSOR_ON | TOGGLE_OFF | TOGGLE_ON
                 ) {
                     let sky = lsamp(sky_l, px, y, pz);
                     let blk = lsamp(blk_l, px, y, pz);
@@ -667,6 +670,23 @@ fn emit_shape(
             emit_box(out_v, out_i, id, wx, y, wz, [0.15, 0.0, 0.15], [0.85, 0.72, 0.85], sky, blk);
             emit_box(out_v, out_i, id, wx, y, wz, [0.04, 0.72, 0.04], [0.96, 0.9, 0.96], sky, blk);
             emit_box(out_v, out_i, id, wx, y, wz, [0.3, 0.9, 0.3], [0.7, 0.98, 0.7], sky, blk);
+        }
+        REDSTONE_NOT | REDSTONE_AND | REDSTONE_OR | TOGGLE_OFF | TOGGLE_ON => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 0.2, 1.0], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.38, 0.2, 0.38], [0.62, 0.52, 0.62], sky, blk);
+        }
+        PROX_SENSOR | PROX_SENSOR_ON => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 0.24, 1.0], sky, blk);
+            emit_box(out_v, out_i, id, wx, y, wz, [0.3, 0.24, 0.3], [0.7, 0.72, 0.7], sky, blk);
+        }
+        SPIKE_TRAP => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 0.16, 1.0], sky, blk);
+        }
+        SPIKE_TRAP_ARMED => {
+            emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 0.16, 1.0], sky, blk);
+            for (sx, sz) in [(0.18f32, 0.18f32), (0.68, 0.18), (0.18, 0.68), (0.68, 0.68), (0.44, 0.44)] {
+                emit_box(out_v, out_i, id, wx, y, wz, [sx, 0.16, sz], [sx + 0.14, 0.58, sz + 0.14], sky, blk);
+            }
         }
         _ => emit_box(out_v, out_i, id, wx, y, wz, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], sky, blk),
     }
