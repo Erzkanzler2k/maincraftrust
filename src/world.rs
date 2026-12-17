@@ -302,6 +302,8 @@ pub enum Weather {
     Rain,
     Thunder,
     Fog,
+    Blizzard,
+    Hail,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -432,6 +434,8 @@ pub struct World {
     pub crop_growth: HashMap<(i32, i32, i32), f32>,
     /// conveyor belt facing (HORIZ_FACING index) keyed by base position
     pub conveyors: HashMap<(i32, i32, i32), u8>,
+    /// surface water cells frozen by winter weather (thawed back to water in spring/summer)
+    pub frozen_ice: HashSet<(i32, i32, i32)>,
     /// village reputation keyed by region cell (rx, rz); higher = discounts, low = refusal
     pub reputation: HashMap<(i32, i32), i32>,
     /// persisted villager trade states: (rx, rz, villager index, offer index) -> (uses, demand)
@@ -496,6 +500,7 @@ impl World {
             weather_forced: None,
             crop_growth: HashMap::new(),
             conveyors: HashMap::new(),
+            frozen_ice: HashSet::new(),
             reputation: HashMap::new(),
             trade_states: HashMap::new(),
             observers: HashMap::new(),
@@ -7978,6 +7983,18 @@ impl World {
                 out.push(self.conveyors[&k] % 4);
             }
         }
+        // winter-frozen surface water cells (tag 0xF3; omitted when nothing is frozen)
+        if !self.frozen_ice.is_empty() {
+            out.push(0xF3);
+            let mut keys: Vec<(i32, i32, i32)> = self.frozen_ice.iter().copied().collect();
+            keys.sort();
+            out.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+            for k in keys {
+                out.extend_from_slice(&k.0.to_le_bytes());
+                out.extend_from_slice(&k.1.to_le_bytes());
+                out.extend_from_slice(&k.2.to_le_bytes());
+            }
+        }
         out
     }
 
@@ -8521,6 +8538,17 @@ impl World {
                 world.conveyors.insert((x, y, z), facing);
             }
         }
+        // optional trailing frozen-ice section (tag 0xF3)
+        if r.pos < data.len() && data[r.pos] == 0xF3 {
+            r.pos += 1;
+            let n = u32::from_le_bytes(r.take(4)?.try_into().ok()?).min(100_000);
+            for _ in 0..n {
+                let x = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let y = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let z = i32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                world.frozen_ice.insert((x, y, z));
+            }
+        }
         if !is_mcr11 {
             // legacy saves used item ids 100..153 which now overlap the block registry
             fn mig(s: &mut Option<crate::items::ItemStack>) {
@@ -8554,6 +8582,55 @@ impl World {
         Some((world, player, mobs, other))
     }
 
+    /// Seasonal freeze/thaw near (cx, cy, cz): winter slowly freezes exposed water surfaces
+    /// into ice (tracked in `frozen_ice`); spring/summer thaw the tracked cells back to water.
+    /// Returns changed (position, new block) pairs for network sync/particles.
+    pub fn tick_seasonal_ice(&mut self, cx: i32, cy: i32, cz: i32, radius: i32) -> Vec<((i32, i32, i32), u8)> {
+        let mut changes = Vec::new();
+        if self.dimension != Dimension::Overworld {
+            return changes;
+        }
+        match self.season() {
+            Season::Winter => {
+                let mut freeze = Vec::new();
+                for z in (cz - radius)..=(cz + radius) {
+                    for x in (cx - radius)..=(cx + radius) {
+                        if !self.is_loaded(x, z) {
+                            continue;
+                        }
+                        for y in (cy - 4)..=(cy + 4) {
+                            if self.get_block(x, y, z) == WATER && self.get_block(x, y + 1, z) == AIR {
+                                let h = hash2(x, z.wrapping_add(y * 31), self.seed.wrapping_add(0x1CE));
+                                if (h % 100) < 9 {
+                                    freeze.push((x, y, z));
+                                }
+                            }
+                        }
+                    }
+                }
+                for (x, y, z) in freeze {
+                    if self.get_block(x, y, z) == WATER && self.set_block(x, y, z, ICE) {
+                        self.frozen_ice.insert((x, y, z));
+                        changes.push(((x, y, z), ICE));
+                    }
+                }
+            }
+            Season::Spring | Season::Summer => {
+                let cells: Vec<(i32, i32, i32)> = self.frozen_ice.iter().copied().collect();
+                for (x, y, z) in cells {
+                    if self.is_loaded(x, z) && self.get_block(x, y, z) == ICE {
+                        if self.set_block(x, y, z, WATER) {
+                            changes.push(((x, y, z), WATER));
+                        }
+                    }
+                    self.frozen_ice.remove(&(x, y, z));
+                }
+            }
+            _ => {}
+        }
+        changes
+    }
+
     /// Planted crops grow through three stages on a timer, sped or slowed by the season,
     /// daylight and whether they still stand on farmland. Returns (pos, new block) changes.
     pub fn tick_crops(&mut self, dt: f32) -> Vec<((i32, i32, i32), u8)> {
@@ -8569,6 +8646,11 @@ impl World {
             Season::Winter => 0.25,
         };
         let light_mult = 0.55 + 0.45 * self.daylight();
+        let weather_mult = match self.weather() {
+            Weather::Rain | Weather::Thunder | Weather::Hail => 1.2,
+            Weather::Blizzard => 0.5,
+            _ => 1.0,
+        };
         let mut remove = Vec::new();
         let keys: Vec<(i32, i32, i32)> = self.crop_growth.keys().copied().collect();
         for pos in keys {
@@ -8581,7 +8663,7 @@ impl World {
             let rate = if on_farm { 1.0 } else { 0.25 };
             let mut advance = false;
             if let Some(g) = self.crop_growth.get_mut(&pos) {
-                *g += dt * season_mult * light_mult * rate;
+                *g += dt * season_mult * light_mult * rate * weather_mult;
                 if *g >= stage_secs {
                     *g = 0.0;
                     advance = true;
@@ -8630,6 +8712,12 @@ impl World {
     pub fn is_foggy(&self) -> bool {
         self.dimension == Dimension::Overworld && self.weather() == Weather::Fog
     }
+    pub fn is_blizzard(&self) -> bool {
+        self.dimension == Dimension::Overworld && self.weather() == Weather::Blizzard
+    }
+    pub fn is_hail(&self) -> bool {
+        self.dimension == Dimension::Overworld && self.weather() == Weather::Hail
+    }
 
     /// Weather for the current time: deterministic 300 s cycles from the seed, weighted by the
     /// season (spring rain, sunny summer, foggy autumn, snowy/foggy winter), or the override.
@@ -8646,11 +8734,13 @@ impl World {
             Season::Spring => match h {
                 0 => Weather::Thunder,
                 1..=3 => Weather::Rain,
+                4 => Weather::Hail,
                 _ => Weather::Clear,
             },
             Season::Summer => match h {
                 0 => Weather::Thunder,
                 1..=2 => Weather::Rain,
+                3 => Weather::Hail,
                 _ => Weather::Clear,
             },
             Season::Autumn => match h {
@@ -8663,6 +8753,7 @@ impl World {
                 0 => Weather::Thunder,
                 1..=3 => Weather::Rain,
                 4..=5 => Weather::Fog,
+                6..=7 => Weather::Blizzard,
                 _ => Weather::Clear,
             },
         }
@@ -8686,21 +8777,27 @@ impl World {
 
     /// What falls from the sky at (x, z): none in dry biomes or the Nether, snow in cold biomes.
     pub fn precip_at(&self, x: i32, z: i32) -> Precip {
+        let weather = self.weather();
         if self.dimension != Dimension::Overworld
-            || matches!(self.weather(), Weather::Clear | Weather::Fog)
+            || matches!(weather, Weather::Clear | Weather::Fog)
         {
             return Precip::None;
         }
         let winter = self.season() == Season::Winter;
-        match self.column_info(x, z).biome {
-            Biome::Desert | Biome::Badlands | Biome::Savanna => Precip::None,
+        let biome = self.column_info(x, z).biome;
+        if matches!(biome, Biome::Desert | Biome::Badlands | Biome::Savanna | Biome::VolcanicWastes) {
+            return Precip::None;
+        }
+        if weather == Weather::Blizzard {
+            return Precip::Snow;
+        }
+        match biome {
             Biome::Snowy | Biome::Taiga | Biome::FrozenOcean | Biome::Glacier => Precip::Snow,
-            Biome::VolcanicWastes => Precip::None,
             _ => {
-                if winter {
-                    Precip::Snow
-                } else {
+                if weather == Weather::Hail || !winter {
                     Precip::Rain
+                } else {
+                    Precip::Snow
                 }
             }
         }
@@ -10465,7 +10562,7 @@ mod tests {
             let kind = w.weather();
             let idx = match kind {
                 Weather::Clear | Weather::Fog => 0,
-                Weather::Rain => 1,
+                Weather::Rain | Weather::Hail | Weather::Blizzard => 1,
                 Weather::Thunder => 2,
             };
             seen[idx] = true;
@@ -10478,7 +10575,7 @@ mod tests {
             }
             // just after the cycle boundary the ramp is near zero
             w.time = cycle as f64 * WEATHER_PERIOD + 1.0;
-            if matches!(w.weather(), Weather::Rain | Weather::Thunder) {
+            if matches!(w.weather(), Weather::Rain | Weather::Thunder | Weather::Hail | Weather::Blizzard) {
                 assert!(w.precipitation_intensity() < 0.1, "rain ramps in from zero");
                 saw_ramp = true;
             }
@@ -10922,6 +11019,75 @@ mod tests {
         }
         assert!(sand > 50 && gold >= 5 && chests == 1, "arena blocks: sand {sand} gold {gold} chests {chests}");
         assert!(w.arena_contains(ax, az) && !w.arena_contains(ax + 60, az + 60));
+    }
+
+    #[test]
+    fn blizzard_hail_and_seasonal_ice() {
+        let mut w = World::new(42);
+        // scan once for a plains and a desert column
+        let mut plains = None;
+        let mut desert = None;
+        'scan: for z in (0..1600).step_by(24) {
+            for x in (0..1600).step_by(24) {
+                match w.column_info(x, z).biome {
+                    Biome::Plains if plains.is_none() => plains = Some((x, z)),
+                    Biome::Desert if desert.is_none() => desert = Some((x, z)),
+                    _ => {}
+                }
+                if plains.is_some() && desert.is_some() {
+                    break 'scan;
+                }
+            }
+        }
+        let plains = plains.expect("plains");
+        let desert = desert.expect("desert");
+        // winter blizzard: snow everywhere except dry biomes
+        w.time = 12.0 * DAY_LENGTH + 150.0;
+        w.force_weather(Some(Weather::Blizzard));
+        assert!(w.is_blizzard());
+        assert_eq!(w.precip_at(plains.0, plains.1), Precip::Snow);
+        assert_eq!(w.precip_at(desert.0, desert.1), Precip::None);
+        assert!(w.precipitation_intensity() > 0.0);
+        // spring hail: falls as rain-type precip in temperate biomes, none in desert
+        w.time = 150.0;
+        w.force_weather(Some(Weather::Hail));
+        assert!(w.is_hail());
+        assert_eq!(w.precip_at(plains.0, plains.1), Precip::Rain);
+        assert_eq!(w.precip_at(desert.0, desert.1), Precip::None);
+        w.force_weather(None);
+        // seasonal ice: winter freezes exposed water near the player, spring thaws it back
+        let mut w = World::new(7);
+        w.ensure_chunk(0, 0);
+        w.time = 12.5 * DAY_LENGTH;
+        for z in 4..=12 {
+            for x in 4..=12 {
+                for y in 88..=92 {
+                    w.set_block(x, y, z, AIR);
+                }
+                w.set_block(x, 89, z, STONE);
+                w.set_block(x, 90, z, WATER);
+                w.set_block(x, 91, z, AIR);
+            }
+        }
+        w.tick_seasonal_ice(8, 90, 8, 6);
+        assert!(!w.frozen_ice.is_empty(), "winter should freeze some exposed water cells");
+        let frozen = *w.frozen_ice.iter().next().unwrap();
+        assert_eq!(w.get_block(frozen.0, frozen.1, frozen.2), ICE);
+        // save roundtrip keeps frozen cells
+        let pl = crate::player::Player::new(w.spawn);
+        let data = w.encode_save(&crate::player::PlayerSave::from_player(&pl), &[]);
+        let path = std::env::temp_dir().join(format!("mcr_ice_save_{}.bin", std::process::id()));
+        std::fs::write(&path, &data).unwrap();
+        let (mut loaded, _, _, _) = World::load_full(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(loaded.frozen_ice.contains(&frozen));
+        // spring thaw: tracked ice returns to water
+        loaded.ensure_chunk(0, 0);
+        loaded.time = 0.5 * DAY_LENGTH;
+        let changes = loaded.tick_seasonal_ice(8, 90, 8, 6);
+        assert_eq!(loaded.get_block(frozen.0, frozen.1, frozen.2), WATER);
+        assert!(changes.iter().any(|&(p, id)| p == frozen && id == WATER));
+        assert!(loaded.frozen_ice.is_empty());
     }
 
     #[test]

@@ -2767,6 +2767,40 @@ pub fn ruins_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
     chest
 }
 
+/// Winter gift chest: festive food, snow blocks and a small present or two.
+pub fn winter_gift_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
+    use crate::noise::hash3;
+    fn put(rng: &mut Rng, chest: &mut ChestState, id: u16, count: u8) {
+        let stack = ItemStack::new(id, count.max(1));
+        let mut slot = rng.int(CHEST_SIZE as i32) as usize;
+        for _ in 0..CHEST_SIZE {
+            if chest.slots[slot].is_none() {
+                chest.slots[slot] = Some(stack);
+                return;
+            }
+            slot = (slot + 1) % CHEST_SIZE;
+        }
+    }
+    let mut rng = Rng::new((hash3(x, y, z, seed.wrapping_add(0x61F7)) as u64) | 1);
+    let mut chest = ChestState::default();
+    let cookies = 3 + rng.int(4) as u8;
+    put(&mut rng, &mut chest, ITEM_COOKIE, cookies);
+    put(&mut rng, &mut chest, ITEM_GOLDEN_BREAD, 1);
+    let gold = 2 + rng.int(2) as u8;
+    put(&mut rng, &mut chest, ITEM_GOLD_INGOT, gold);
+    let ice = 4 + rng.int(5) as u8;
+    put(&mut rng, &mut chest, ICE as u16, ice);
+    let snow = 4 + rng.int(5) as u8;
+    put(&mut rng, &mut chest, SNOW as u16, snow);
+    if rng.int(2) == 0 {
+        let fw = 2 + rng.int(2) as u8;
+        put(&mut rng, &mut chest, ITEM_FIREWORK, fw);
+    }
+    if rng.int(4) == 0 { put(&mut rng, &mut chest, ITEM_DIAMOND, 1); }
+    for st in crate::mods::roll_loot("chest", &mut rng) { put(&mut rng, &mut chest, st.id, st.count); }
+    chest
+}
+
 /// Loot for any generated chest that has no stored state yet: underground chests (dungeons,
 /// mineshafts) use the deeper table, surface ones (villages) the village table.
 pub fn generated_chest_loot(seed: u32, x: i32, y: i32, z: i32) -> ChestState {
@@ -2807,6 +2841,15 @@ mod tests {
             let r = recipes().iter().find(|r| r.result.id == c).unwrap();
             assert_eq!(r.result.count, 3);
         }
+    }
+
+    #[test]
+    fn winter_gift_loot_contents() {
+        let c = winter_gift_loot(5, 10, 80, 10);
+        let slots: Vec<_> = c.slots.iter().flatten().collect();
+        assert!(slots.iter().any(|s| s.id == ITEM_COOKIE));
+        assert!(slots.iter().any(|s| s.id == ICE as u16));
+        assert!(slots.iter().any(|s| s.id == ITEM_GOLD_INGOT));
     }
 
     #[test]

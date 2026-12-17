@@ -446,6 +446,10 @@ pub struct Renderer {
     /// automation scan timers (hoppers/conveyors every 0.2 s, crop machines every 1.2 s)
     auto_tick: f32,
     auto_crop_tick: f32,
+    /// winter weather: hail exposure timer, seasonal ice scan timer, winter gift cooldown
+    hail_timer: f32,
+    ice_tick: f32,
+    gift_cd: f32,
     beach_chest_cd: f32,
     festival_cd: f32,
     festival_left: f32,
@@ -1318,6 +1322,9 @@ impl Renderer {
             bottle_cd: 90.0,
             auto_tick: 0.0,
             auto_crop_tick: 0.0,
+            hail_timer: 0.0,
+            ice_tick: 0.0,
+            gift_cd: 200.0,
             beach_chest_cd: 120.0,
             festival_cd: 160.0,
             festival_left: 0.0,
@@ -1818,6 +1825,9 @@ impl Renderer {
         self.bottle_cd = 90.0;
         self.auto_tick = 0.0;
         self.auto_crop_tick = 0.0;
+        self.hail_timer = 0.0;
+        self.ice_tick = 0.0;
+        self.gift_cd = 200.0;
         self.beach_chest_cd = 120.0;
         self.festival_cd = 160.0;
         self.festival_left = 0.0;
@@ -5340,9 +5350,11 @@ impl Renderer {
                 let pz = self.player.pos.z.floor() as i32;
                 let kind = self.world.precip_at(px, pz);
                 if kind != crate::world::Precip::None {
-                    let want = ((precip_now * dt * 260.0) as usize
+                    let wnow = self.world.weather();
+                    let density = if wnow == crate::world::Weather::Blizzard { 420.0 } else { 260.0 };
+                    let want = ((precip_now * dt * density) as usize
                         + if self.mob_rng.f32() < precip_now * 0.6 { 1 } else { 0 })
-                    .min(14);
+                    .min(18);
                     for _ in 0..want {
                         let dx = self.mob_rng.range(-11.0, 11.0);
                         let dz = self.mob_rng.range(-11.0, 11.0);
@@ -5354,26 +5366,52 @@ impl Renderer {
                         }
                         match kind {
                             crate::world::Precip::Rain => {
-                                let life = 0.55;
-                                self.particles.push(Particle {
-                                    pos: Vec3::new(x, y, z),
-                                    vel: Vec3::new(1.2, -17.0, 0.5),
-                                    life,
-                                    max_life: life,
-                                    color: [0.55, 0.68, 0.95, 1.0],
-                                    gravity: 16.0,
-                                });
+                                if wnow == crate::world::Weather::Hail {
+                                    // hail: small hard ice pellets falling fast and slanted
+                                    let life = 0.5;
+                                    self.particles.push(Particle {
+                                        pos: Vec3::new(x, y, z),
+                                        vel: Vec3::new(2.6, -22.0, 1.2),
+                                        life,
+                                        max_life: life,
+                                        color: [0.82, 0.88, 0.96, 1.0],
+                                        gravity: 20.0,
+                                    });
+                                } else {
+                                    let life = 0.55;
+                                    self.particles.push(Particle {
+                                        pos: Vec3::new(x, y, z),
+                                        vel: Vec3::new(1.2, -17.0, 0.5),
+                                        life,
+                                        max_life: life,
+                                        color: [0.55, 0.68, 0.95, 1.0],
+                                        gravity: 16.0,
+                                    });
+                                }
                             }
                             crate::world::Precip::Snow => {
-                                let life = 1.8;
-                                self.particles.push(Particle {
-                                    pos: Vec3::new(x, y, z),
-                                    vel: Vec3::new(0.5, -2.3, 0.3),
-                                    life,
-                                    max_life: life,
-                                    color: [0.95, 0.97, 1.0, 1.0],
-                                    gravity: 4.0,
-                                });
+                                if wnow == crate::world::Weather::Blizzard {
+                                    // blizzard: dense wind-driven snow streaks
+                                    let life = 1.1;
+                                    self.particles.push(Particle {
+                                        pos: Vec3::new(x, y, z),
+                                        vel: Vec3::new(4.8, -4.2, 1.8),
+                                        life,
+                                        max_life: life,
+                                        color: [0.96, 0.98, 1.0, 1.0],
+                                        gravity: 2.2,
+                                    });
+                                } else {
+                                    let life = 1.8;
+                                    self.particles.push(Particle {
+                                        pos: Vec3::new(x, y, z),
+                                        vel: Vec3::new(0.5, -2.3, 0.3),
+                                        life,
+                                        max_life: life,
+                                        color: [0.95, 0.97, 1.0, 1.0],
+                                        gravity: 4.0,
+                                    });
+                                }
                             }
                             _ => {}
                         }
@@ -5423,6 +5461,39 @@ impl Renderer {
                 }
             } else {
                 self.lightning_timer = self.lightning_timer.min(1.5);
+            }
+            // hail pelts an exposed player
+            if self.world.is_hail() && precip_now > 0.3 && self.player.mode != GameMode::Creative
+                && self.world.exposed_to_sky(self.player.pos.x.floor() as i32, (self.player.pos.y + 1.0).floor() as i32, self.player.pos.z.floor() as i32)
+            {
+                self.hail_timer += dt;
+                if self.hail_timer >= 2.2 {
+                    self.hail_timer = 0.0;
+                    self.player.damage(1.0);
+                }
+            } else {
+                self.hail_timer = 0.0;
+            }
+            // seasonal surface water freeze (winter) / thaw (spring/summer), host/local only
+            if self.world.dimension == Dimension::Overworld && !self.net_is_client() {
+                self.ice_tick += dt;
+                if self.ice_tick >= 1.5 {
+                    self.ice_tick = 0.0;
+                    let (ix, iy, iz) = (
+                        self.player.pos.x.floor() as i32,
+                        self.player.pos.y.floor() as i32,
+                        self.player.pos.z.floor() as i32,
+                    );
+                    let changes = self.world.tick_seasonal_ice(ix, iy, iz, 10);
+                    for ((x, y, z), id) in changes {
+                        self.net_block_changed(x, y, z, id);
+                        let dx = x as f32 + 0.5 - self.player.pos.x;
+                        let dz = z as f32 + 0.5 - self.player.pos.z;
+                        if dx * dx + dz * dz < 18.0 * 18.0 && self.mob_rng.f32() < 0.35 {
+                            self.spawn_particles_at(Vec3::new(x as f32 + 0.5, y as f32 + 0.6, z as f32 + 0.5), def(id).top, 2);
+                        }
+                    }
+                }
             }
             let smelted = self.world.tick_furnaces(dt);
             for p in smelted {
@@ -6080,6 +6151,72 @@ impl Renderer {
                     self.toast = Some(("WILD BLOOM!".into(), 2.6));
                 } else {
                     self.bloom_cd = 20.0;
+                }
+            }
+        }
+
+        // ---- winter gift chest appears on a nearby land spot during winter ----
+        if self.world.dimension == Dimension::Overworld
+            && self.world.season() == crate::world::Season::Winter
+            && !self.net_is_client()
+        {
+            if self.gift_cd > 0.0 {
+                self.gift_cd -= dt;
+            }
+            if self.gift_cd <= 0.0 {
+                let p = self.player.pos;
+                let mut placed = None;
+                for _ in 0..26 {
+                    let ang = self.mob_rng.f32() * std::f32::consts::TAU;
+                    let dist = 10.0 + self.mob_rng.f32() * 22.0;
+                    let x = (p.x + ang.cos() * dist).floor() as i32;
+                    let z = (p.z + ang.sin() * dist).floor() as i32;
+                    if !self.world.is_loaded(x, z) {
+                        continue;
+                    }
+                    let col = self.world.column_info(x, z);
+                    if matches!(
+                        col.biome,
+                        crate::world::Biome::Ocean
+                            | crate::world::Biome::FrozenOcean
+                            | crate::world::Biome::Beach
+                            | crate::world::Biome::Swamp
+                            | crate::world::Biome::VolcanicWastes
+                    ) || col.height < crate::world::SEA_LEVEL + 1
+                        || col.height > crate::world::WORLD_HEIGHT as i32 - 6
+                    {
+                        continue;
+                    }
+                    let h = col.height;
+                    let surf = self.world.get_block(x, h, z);
+                    if !is_solid(surf) || is_liquid(surf) || is_plant(surf) {
+                        continue;
+                    }
+                    if self.world.get_block(x, h + 1, z) != AIR || self.world.get_block(x, h + 2, z) != AIR {
+                        continue;
+                    }
+                    placed = Some((x, h + 1, z));
+                    break;
+                }
+                if let Some((x, y, z)) = placed {
+                    if self.world.set_block(x, y, z, CHEST) {
+                        let loot = items::winter_gift_loot(self.world.seed, x, y, z);
+                        self.world.chests.insert((x, y, z), loot);
+                        self.net_block_changed(x, y, z, CHEST);
+                        let c = Vec3::new(x as f32 + 0.5, y as f32 + 0.7, z as f32 + 0.5);
+                        let dx = x as f32 - p.x;
+                        let dz = z as f32 - p.z;
+                        let dir = items::compass_direction(dx, dz);
+                        let dist = (dx * dx + dz * dz).sqrt();
+                        self.toast = Some((format!("WINTER GIFT: {} {:.0}m", dir, dist), 3.0));
+                        self.audio.play(Sfx::Craft, Some(c));
+                        self.spawn_particles_at(c, atlas::t::SNOW, 10);
+                        self.gift_cd = 480.0 + self.mob_rng.f32() * 240.0;
+                    } else {
+                        self.gift_cd = 15.0;
+                    }
+                } else {
+                    self.gift_cd = 15.0;
                 }
             }
         }
@@ -9068,6 +9205,16 @@ impl Renderer {
                 fog_color[i] += (grey[i].min(1.0) - fog_color[i]) * k;
             }
             fog_end *= 1.0 - 0.22 * precip;
+            let w = self.world.weather();
+            if w == crate::world::Weather::Blizzard {
+                let dimf = 0.35 + 0.65 * daylight.min(1.0);
+                fog_color = [0.72 * dimf, 0.78 * dimf, 0.86 * dimf];
+                fog_end *= 0.72;
+            } else if w == crate::world::Weather::Hail {
+                for c in fog_color.iter_mut() {
+                    *c *= 0.86;
+                }
+            }
         }
         if !dark_dim && !aether && !underwater && self.world.is_foggy() {
             // seasonal fog bank: thick close mist, warm grey in autumn, pale blue in winter

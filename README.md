@@ -1019,6 +1019,29 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   автоматически мигрируются при загрузке. Формат сохранения — **MCR11** (магия `MCRB`);
   старые MCR1–MCR10 читаются.
 
+## Погода и сезоны 2
+
+- **Новая погода**:
+  - **Blizzard** (зима, 20% циклов): плотный ветреный снег (в 1.6× больше частиц,
+    скорость по ветру), бело-синий густой туман (дальность обзора ~0.72 от обычной);
+    осадки — снег во всех биомах кроме пустынь/бедлендов/саванны/Volcanic Wastes;
+    рост культур замедляется вдвое.
+  - **Hail** (весна 10%, лето 10%): быстрые белые ледяные градины под углом, серый
+    туман; вскрытый град наносит игроку 1 HP раз в 2.2 с (не в креативе); рост культур
+    ускоряется на 20% (как под дождём/грозой).
+  - Распределение по сезонам обновлено: весна — гроза 10%, дождь 30%, град 10%; лето —
+    гроза 10%, дождь 20%, град 10%; осень — дождь 30%, гроза 10%, туман 10%; зима — дождь/
+    снег 30%, гроза 10%, туман 20%, метель 20%.
+- **Влияние на урожай**: дождь, гроза и град ускоряют рост посаженных культур ×1.2,
+  метель замедляет ×0.5 (в дополнение к сезонным множителям и дню/ночи).
+- **Ледостав**: зимой открытые поверхности воды вокруг игрока медленно замерзают в **лёд**
+  (каждые 1.5 с в радиусе 10 блоков часть клеток; замороженные клетки запоминаются и
+  сохраняются секцией `0xF3`); весной и летом весь этот лёд тает обратно в воду
+  (синхронизируется правками блоков в LAN).
+- **Зимний подарок**: зимой раз в ~8–12 мин неподалёку на суше появляется праздничный
+  **сундук** с печеньем, Golden Bread, золотом, льдом/снегом, иногда фейерверками или
+  алмазом; тост `WINTER GIFT: NE 20m`; сундук синхронизируется в LAN.
+
 ## Инженерия и автоматизация
 
 - **Новые блоки (170–173; слоты модов сдвинуты на 174–178)**:
@@ -1775,8 +1798,8 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation)
-docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2)
+docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2)
 ```
 
 ## Чего пока нет
