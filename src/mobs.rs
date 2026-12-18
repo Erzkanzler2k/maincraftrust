@@ -651,6 +651,8 @@ pub struct Mob {
     pub wander_dir: Vec3,
     pub walking: bool,
     pub walk_phase: f32,
+    /// free-running animation clock (idle tail/ear/head motion; not persisted)
+    pub anim_time: f32,
     pub hurt_timer: f32,
     pub attack_cooldown: f32,
     pub flee_timer: f32,
@@ -689,6 +691,7 @@ impl Mob {
             wander_dir: Vec3::ZERO,
             walking: false,
             walk_phase: 0.0,
+            anim_time: 0.0,
             hurt_timer: 0.0,
             attack_cooldown: 0.0,
             flee_timer: 0.0,
@@ -1012,6 +1015,7 @@ pub fn update_mobs(world: &mut World, mobs: &mut Vec<Mob>, player: &mut Player, 
         .collect();
 
     for m in mobs.iter_mut() {
+        m.anim_time += dt;
         m.hurt_timer = (m.hurt_timer - dt).max(0.0);
         m.attack_cooldown = (m.attack_cooldown - dt).max(0.0);
         m.flee_timer = (m.flee_timer - dt).max(0.0);
@@ -1975,11 +1979,214 @@ pub fn try_spawn_end(world: &World, mobs: &mut Vec<Mob>, player_pos: Vec3, rng: 
 }
 
 /// Build vertices/indices for all mobs into the shared dynamic buffers.
+/// One mob-local box: size around `center`, rotated around `pivot` by rx (pitch), ry (yaw)
+/// and rz (roll), then yawed into the world and translated to `base`.
+#[allow(clippy::too_many_arguments)]
+fn push_cat_box(
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    base: Vec3,
+    yaw: f32,
+    center: [f32; 3],
+    size: [f32; 3],
+    tile: u8,
+    pivot: [f32; 3],
+    rx: f32,
+    ry: f32,
+    rz: f32,
+    bright: f32,
+) {
+    let (sin_y, cos_y) = yaw.sin_cos();
+    let (sx, cx) = rx.sin_cos();
+    let (sy, cy) = ry.sin_cos();
+    let (sz, cz) = rz.sin_cos();
+    for d in 0..6 {
+        let corners = CORNERS[d];
+        let uv_set = if d == 2 || d == 3 { FLAT_UV } else { SIDE_UV };
+        let start = verts.len() as u32;
+        if start + 4 > 65000 {
+            return;
+        }
+        for k in 0..4 {
+            let c = corners[k];
+            let mut lx = center[0] + (c[0] as f32 - 0.5) * size[0];
+            let mut ly = center[1] + (c[1] as f32 - 0.5) * size[1];
+            let mut lz = center[2] + (c[2] as f32 - 0.5) * size[2];
+            // rotate around the pivot: roll (z), then pitch (x), then yaw (y)
+            if rz != 0.0 {
+                let dx = lx - pivot[0];
+                let dy = ly - pivot[1];
+                lx = pivot[0] + dx * cz - dy * sz;
+                ly = pivot[1] + dx * sz + dy * cz;
+            }
+            if rx != 0.0 {
+                let dy = ly - pivot[1];
+                let dz = lz - pivot[2];
+                ly = pivot[1] + dy * cx - dz * sx;
+                lz = pivot[2] + dy * sx + dz * cx;
+            }
+            if ry != 0.0 {
+                let dx = lx - pivot[0];
+                let dz = lz - pivot[2];
+                lx = pivot[0] + dx * cy + dz * sy;
+                lz = pivot[2] - dx * sy + dz * cy;
+            }
+            let wx = lx * cos_y + lz * sin_y;
+            let wz = -lx * sin_y + lz * cos_y;
+            verts.push(Vertex {
+                pos: [base.x + wx, base.y + ly, base.z + wz],
+                uv: tile_uv(tile, uv_set[k][0], uv_set[k][1]),
+                light: FACE_SHADE[d] * bright,
+                wave: 0.0,
+                sky: 1.0,
+                blk: 0.0,
+            });
+        }
+        indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+    }
+}
+
+/// Cat / fox head group: head, white muzzle, nose, eyes, cheek fluff and twitching ears.
+/// `look_yaw` turns the head around the neck, `nod` pitches it, `flick` twitches the ears.
+#[allow(clippy::too_many_arguments)]
+fn push_cat_head(
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    base: Vec3,
+    yaw: f32,
+    center: [f32; 3],
+    look_yaw: f32,
+    nod: f32,
+    flick: &dyn Fn(f32) -> f32,
+    orange: u8,
+    white: u8,
+    dark: u8,
+    bright: f32,
+) {
+    let neck = [center[0], center[1] - 0.12, center[2] - 0.16];
+    let mut part = |off: [f32; 3], size: [f32; 3], tile: u8, rx: f32, ry: f32, rz: f32, pivot: [f32; 3]| {
+        push_cat_box(
+            verts, indices, base, yaw,
+            [center[0] + off[0], center[1] + off[1], center[2] + off[2]],
+            size, tile, pivot, rx, ry, rz, bright,
+        );
+    };
+    // head block
+    part([0.0, 0.0, 0.0], [0.32, 0.28, 0.28], orange, nod, look_yaw, 0.0, neck);
+    // white muzzle and dark nose
+    part([0.0, -0.06, 0.17], [0.17, 0.13, 0.12], white, nod, look_yaw, 0.0, neck);
+    part([0.0, -0.02, 0.24], [0.07, 0.055, 0.045], dark, nod, look_yaw, 0.0, neck);
+    // eyes
+    part([-0.10, 0.05, 0.145], [0.05, 0.065, 0.03], dark, nod, look_yaw, 0.0, neck);
+    part([0.10, 0.05, 0.145], [0.05, 0.065, 0.03], dark, nod, look_yaw, 0.0, neck);
+    // cheek fluff
+    part([-0.185, -0.045, 0.01], [0.06, 0.12, 0.14], orange, nod, look_yaw, 0.0, neck);
+    part([0.185, -0.045, 0.01], [0.06, 0.12, 0.14], orange, nod, look_yaw, 0.0, neck);
+    // ears: orange base + dark tip, each twitching independently
+    let fl = flick(0.0);
+    let fr = flick(2.3);
+    let ear_l = [center[0] - 0.11, center[1] + 0.06, center[2] - 0.05];
+    let ear_r = [center[0] + 0.11, center[1] + 0.06, center[2] - 0.05];
+    part([-0.11, 0.20, -0.05], [0.10, 0.15, 0.06], orange, nod, look_yaw, 0.16 + fl, ear_l);
+    part([-0.115, 0.285, -0.05], [0.06, 0.09, 0.05], dark, nod, look_yaw, 0.16 + fl, ear_l);
+    part([0.11, 0.20, -0.05], [0.10, 0.15, 0.06], orange, nod, look_yaw, -0.16 - fr, ear_r);
+    part([0.115, 0.285, -0.05], [0.06, 0.09, 0.05], dark, nod, look_yaw, -0.16 - fr, ear_r);
+}
+
+/// Fox-coloured cat with a lively procedural animation: walking legs with paws, body bob,
+/// head look-around and nod, ear flicks, a three-segment wagging tail with a white tip, and a
+/// proper sitting pose (haunches down, front legs straight, tail curled on the ground).
+fn build_cat_mesh(m: &Mob, verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    use crate::atlas::t;
+    let bright = if m.hurt_timer > 0.0 { 1.35 } else { 1.0 };
+    let orange = t::WOOL_WHITE + 2;
+    let white = t::WOOL_WHITE;
+    let dark = t::WOOL_WHITE + 7;
+    let base = m.pos;
+    let yaw = m.yaw;
+    let time = m.anim_time;
+    let sitting = m.sitting;
+    let walking = m.walking && !sitting;
+    let ph = m.walk_phase;
+    // idle head look-around, walking nod
+    let look_yaw = if walking { 0.0 } else { (time * 0.55).sin() * 0.30 };
+    let nod = if walking { (ph * 2.0).sin() * 0.05 } else { (time * 1.1).sin() * 0.02 };
+    let flick = |off: f32| -> f32 {
+        let a = (time * 0.7 + off).sin();
+        if a > 0.92 { (a - 0.92) / 0.08 * 0.30 } else { 0.0 }
+    };
+    let wag = if sitting {
+        (time * 1.5).sin() * 0.30
+    } else {
+        (time * (if walking { 3.2 } else { 2.0 })).sin() * (if walking { 0.42 } else { 0.26 })
+    };
+    if sitting {
+        // haunches / upright torso, white chest
+        let body_pivot = [0.0, 0.24, -0.15];
+        push_cat_box(verts, indices, base, yaw, [0.0, 0.30, -0.10], [0.36, 0.44, 0.46], orange, body_pivot, -0.28, 0.0, 0.0, bright);
+        push_cat_box(verts, indices, base, yaw, [0.0, 0.36, 0.15], [0.28, 0.34, 0.12], white, body_pivot, -0.28, 0.0, 0.0, bright);
+        for sx in [-0.10f32, 0.10] {
+            push_cat_box(verts, indices, base, yaw, [sx, 0.19, 0.20], [0.10, 0.38, 0.10], orange, [sx, 0.38, 0.20], 0.0, 0.0, 0.0, bright);
+            push_cat_box(verts, indices, base, yaw, [sx, 0.035, 0.23], [0.11, 0.07, 0.14], dark, [sx, 0.38, 0.20], 0.0, 0.0, 0.0, bright);
+        }
+        for sx in [-0.18f32, 0.18] {
+            push_cat_box(verts, indices, base, yaw, [sx, 0.12, -0.08], [0.10, 0.22, 0.30], orange, [sx, 0.20, -0.08], 0.0, 0.0, 0.0, bright);
+            push_cat_box(verts, indices, base, yaw, [sx * 0.85, 0.04, 0.07], [0.10, 0.07, 0.15], dark, [sx, 0.20, -0.08], 0.0, 0.0, 0.0, bright);
+        }
+        let hb = (time * 1.1).sin() * 0.012;
+        push_cat_head(verts, indices, base, yaw, [0.0, 0.62 + hb, 0.16], look_yaw, nod, &flick, orange, white, dark, bright);
+        // curled tail resting on the ground, tip swaying
+        let root = [0.14, 0.07, -0.30];
+        let segs: [([f32; 3], [f32; 3], u8, f32); 3] = [
+            ([0.17, 0.08, -0.30], [0.13, 0.13, 0.16], orange, 0.3),
+            ([0.28, 0.07, -0.21], [0.13, 0.12, 0.16], orange, 0.6),
+            ([0.34, 0.07, -0.07], [0.12, 0.11, 0.16], white, 1.0),
+        ];
+        for (c, s, tile, k) in segs {
+            let cc = [c[0] + wag * 0.05 * k, c[1], c[2] + wag * 0.10 * k];
+            push_cat_box(verts, indices, base, yaw, cc, s, tile, root, 0.0, wag * k, 0.0, bright);
+        }
+        return;
+    }
+    // ---- standing / walking pose ----
+    let bob = if walking { (ph * 2.0).sin().abs() * 0.022 } else { (time * 1.3).sin() * 0.004 };
+    push_cat_box(verts, indices, base, yaw, [0.0, 0.38 + bob, 0.0], [0.32, 0.28, 0.58], orange, [0.0, 1.0, 0.0], 0.0, 0.0, 0.0, bright);
+    push_cat_box(verts, indices, base, yaw, [0.0, 0.35 + bob, 0.30], [0.26, 0.22, 0.08], white, [0.0, 1.0, 0.0], 0.0, 0.0, 0.0, bright);
+    push_cat_head(verts, indices, base, yaw, [0.0, 0.60 + bob, 0.47], look_yaw, nod, &flick, orange, white, dark, bright);
+    // legs with paws rotating around the hip, diagonal gait
+    for (sx, sz, off) in [
+        (-0.11f32, 0.20f32, 0.0f32),
+        (0.11, -0.20, 0.0),
+        (-0.11, -0.20, std::f32::consts::PI),
+        (0.11, 0.20, std::f32::consts::PI),
+    ] {
+        let sw = if walking { (ph + off).sin() * 0.62 } else { 0.0 };
+        let pivot = [sx, 0.27, sz];
+        push_cat_box(verts, indices, base, yaw, [sx, 0.15, sz], [0.10, 0.28, 0.11], orange, pivot, sw, 0.0, 0.0, bright);
+        push_cat_box(verts, indices, base, yaw, [sx, 0.04, sz + 0.02], [0.11, 0.07, 0.14], dark, pivot, sw, 0.0, 0.0, bright);
+    }
+    // fluffy raised tail: three segments, white tip, sways around the root
+    let root = [0.0, 0.42, -0.28];
+    let segs: [([f32; 3], [f32; 3], u8, f32); 3] = [
+        ([0.0, 0.45 + bob, -0.36], [0.12, 0.12, 0.20], orange, 0.55),
+        ([0.0, 0.51 + bob, -0.51], [0.13, 0.13, 0.20], orange, 0.85),
+        ([0.0, 0.58 + bob, -0.64], [0.12, 0.12, 0.16], white, 1.15),
+    ];
+    for (c, s, tile, k) in segs {
+        push_cat_box(verts, indices, base, yaw, c, s, tile, root, 0.0, wag * k, 0.0, bright);
+    }
+}
+
 pub fn build_mob_mesh(mobs: &[Mob], verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
     verts.clear();
     indices.clear();
     for m in mobs {
+        if m.kind == MobKind::Cat {
+            build_cat_mesh(m, verts, indices);
+            continue;
+        }
         let boxes = boxes_for(m.kind);
+        let bob = if m.walking { (m.walk_phase * 2.0).sin().abs() * 0.02 } else { 0.0 };
         let sin_y = m.yaw.sin();
         let cos_y = m.yaw.cos();
         let hurt = m.hurt_timer > 0.0;
@@ -2027,6 +2234,9 @@ pub fn build_mob_mesh(mobs: &[Mob], verts: &mut Vec<Vertex>, indices: &mut Vec<u
                     let wz = -lx * sin_y + lz * cos_y;
                     lx = m.pos.x + wx;
                     lz = m.pos.z + wz;
+                    if b.swing == 0 {
+                        ly += bob;
+                    }
                     ly += m.pos.y;
                     verts.push(Vertex {
                         pos: [lx, ly, lz],
@@ -2074,6 +2284,51 @@ mod tests {
             }
         }
         (w, y)
+    }
+
+    #[test]
+    fn fox_cat_mesh_animates_standing_walking_and_sitting() {
+        let pos = Vec3::new(4.0, 70.0, -3.0);
+        let mut m = Mob::new(MobKind::Cat, pos);
+        let mesh = |m: &Mob| {
+            let mut v = Vec::new();
+            let mut i = Vec::new();
+            build_mob_mesh(std::slice::from_ref(m), &mut v, &mut i);
+            assert!(!v.is_empty() && !i.is_empty(), "cat mesh is empty");
+            assert!(v.iter().all(|x| x.pos.iter().all(|c| c.is_finite())), "non-finite vertex");
+            assert!(v.iter().all(|x| x.uv[0] >= 0.0 && x.uv[0] <= 1.0 && x.uv[1] >= 0.0 && x.uv[1] <= 1.0));
+            assert!(i.iter().all(|&k| (k as usize) < v.len()));
+            // mesh stays local to the mob's feet (no wild offsets)
+            for vx in &v {
+                assert!((vx.pos[0] - pos.x).abs() < 1.0 && (vx.pos[2] - pos.z).abs() < 1.0);
+                assert!(vx.pos[1] >= pos.y - 0.05 && vx.pos[1] <= pos.y + 1.2);
+            }
+            v
+        };
+        // idle: tail/head/ear animation changes vertices over time
+        let idle_a = mesh(&m);
+        m.anim_time = 2.4;
+        let idle_b = mesh(&m);
+        let max_move = idle_a.iter().zip(&idle_b).map(|(a, b)| (a.pos[1] - b.pos[1]).abs() + (a.pos[0] - b.pos[0]).abs()).fold(0.0f32, f32::max);
+        assert!(max_move > 0.002, "idle cat must have living tail/head/ear animation");
+        // walking: leg gait changes the pose between phases
+        m.walking = true;
+        m.walk_phase = 0.0;
+        let walk_a = mesh(&m);
+        m.walk_phase = 1.2;
+        let walk_b = mesh(&m);
+        let leg_delta = walk_a.iter().zip(&walk_b).take(800).map(|(a, b)| (a.pos[2] - b.pos[2]).abs()).fold(0.0f32, f32::max);
+        assert!(leg_delta > 0.02, "walking cat legs should step");
+        // sitting: distinct compact pose (front legs straight, tail on the ground)
+        m.sitting = true;
+        let sit = mesh(&m);
+        let top = |v: &[Vertex]| v.iter().map(|x| x.pos[1]).fold(f32::MIN, f32::max);
+        assert!(top(&walk_a) > pos.y + 0.75, "standing cat with ears should be tall");
+        assert!(sit.len() != walk_a.len() || sit.iter().zip(&walk_a).any(|(a, b)| (a.pos[1] - b.pos[1]).abs() > 0.05), "sitting pose must differ from standing");
+        // tail is lower to the ground when sitting
+        let low_sit = sit.iter().filter(|v| v.pos[1] < pos.y + 0.12).count();
+        let low_stand = walk_a.iter().filter(|v| v.pos[1] < pos.y + 0.12).count();
+        assert!(low_sit > low_stand, "sitting cat should rest more of itself near the ground ({low_sit} vs {low_stand})");
     }
 
     #[test]

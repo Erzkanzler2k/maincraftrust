@@ -327,7 +327,7 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   сланец — Stone, кристаллы/тёмное стекло — Glass), у каждого свой уникальный голос.
 - Все 11 блоков есть в креативе/инвентаре, дропают себя, имеют рецепты и иконки из новых
   тайлов атласа; тесты проверяют цвета и непрозрачность тайлов, рецепты, дропы, свет и
-  генерацию жил (всего **213 тестов**).
+  генерацию жил (всего **214 тестов**).
 
 ## Экран смерти, руки и анимация
 
@@ -357,6 +357,26 @@ Windows, CoreAudio на macOS; если аудиоустройства нет �
   лошади; лошадь получила шею, голову, уши, гриву, хвост с покачиванием, седло-попону и
   диагональный шаг четырёх ног; два торговца рядом идут с машущими в противофазе ногами и
   руками, покачиванием корпуса и шляпами (все модели стоят на земле, без «левитации»).
+
+## Лиса/кот: новая модель и живая анимация
+
+Оранжевый питомец (кот-«лиса») перерисован из простого набора коробок в узнаваемую модель
+и получил собственную процедурную анимацию:
+
+- **Модель**: оранжевое тело с белой грудкой, голова с белой мордочкой, чёрным носом и
+  глазами, пушистые щёки, острые уши с тёмными кончиками, четыре лапы с тёмными
+  «носочками», пушистый трёхсегментный хвост с белым кончиком.
+- **Анимация в движении**: диагональная походка (лапы с «носочками» вращаются от бедра,
+  амплитуда 0.62 рад), покачивание корпуса в такт шагам, кивок головой.
+- **Анимация в покое**: голова осматривается по сторонам, уши независимо дёргаются,
+  хвост плавно покачивается (чаще — на бегу), лёгкое «дыхание» корпуса; для этого у мобов
+  появился свободный таймер `anim_time` (не сохраняется).
+- **Поза сидения** (ПКМ по прирученному питомцу): задние лапы поджаты, передние прямые,
+  тело приподнято, голова выше и осматривается, хвост лежит на земле и подрагивает
+  кончиком.
+- Заодно у всех остальных наземных мобов появилось лёгкое покачивание корпуса при ходьбе.
+- Тест `fox_cat_mesh_animates_standing_walking_and_sitting` проверяет валидность сетки,
+  отличия поз в движении/покое/сидя и «живость» анимации (всего **214 тестов**).
 
 ## Система эпох
 
@@ -1984,7 +2004,7 @@ src/sound/bank.rs       процедурный банк клипов: голос
 src/sound/mixer.rs      стерео-микшер: голоса, позиция, кроссфейды, ресемплинг
 src/sound/engine.rs     фасад: cpal-поток, фоновый синтез петель, MCR_SOUND*, dump
 src/villagers.rs        жители: профессии, бартер, детерминированный план деревни, ИИ, лучи, меш
-docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs, redstone-logic-2, graphics-materials, shift-quick-craft, death-screen-viewmodel)
+docs/tech-specs/        технические спецификации (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs, redstone-logic-2, graphics-materials, shift-quick-craft, death-screen-viewmodel, fox-cat-animation)
 docs/tickets/           тикеты (procedural-sound, villagers-trading, lava, redstone, nether, redstone-mechanics, fire-buckets, trading-deep, tnt-observer, armor-bow, weather, biomes-structures, rivers-lakes, richer-caves, save-slots-menu, more-content, villager-autonomy, terrain-relief, caves-underground, items-utilities-mods, backpack-storage, furniture-blocks, potato-graphics, biomes-flora, potions-alchemy, the-end, achievements, mods-deeper, epochs, furniture-shapes, structures-dungeons, rails-minecarts, mobs-bosses, items-batch-2, structures-events, polish-optimization, more-biomes-structures, mobs-bosses-2, enchantments-anvil, graphics-upgrade, inventory-drag, structures-events-2, mc-compat, lan-multiplayer, quests-contracts, fishing-transport-pets, aether-dimension, magic-staffs, items-batch-3, items-batch-4, block-graphics, seasons-weather, farming-cooking, multiplayer-deep, accessories, bosses-dungeons-2, biomes-events-2, runes-reforging, pets-farm-village, skills-levels, sea-exploration, furniture-decor, engineering-automation, weather-seasons-2, combat-equipment, caves-underground-2, structures-npcs)
 ```
 
